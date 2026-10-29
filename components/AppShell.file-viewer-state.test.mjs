@@ -1,23 +1,20 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import ts from "typescript";
 
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
 
 function fileContentBlock() {
-  const start = source.indexOf("{/* Only the active viewer");
-  // The fork's right panel appends an always-on file-tree column after the
-  // viewer, so the block ends at the tree conditional's close instead. The
-  // panel (with the viewer inside it) closes inside the inner row, so the
-  // sequence is panel close → inner row close (the older shapes are kept as
-  // fallbacks for merge resilience; the layout itself is pinned by
-  // AppShell.right-panel-row.test.mjs).
-  let end = source.indexOf("</>\n          )}\n      </div>\n        </div>", start);
-  if (end === -1) end = source.indexOf("</>\n          )}\n      </div>\n      </div>", start);
-  if (end === -1) end = source.indexOf("</>\n          )}\n      </div>\n    </div>", start);
-  assert.notEqual(start, -1, "file content comment not found");
-  assert.notEqual(end, -1, "end of file content block not found");
-  return source.slice(start, end);
+  const tree = ts.createSourceFile("AppShell.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let block;
+  function visit(node) {
+    if (ts.isConditionalExpression(node) && node.condition.getText(tree) === "activeFileTab?.filePath") block = node;
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  assert.ok(block, "active file viewer conditional not found");
+  return block.getText(tree);
 }
 
 test("only the active file tab mounts a FileViewer", () => {

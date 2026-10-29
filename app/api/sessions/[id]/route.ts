@@ -191,15 +191,14 @@ export async function PATCH(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    // Not flushed yet: appending to the file would strand the name in a stub
-    // the live runtime is about to write over. Let the runtime record it.
-    if (!existsSync(filePath)) {
-      const live = getRpcSession(id);
-      if (!live?.isAlive()) {
-        return NextResponse.json({ error: "Session not found" }, { status: 404 });
-      }
+    // The live manager owns writes, including names of already-persisted sessions.
+    const live = getRpcSession(id);
+    if (live?.isAlive()) {
       await live.send({ type: "set_session_name", name: name.trim() });
       return NextResponse.json({ ok: true });
+    }
+    if (!existsSync(filePath)) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
     // PATCH writes via appendSessionInfo — open fresh, bypassing the cache.

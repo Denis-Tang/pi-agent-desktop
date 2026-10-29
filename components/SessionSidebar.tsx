@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useRef, type ReactNode } from "react";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies } from "@/lib/session-family";
+import { buildSessionTree, type SessionTreeNode } from "@/lib/session-tree";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
@@ -130,14 +131,6 @@ function loadProjectViewMode(): ProjectViewMode {
   return getPref(APP_PREF_KEYS.projectViewMode) === "timeline" ? "timeline" : "grouped";
 }
 
-
-
-
-interface SessionTreeNode {
-  session: SessionInfo;
-  children: SessionTreeNode[];
-}
-
 const MAX_VISIBLE_PROJECT_SESSIONS = 5;
 const MAX_VISIBLE_CHAT_SESSIONS = 5;
 
@@ -212,50 +205,6 @@ function handleSidebarTreeKeyDown(
 
 function treeContainsSession(node: SessionTreeNode, sessionId: string): boolean {
   return node.session.id === sessionId || node.children.some((child) => treeContainsSession(child, sessionId));
-}
-
-function buildSessionTree(sessions: SessionInfo[]): SessionTreeNode[] {
-  const byId = new Map<string, SessionTreeNode>();
-  for (const s of sessions) {
-    byId.set(s.id, { session: s, children: [] });
-  }
-
-  // Build a map of parentSessionId chains so we can resolve missing ancestors
-  const parentOf = new Map<string, string>();
-  for (const s of sessions) {
-    if (s.parentSessionId) parentOf.set(s.id, s.parentSessionId);
-  }
-
-  // Walk up the parentSessionId chain to find the nearest ancestor that exists in byId
-  function resolveAncestor(id: string): string | null {
-    let cur = parentOf.get(id);
-    const visited = new Set<string>();
-    while (cur) {
-      if (visited.has(cur)) return null; // cycle guard
-      visited.add(cur);
-      if (byId.has(cur)) return cur;
-      cur = parentOf.get(cur);
-    }
-    return null;
-  }
-
-  const roots: SessionTreeNode[] = [];
-  for (const node of byId.values()) {
-    const ancestor = resolveAncestor(node.session.id);
-    if (ancestor) {
-      byId.get(ancestor)!.children.push(node);
-    } else {
-      roots.push(node);
-    }
-  }
-
-  // Sort each level by modified desc
-  const sort = (nodes: SessionTreeNode[]) => {
-    nodes.sort((a, b) => b.session.modified.localeCompare(a.session.modified));
-    nodes.forEach((n) => sort(n.children));
-  };
-  sort(roots);
-  return roots;
 }
 
 function readIdSetPref(key: Parameters<typeof getPrefJson>[0]): Set<string> {
@@ -381,6 +330,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       ? new Set(stored.filter((root): root is string => typeof root === "string"))
       : new Set();
   });
+  const [addedProjectRoots, setAddedProjectRoots] = useState<Set<string>>(() => readIdSetPref(APP_PREF_KEYS.addedProjects));
+  useEffect(() => {
+    setPrefJson(APP_PREF_KEYS.addedProjects, [...addedProjectRoots]);
+  }, [addedProjectRoots]);
   const [projectViewMode, setProjectViewMode] = useState<ProjectViewMode>(loadProjectViewMode);
   const [projectViewMenuOpen, setProjectViewMenuOpen] = useState(false);
   const [projectViewMenuPos, setProjectViewMenuPos] = useState<{ top: number; left: number } | null>(null);
@@ -851,6 +804,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // without touching any of the session files discovered for that directory.
   const activateProject = useCallback((cwd: string) => {
     const projectRoot = projectRootFor(cwd) ?? cwd;
+    setAddedProjectRoots((previous) => new Set(previous).add(projectRoot));
     setArchivedProjectRoots((previous) => {
       if (!previous.has(projectRoot)) return previous;
       const next = new Set(previous);
@@ -859,6 +813,25 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     });
     setSelectedCwd(cwd);
   }, [projectRootFor]);
+
+  useEffect(() => {
+    if (!worktreeState || worktreeState.forCwd === worktreeState.projectRoot) return;
+    if (addedProjectRoots.has(worktreeState.forCwd)) {
+      setArchivedProjectRoots((previous) => {
+        if (!previous.has(worktreeState.projectRoot)) return previous;
+        const next = new Set(previous);
+        next.delete(worktreeState.projectRoot);
+        return next;
+      });
+    }
+    setAddedProjectRoots((previous) => {
+      if (!previous.has(worktreeState.forCwd)) return previous;
+      const next = new Set(previous);
+      next.delete(worktreeState.forCwd);
+      next.add(worktreeState.projectRoot);
+      return next;
+    });
+  }, [worktreeState, addedProjectRoots]);
 
   // Notify parent only when the effective cwd actually changes (not when
   // projectRootFor identity changes due to session/worktree refreshes).
@@ -1286,7 +1259,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     ? []
     : orderedChatFamilies.filter((family) => archivedChats.has(family.root.id));
   const sessionFamilies = listSessionFamilies(projectSessions);
-  const allProjects = groupByProject(projectSessions, { runningIds: runningSessionIds, unreadIds: unreadSessionIds });
+  const allProjects = groupByProject(projectSessions, {
+    runningIds: runningSessionIds, unreadIds: unreadSessionIds,
+    projectRoots: trimmedSessionQuery ? [] : [...addedProjectRoots].map((root) => projectRootFor(root) ?? root),
+  });
   const activeProjects = allProjects.filter((group) => !archivedProjectRoots.has(group.projectRoot));
   const activeProjectRoots = activeProjects.map((group) => group.projectRoot);
   const projectDisplayNames = getProjectDisplayNames(activeProjectRoots);
@@ -1462,12 +1438,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             {isCollapsed && (
               <span className="sidebar-project-tree-meta">
                 {runningCount > 0 && (
-                  <span className="sidebar-project-tree-chip is-running" title={t("sidebar.runningCount", { count: runningCount })}>
+                  <span className="sidebar-project-tree-chip is-running" role="img" aria-label={t("sidebar.runningCount", { count: runningCount })} title={t("sidebar.runningCount", { count: runningCount })}>
                     {runningCount}
                   </span>
                 )}
                 {unreadCount > 0 && (
-                  <span className="sidebar-project-tree-chip is-unread" title={t("sidebar.unreadCount", { count: unreadCount })}>
+                  <span className="sidebar-project-tree-chip is-unread" role="img" aria-label={t("sidebar.unreadCount", { count: unreadCount })} title={t("sidebar.unreadCount", { count: unreadCount })}>
                     {unreadCount}
                   </span>
                 )}
@@ -1551,6 +1527,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
   const renderTimeline = () => (
     <div className="sidebar-project-timeline">
+      {activeProjects.filter((group) => group.sessions.length === 0).map((group) => renderProjectGroup(group))}
       {timelineFamilies.map((family) => {
         const node = timelineRootNodes.get(family.root.id);
         if (!node) return null;
@@ -2269,49 +2246,6 @@ function UnreadSessionIndicator() {
           <animate attributeName="opacity" values="0.32;0;0.32" dur="1.6s" repeatCount="indefinite" />
         </circle>
       </svg>
-    </span>
-  );
-}
-
-/**
- * Compact per-project activity badges for the workspace selector dropdown items:
- * a spinning running icon + count and an unread dot + count. Renders nothing
- * when the project has no activity. Counts share the accent / unread colors of
- * the per-session indicators so the two stay visually consistent.
- */
-/* eslint-disable-next-line @typescript-eslint/no-unused-vars */
-function showProjectActivity(
-  activity: { running: number; unread: number } | undefined,
-  t: (key: string) => string,
-): ReactNode {
-  if (!activity || (activity.running === 0 && activity.unread === 0)) return null;
-  return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0, marginLeft: 6 }}>
-      {activity.running > 0 && (
-        <span
-          title={t("sidebar.agentRunning")}
-          aria-label={`${t("sidebar.agentRunning")} (${activity.running})`}
-          style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "var(--accent)", fontSize: 10, fontFamily: "var(--font-mono)" }}
-        >
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ display: "block" }}>
-            <g>
-              <path d="M21 12a9 9 0 1 1-3.8-7.4" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" />
-              <animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="0.9s" repeatCount="indefinite" />
-            </g>
-          </svg>
-          {activity.running}
-        </span>
-      )}
-      {activity.unread > 0 && (
-        <span
-          title={t("sidebar.newSessionActivity")}
-          aria-label={`${t("sidebar.newSessionActivity")} (${activity.unread})`}
-          style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "#0891b2", fontSize: 10, fontFamily: "var(--font-mono)" }}
-        >
-          <span style={{ width: 6, height: 6, borderRadius: "50%", background: "currentColor", display: "inline-block" }} />
-          {activity.unread}
-        </span>
-      )}
     </span>
   );
 }

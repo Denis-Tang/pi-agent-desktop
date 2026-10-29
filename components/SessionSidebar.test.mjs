@@ -79,11 +79,11 @@ test("subagent completion stays silent and never becomes unread", () => {
 test("includes project activity counts in accessible labels", () => {
   assert.match(
     source,
-    /aria-label=\{`\$\{t\("sidebar\.agentRunning"\)\} \(\$\{activity\.running\}\)`\}/,
+    /aria-label=\{t\("sidebar\.runningCount", \{ count: runningCount \}\)\}/,
   );
   assert.match(
     source,
-    /aria-label=\{`\$\{t\("sidebar\.newSessionActivity"\)\} \(\$\{activity\.unread\}\)`\}/,
+    /aria-label=\{t\("sidebar\.unreadCount", \{ count: unreadCount \}\)\}/,
   );
 });
 

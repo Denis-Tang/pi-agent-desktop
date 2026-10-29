@@ -76,6 +76,34 @@ test("list versions expose idle session creation, rename and deletion to other w
   assert.equal((await (await getRunningSessions()).json()).sessionListVersion, deleted.sessionListVersion);
 });
 
+test("renaming a persisted live session updates the manager used by detail reads", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-rename-live-"));
+  const registry = globalThis.__piSessions;
+  const manager = SessionManager.create(dir, dir);
+  manager.appendMessage({ role: "user", content: "fixture", timestamp: Date.now() });
+  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "done" }], timestamp: Date.now() });
+  manager.appendSessionInfo("Old title");
+  const id = manager.getSessionId();
+  cacheSessionPath(id, manager.getSessionFile());
+  globalThis.__piSessions = new Map([[id, {
+    inner: { sessionManager: manager, sessionId: id }, sessionFile: manager.getSessionFile(),
+    isAlive: () => true, isRunning: () => true,
+    send: async (command) => manager.appendSessionInfo(command.name),
+  }]]);
+  t.after(async () => {
+    globalThis.__piSessions = registry;
+    invalidateSessionPathCache(id);
+    invalidateSessionListCache();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const url = `http://localhost/api/sessions/${id}`;
+  const context = { params: Promise.resolve({ id }) };
+  assert.equal((await renameSession(new Request(url, { method: "PATCH", body: JSON.stringify({ name: "New title" }) }), context)).status, 200);
+  assert.equal(manager.getSessionName(), "New title");
+  assert.equal(SessionManager.open(manager.getSessionFile()).getSessionName(), "New title");
+  assert.equal((await (await getSessionDetail(new Request(url), context)).json()).info.name, "New title");
+});
+
 test("session listing returns a gzip-compressed response when the client accepts it", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-web-list-gzip-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;

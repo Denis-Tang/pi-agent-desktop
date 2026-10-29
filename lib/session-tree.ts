@@ -5,7 +5,7 @@ export interface SessionTreeNode {
   children: SessionTreeNode[];
 }
 
-/** Build the sidebar hierarchy. Forks remain roots; only subagents nest. */
+/** Build the sidebar hierarchy from subagent relations and persisted parent headers. */
 export function buildSessionTree(sessions: SessionInfo[]): SessionTreeNode[] {
   const byId = new Map<string, SessionTreeNode>();
   for (const session of sessions) {
@@ -16,6 +16,8 @@ export function buildSessionTree(sessions: SessionInfo[]): SessionTreeNode[] {
   for (const session of sessions) {
     if (session.relation?.kind === "subagent") {
       parentOf.set(session.id, session.relation.parentSessionId);
+    } else if (session.parentSessionId) {
+      parentOf.set(session.id, session.parentSessionId);
     }
   }
 
