@@ -11,6 +11,7 @@ import {
   createProjectCommandBashExtension,
   createProjectCommandBashOperations,
   preferUserBashExtension,
+  stopSessionShellTasks,
 } from "./project-command-env";
 import { cacheSessionPath, getLatestModelChange, getLatestResponseModel, getSessionListVersion, invalidateSessionListCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
@@ -1059,7 +1060,10 @@ export class AgentSessionWrapper {
           await wait.done;
         }
         try {
-          await this.withFinalIdleReset(() => this.inner.abort());
+          await this.withFinalIdleReset(() => Promise.all([
+            this.inner.abort(),
+            stopSessionShellTasks(this.sessionId),
+          ]));
           return null;
         } finally {
           if (!this.isRunning()) this.forceShutdownOnIdle = false;
@@ -2734,6 +2738,7 @@ export async function startRpcSession(
     const builtins = subagentResources || chatOnly
       ? undefined
       : await createPiWebBuiltinExtensions({ agentDir });
+    const shellExtension = createProjectCommandBashExtension({ cwd: sessionCwd, settings: settingsManager });
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -2752,7 +2757,11 @@ export async function startRpcSession(
                 }
               : {}),
             appendSystemPrompt: subagentResources.appendSystemPrompt,
-            ...(usesExactSystemPrompt ? { extensionFactories: [exactSystemPromptExtension] } : {}),
+            extensionFactories: [
+              ...(!chatOnly ? [shellExtension] : []),
+              ...(usesExactSystemPrompt ? [exactSystemPromptExtension] : []),
+            ],
+            extensionsOverride: preferUserBashExtension,
           }
         : chatWorkspace
           ? {
@@ -2762,6 +2771,7 @@ export async function startRpcSession(
               systemPrompt: chatWorkspacePrompt(chatFilesEnabled, { folder: chatFolder, unlocked: chatUnlocked }),
               extensionFactories: [
                 ...(builtins?.extensions ?? []),
+                ...(chatUnlocked ? [shellExtension] : []),
                 createArtifactGuideExtension(),
                 // A chat with a folder saves into it; only a legacy chat still saves to Downloads.
                 ...(chatGrants && !chatFolder
@@ -2782,7 +2792,7 @@ export async function startRpcSession(
               ],
               // An unlocked chat has every tool, so extensions that hand work to an agent may load too.
               ...(chatUnlocked
-                ? {}
+                ? { extensionsOverride: preferUserBashExtension }
                 : { extensionsOverride: (base: LoadExtensionsResult) => withoutAgentDelegation(base, CHAT_DELEGATION_TOOL_NAMES) }),
             }
         : chatOnly
@@ -2795,10 +2805,7 @@ export async function startRpcSession(
               ...(builtins?.extensions ?? []),
               createReadOnlyMcpPolicyExtension(),
               createArtifactGuideExtension(),
-              createProjectCommandBashExtension({
-                cwd: sessionCwd,
-                settings: settingsManager,
-              }),
+              shellExtension,
               createSubagentExtension(
                 SUBAGENT_CONTROLLER.extensionRuntime,
                 () => listSubagentProfiles(sessionCwd),

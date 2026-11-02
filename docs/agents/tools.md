@@ -1,5 +1,11 @@
 # Tool selection and built-in extensions
 
+## Shell command lifetime
+
+`lib/project-command-env.ts` wraps the SDK's Bash and Windows PowerShell tools. Commands default to a 600-second execution limit, which an explicit `timeout` overrides. A call waits 10 seconds before returning a running `task_id` and the available output. Call the same tool with `task_id` and omit `command` to collect progress, or set `action="stop"` to stop it. Polls wait 30 seconds by default. `yield_time_ms` controls the wait, up to 300000 ms, independently of the execution limit. A completed result consumes its task ID. Model instructions require collecting the final result or stopping the task before answering.
+
+Tasks belong to their Pi session and stay in the server process across page refreshes. Running tasks use the existing session-liveness registry. Stop aborts all commands owned by the session, including commands already returned to the model. Session shutdown and reload stop and release that session's tasks. Output accumulation, truncation and process-tree termination use the SDK's shell implementation. User extensions retain priority for each shell tool they replace.
+
 ## New session tool preset
 Tool names are passed at session creation (`POST /api/agent/new` → `toolNames[]`) and persisted in versioned `pi-web:tool-selection` custom entries (ADR 0002). No entry, or a later `cleared: true` one, means no pin: the session follows pi's `defaultTools`, as the `configured` preset ("From settings.json defaultTools") does by sending no `toolNames`. An empty array is Chat only, resolved before services are created: no extensions/skills/prompts/themes, and the ordered contents of Pi's discovered context files replace Pi's base prompt. Crossing the Chat-only boundary or clearing a pin rebuilds the wrapper; changing between nonempty presets updates it in place.
 
