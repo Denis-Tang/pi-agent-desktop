@@ -15,6 +15,8 @@ shares `.next/dev/lock` within a checkout. All fixtures are created before
 startup in a temporary `PI_CODING_AGENT_DIR` and removed on completion.
 No model credentials or existing Pi sessions are needed.
 
+Run `npm run desktop:build` and `npm run desktop:verify` for packaged desktop coverage. The verifier uses the bundled Node runtime to execute a native PTY command as well as checking Code mode and Bedrock imports. Windows requires the complete `node-pty/lib/` tree alongside native prebuilds because its output worker and process-list helper load through computed paths. `scripts/prepare-desktop.mjs` copies both trees.
+
 CI runs lint, type checking, and unit tests in one job. A separate job builds
 the application in a clean checkout and runs the same browser tests with
 `E2E_SERVER_MODE=start` against `next start`. Do not build in a checkout used

@@ -43,7 +43,20 @@ const text = (i) => `E2E message ${String(i).padStart(4, "0")}`;
 const ids = (start, end) => Array.from({ length: end - start }, (_, i) => `e${start + i}`);
 
 function message(id, parentId, role, content) {
-  return { type: "message", id, parentId, timestamp, message: { role, content } };
+  return {
+    type: "message", id, parentId, timestamp,
+    message: {
+      role,
+      content,
+      ...(role === "assistant" ? {
+        stopReason: "stop",
+        usage: {
+          input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      } : {}),
+    },
+  };
 }
 
 const missingProject = join(agentDir, "missing-project");

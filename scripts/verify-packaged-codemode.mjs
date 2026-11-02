@@ -10,6 +10,7 @@
  * server the way the desktop shell does, creates a session (which runs the
  * sandbox self-test in lib/builtin-extensions.ts) and reads the verdict from
  * `GET /api/mcp`, and fails on any "Cannot find module" in the server log.
+ * A native PTY command checks worker scripts that Windows loads dynamically.
  *
  * It also imports pi-ai's Amazon Bedrock implementation from the staged tree
  * with the bundled Node. pi-ai reaches it through a variable specifier, so the
@@ -111,6 +112,32 @@ function importStagedBedrock(nodePath) {
   });
 }
 
+function checkStagedTerminal(nodePath) {
+  const script = `
+    const pty = require(${JSON.stringify(join(serverDir, "node_modules", "node-pty"))});
+    const windows = process.platform === "win32";
+    const terminal = pty.spawn(windows ? process.env.ComSpec || "cmd.exe" : "/bin/sh",
+      windows ? ["/d", "/c", "echo pi-packaged-terminal"] : ["-c", "printf pi-packaged-terminal"],
+      { cols: 80, rows: 24, cwd: ${JSON.stringify(serverDir)}, env: process.env });
+    let output = "";
+    const timer = setTimeout(() => { terminal.kill(); console.error("terminal timed out"); process.exit(1); }, 10000);
+    terminal.onData(data => { output += data; });
+    terminal.onExit(({ exitCode }) => {
+      clearTimeout(timer);
+      if (exitCode === 0 && output.includes("pi-packaged-terminal")) process.exit(0);
+      console.error("terminal exit " + exitCode + "; expected output " + output.includes("pi-packaged-terminal"));
+      process.exit(1);
+    });
+  `;
+  return new Promise((resolve) => {
+    const probe = spawn(nodePath, ["-e", script], { cwd: serverDir, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    probe.stderr.on("data", (chunk) => (stderr += chunk.toString()));
+    probe.once("error", (error) => resolve(error.message));
+    probe.once("exit", (code) => resolve(code === 0 ? null : stderr.trim() || `exit code ${code}`));
+  });
+}
+
 async function main() {
   const nodePath = NODE_CANDIDATES.find((candidate) => existsSync(candidate));
   if (!nodePath || !existsSync(join(serverDir, "server.js"))) {
@@ -124,6 +151,13 @@ async function main() {
     return;
   }
   console.log("bedrock: the staged Amazon Bedrock implementation imports.");
+
+  const terminalError = await checkStagedTerminal(nodePath);
+  if (terminalError) {
+    fail(`the staged terminal cannot execute a command: ${terminalError}`);
+    return;
+  }
+  console.log("terminal: the staged native PTY executes a command and exits successfully.");
 
   const scratch = await mkdtemp(join(tmpdir(), "pi-packaged-codemode-"));
   const agentDir = join(scratch, "agent");

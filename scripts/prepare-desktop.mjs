@@ -81,6 +81,9 @@ async function assembleServer() {
   // and restore the executable bit macOS strips from spawn-helper.
   const ptySource = join(rootDir, "node_modules", "node-pty");
   const ptyDestination = join(serverResourcesDir, "node_modules", "node-pty");
+  // Windows starts a worker and a process-list helper through computed paths.
+  // The tracer omits both, so the complete JS runtime must accompany the bindings.
+  await cp(join(ptySource, "lib"), join(ptyDestination, "lib"), { recursive: true });
   const ptyPrebuildsSource = join(ptySource, "prebuilds");
   let ptyPrebuildsPresent = false;
   try {
