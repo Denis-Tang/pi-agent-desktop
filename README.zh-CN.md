@@ -113,7 +113,7 @@ npm run dev
 - macOS 11+（Apple Silicon）或 Windows 10/11 x64
 - Node.js 22（推荐）
 - npm
-- Rust 1.85+
+- Rust 1.90+
 - macOS：Xcode Command Line Tools
 - Windows：Microsoft C++ Build Tools 与 WebView2
 

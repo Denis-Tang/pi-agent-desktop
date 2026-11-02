@@ -1209,7 +1209,12 @@ pub fn run() {
     let server_api_token = desktop_api_token.clone();
     #[cfg(feature = "custom-protocol")]
     let server_instance_id = desktop_instance_id.clone();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        shell::show_main_window(app);
+    }));
+    let app = builder
         // Launch at login. The OS entry (LaunchAgent / registry Run key /
         // .desktop file) is the source of truth; the UI reads it back through
         // the plugin instead of keeping its own copy. The flag lets a login

@@ -114,7 +114,7 @@ npm run dev
 - macOS 11+ (Apple Silicon), Windows 10/11 x64, or Linux x64 with WebKitGTK 4.1 and GTK 3
 - Node.js 22 (recommended)
 - npm
-- Rust 1.85+
+- Rust 1.90+
 - macOS: Xcode Command Line Tools
 - Windows: Microsoft C++ Build Tools and WebView2
 - Linux: GTK/WebKitGTK development packages

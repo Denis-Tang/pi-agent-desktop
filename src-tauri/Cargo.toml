@@ -5,7 +5,7 @@ description = "Desktop shell for Pi Agent"
 authors = ["pi-agent-desktop contributors"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.85.0"
+rust-version = "1.90.0"
 
 [lib]
 name = "pi_agent_desktop_lib"
@@ -41,6 +41,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(target_os = "linux")'.dependencies]
 # Avoid libappindicator's GTK menu bridge, which can render blank labels under GNOME.
 ksni = "0.2.2"
+
+[target."cfg(windows)".dependencies]
+tauri-plugin-single-instance = "2"
 
 [features]
 default = ["custom-protocol"]
