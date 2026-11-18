@@ -4,6 +4,10 @@
 // ENOENT (a broken symlink entry) so tracing skips the file. All such files lie
 // outside outputFileTracingRoot and are clipped anyway.
 // Loaded via NODE_OPTIONS=--require during the desktop build.
+
+/* eslint-disable @typescript-eslint/no-require-imports --
+   This is a CJS preload loaded through `node --require`, which runs before ESM
+   is available, so `import` is not an option here. */
 "use strict";
 const fs = require("fs");
 function enoent(p) {
