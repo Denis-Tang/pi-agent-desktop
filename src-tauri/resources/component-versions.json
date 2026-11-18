@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
-  "appVersion": "0.8.6",
+  "appVersion": "1.0.0",
   "components": [
     {
       "id": "pi-agent-desktop",
-      "repository": "abcwyc/pi-agent-desktop",
-      "version": "0.8.6"
+      "repository": "Denis-Tang/pi-agent-desktop",
+      "version": "1.0.0"
     },
     {
       "id": "pi",
       "repository": "earendil-works/pi",
-      "version": "1.5.2"
+      "version": "1.4.0"
     },
     {
       "id": "pi-web",
       "repository": "agegr/pi-web",
-      "version": "0.15.0"
+      "version": "1.0.0"
     }
   ]
 }

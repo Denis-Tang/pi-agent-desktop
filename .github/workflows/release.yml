@@ -272,8 +272,8 @@ jobs:
           This issue is reused for subsequent failures; close it once a release is green."
           fi
 
-  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap abcwyc/pi-agent-desktop
-  # https://github.com/abcwyc/pi-agent-desktop`) on the release that was just
+  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap denis-tang/pi-agent-desktop
+  # https://github.com/Denis-Tang/pi-agent-desktop`) on the release that was just
   # published. Runs only after `manifest` has published it, so a draft or partly
   # failed release never reaches Homebrew users. Placed after `notify` because
   # release-workflows.test.mjs slices the manifest job up to `notify:`.
