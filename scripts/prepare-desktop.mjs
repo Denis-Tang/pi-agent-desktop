@@ -84,6 +84,18 @@ async function runNextBuild() {
   delete buildEnv.__NEXT_PRIVATE_STANDALONE_CONFIG;
   delete buildEnv.__NEXT_PRIVATE_ORIGIN;
 
+  // On a Windows dev machine, @vercel/nft readlinks every traced file and dies
+  // with EPERM on files locked by running OS components (ApplicationInsights
+  // .trn, UWP caches); the shim turns that EPERM into a skip. The webpack build
+  // worker also exceeds its default heap cap on this tree.
+  if (process.platform === "win32") {
+    buildEnv.NODE_OPTIONS = [
+      buildEnv.NODE_OPTIONS,
+      "--max-old-space-size=8192",
+      `--require ${JSON.stringify(join(rootDir, "scripts", "windows-trace-shim.cjs"))}`,
+    ].filter(Boolean).join(" ");
+  }
+
   await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [nextBin, "build", "--webpack"], {
       cwd: rootDir,

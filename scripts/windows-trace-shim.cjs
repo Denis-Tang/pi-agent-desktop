@@ -1,0 +1,36 @@
+// Windows dev-machine shim: @vercel/nft (next's trace-entrypoints plugin) readlinks
+// every traced file; files locked by running OS components (ApplicationInsights
+// .trn, UWP package caches) fail with EPERM and kill the build. Report EPERM as
+// ENOENT (a broken symlink entry) so tracing skips the file. All such files lie
+// outside outputFileTracingRoot and are clipped anyway.
+// Loaded via NODE_OPTIONS=--require during the desktop build.
+"use strict";
+const fs = require("fs");
+function enoent(p) {
+  const e = new Error(`ENOENT: no such file or directory, readlink '${p}'`);
+  e.code = "ENOENT";
+  e.errno = -4058;
+  e.syscall = "readlink";
+  e.path = String(p);
+  return e;
+}
+const origSync = fs.readlinkSync;
+fs.readlinkSync = function (p, ...a) {
+  try { return origSync.call(fs, p, ...a); }
+  catch (e) { if (e.code === "EPERM") throw enoent(p); throw e; }
+};
+const origA = fs.readlink;
+fs.readlink = function (p, ...a) {
+  const cb = a[a.length - 1];
+  if (typeof cb === "function") {
+    a[a.length - 1] = function (e, r) {
+      if (e && e.code === "EPERM") return cb(enoent(p), r);
+      return cb(e, r);
+    };
+    return origA.call(fs, p, ...a);
+  }
+  return origA.call(fs, p, ...a).then((r) => r, (e) => {
+    if (e && e.code === "EPERM") throw enoent(p);
+    throw e;
+  });
+};
