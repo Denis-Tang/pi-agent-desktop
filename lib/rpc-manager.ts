@@ -3808,6 +3808,7 @@ export async function startRpcSession(
                   systemPromptOverride: () => undefined,
                 }
               : {}),
+            appendSystemPrompt: subagentResources.appendSystemPrompt,
           }
         : chatWorkspace
           ? {

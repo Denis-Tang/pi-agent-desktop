@@ -250,7 +250,7 @@ test("desktop staging ships node-pty native prebuilds with executable helpers", 
   // staging must copy the tree and fix the macOS spawn-helper bits for both
   // darwin variants (a staged build may run on either architecture).
   assert.match(prepareSource, /node_modules", "node-pty"\)/);
-  assert.match(prepareSource, /cp\(join\(ptySource, "lib"\), join\(ptyDestination, "lib"\), \{ recursive: true \}\)/);
+  assert.match(prepareSource, /cp\(join\(ptySource, "lib"\), join\(ptyDestination, "lib"\), \{ recursive: true, force: true \}\)/);
   assert.match(prepareSource, /\["darwin-arm64", "darwin-x64"\]/);
   assert.match(prepareSource, /chmod\(join\(ptyDestination, "prebuilds", variant, "spawn-helper"\), 0o755\)/);
 });
