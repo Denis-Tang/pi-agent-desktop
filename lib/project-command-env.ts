@@ -42,7 +42,11 @@ function isHostRuntimeVariable(name: string, platform: NodeJS.Platform): boolean
     || comparableName.startsWith("NEXT_")
     // The browser login password guards this server; commands run on behalf of
     // a project (and the model reading their output) have no use for it.
-    || comparableName === "PI_WEB_PASSWORD";
+    || comparableName === "PI_WEB_PASSWORD"
+    // The desktop token guards the native-dialog routes; a shell that holds it
+    // could call them back over loopback, so it never reaches a command env.
+    || comparableName === "PI_DESKTOP_API_TOKEN"
+    || comparableName === "PI_DESKTOP_INSTANCE_ID";
 }
 
 export function sanitizeProjectCommandEnvironment(

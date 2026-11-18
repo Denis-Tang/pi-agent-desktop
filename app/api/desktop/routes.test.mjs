@@ -144,6 +144,36 @@ test("save copies only sources inside the allowed roots", async (t) => {
   await assert.rejects(readFile(path.join(allowed, "leak.txt")), { code: "ENOENT" });
 });
 
+test("save refuses destinations inside the pi agent directory", async (t) => {
+  // A write under getAgentDir() lands in extensions/config that every later
+  // session loads, so it is code execution, not a save. PI_CODING_AGENT_DIR
+  // points the SDK's getAgentDir() at a disposable dir for this test.
+  const agentDir = await tempDir(t);
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  });
+  const evil = path.join(agentDir, "extensions", "evil.ts");
+
+  const rawWrite = await save.POST(request("/api/desktop/save", {
+    headers: { "x-pi-dest-path": encodeURIComponent(evil) },
+    body: "console.log('pwned')",
+  }));
+  assert.equal(rawWrite.status, 400);
+  assert.match((await rawWrite.json()).error, /agent directory/);
+
+  const allowed = await tempDir(t);
+  const source = path.join(allowed, "in.txt");
+  await writeFile(source, "in");
+  allowOnly(allowed);
+  const copy = await save.POST(jsonRequest("/api/desktop/save", { sourcePath: source, destPath: evil }));
+  assert.equal(copy.status, 400);
+  assert.match((await copy.json()).error, /agent directory/);
+  await assert.rejects(readFile(evil), { code: "ENOENT" });
+});
+
 test("read-images returns image payloads and rejects non-images and relative paths", async (t) => {
   const dir = await tempDir(t);
   const image = path.join(dir, "a.png");
