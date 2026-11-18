@@ -221,15 +221,12 @@ export function createProjectCommandBashExtension(options: {
     name: HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
-<<<<<<< HEAD
       pi.on("session_shutdown", async (_event, context) => {
         const sessionId = context.sessionManager.getSessionId();
         await stopSessionShellTasks(sessionId);
         for (const [id, task] of shellTasks()) {
           if (task.sessionId === sessionId) shellTasks().delete(id);
         }
-=======
->>>>>>> upstream/main
       });
       const definitions = [createBashToolDefinition(options.cwd)];
       if (process.platform === "win32") definitions.push(createPowerShellToolDefinition(options.cwd));
