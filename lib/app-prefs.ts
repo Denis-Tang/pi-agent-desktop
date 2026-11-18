@@ -7,7 +7,6 @@
 
 export const APP_PREF_KEYS = {
   theme: "pi-theme",
-  background: "pi-background",
   fonts: "pi-fonts",
   locale: "pi-locale",
   soundEnabled: "pi-sound-enabled",
@@ -15,8 +14,10 @@ export const APP_PREF_KEYS = {
   sidebarWidth: "pi-sidebar-width",
   rightPanelWidth: "pi-right-panel-width",
   unreadSessionIds: "pi-web:unread-session-ids",
+  /** Project roots moved to the sidebar's Archive group (see lib/archived-projects.ts). */
   archivedProjects: "pi-web:archived-projects",
-  addedProjects: "pi-web:added-projects",
+  /** "1" while the sidebar Archive group is unfolded; folded by default. */
+  archiveExpanded: "pi-web:archive-expanded",
   /** Sidebar Projects pane layout: grouped project tree or chronological sessions. */
   projectViewMode: "pi-web:project-view-mode",
   /** Project roots whose session list is folded in the sidebar tree. */
@@ -25,17 +26,33 @@ export const APP_PREF_KEYS = {
   expandedProjects: "pi-web:expanded-projects",
   /** "1" while the sidebar Chats section is folded. */
   collapsedChats: "pi-web:collapsed-chats",
+  /** Session ids whose subagent / side chat rows the user unfolded (folded by default, #237). */
+  expandedSubagentRows: "pi-web:expanded-subagent-rows",
+  /** Projects header fold; independent of individual project/archive folds. */
+  collapsedProjectsSection: "pi-web:collapsed-projects-section",
   /** Additional five-chat pages shown past the Chats preview cap. */
   chatSessionPages: "pi-web:chat-session-pages",
   /** Chat session ids pinned to the top of the Chats section. */
   pinnedChats: "pi-web:pinned-chats",
+  pinnedSessions: "pi-web:pinned-sessions",
+  pinnedProjects: "pi-web:pinned-projects",
+  /** "tree" shows the Git changes as folders (F2); anything else is the flat list. */
+  changesViewMode: "pi-web:sidebar-changes-view-mode",
   /** Chat session ids hidden from the Chats section until "Show archived". */
   archivedChats: "pi-web:archived-chats",
+  /** Project session ids hidden from their project until "Show archived" (#200). */
+  archivedSessions: "pi-web:archived-sessions",
   updateSnooze: "pi-web:update-snooze",
   closeQuits: "pi-desktop-close-quits",
   notifyOnComplete: "pi-desktop-notify-on-complete",
   chatDrafts: "pi-chat-drafts-v1",
   diffViewMode: "pi-diff-view-mode",
+  /** Tasks page layout: "calendar" or the list (anything else). */
+  tasksMode: "pi-web:tasks-mode",
+  /** Tasks calendar range: "week" or "month". */
+  tasksCalendarView: "pi-web:tasks-calendar-view",
+  /** Tasks calendar filter: project keys and `type:*` keys switched off. */
+  tasksCalendarHidden: "pi-web:tasks-calendar-hidden",
   /** Last open session / cwd / file tabs for desktop cold-start restore. */
   workspace: "pi-workspace-v1",
 } as const;

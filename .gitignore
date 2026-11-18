@@ -36,6 +36,7 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
 
 # vercel
 .vercel
@@ -66,3 +67,6 @@ pi-gui-session-preview.png
 
 # upstream e2e scratch files
 e2e_*.mjs
+
+# Built phone shell for the relay entry host (npm run relay:shell)
+/relay-shell/dist/

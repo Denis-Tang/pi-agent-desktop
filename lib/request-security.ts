@@ -1,4 +1,11 @@
 import { isIP } from "node:net";
+import {
+  isRelayedFromAnotherMachine,
+  isRemoteAccessOrigin,
+  isRemoteAccessRequestAuthorized,
+  readRemoteAccessConfig,
+  type RemoteAccessConfig,
+} from "./remote-access.ts";
 
 function normalizeHostname(value: string): string {
   const unbracketed = value.startsWith("[") && value.endsWith("]")
@@ -44,6 +51,18 @@ function isLoopbackHostname(hostname: string): boolean {
   return hostname === "localhost" || hostname.endsWith(".localhost");
 }
 
+function isLoopbackIp(hostname: string): boolean {
+  return hostname === "::1" || (isIP(hostname) === 4 && hostname.startsWith("127."));
+}
+
+/** Started to listen beyond loopback (`dev:lan`, `pi-web --hostname 0.0.0.0`): other machines connect directly. */
+function isListeningBeyondLoopback(): boolean {
+  const configured = process.env.PI_WEB_HOSTNAME?.trim().toLowerCase();
+  if (!configured) return false;
+  const bare = configured.replace(/^\[|\]$/g, "");
+  return !(bare === "localhost" || isLoopbackIp(bare));
+}
+
 function configuredHostnamesFromEnvironment(): string[] {
   return [
     process.env.PI_WEB_HOSTNAME,
@@ -65,7 +84,27 @@ function getRequestOrigin(request: Request): string | null {
   return host ? canonicalOrigin(`${requestUrl.protocol}//${host}`) : null;
 }
 
-function isUserInitiatedSessionExportNavigation(request: Request): boolean {
+function isPdfFileReadUrl(url: URL): boolean {
+  if (!url.pathname.startsWith("/api/files/") || url.searchParams.get("type") !== "read") return false;
+  const lastSegment = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
+  try {
+    return decodeURIComponent(lastSegment).toLowerCase().endsWith(".pdf");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A top-level GET the user clicked can arrive marked cross-site with no Origin
+ * when the page holding the link has an opaque origin: a PWA's own window
+ * opening the session export, or Android Chrome's `data:` placeholder for a PDF
+ * it will not render in the viewer's iframe (#1298). Only routes with no side
+ * effect whose response cannot run script in the Pi Web origin qualify: the
+ * export page (framing denied) and `type=read` of a `.pdf`, which the route
+ * always serves as `application/pdf` with nosniff. The opening page cannot
+ * read either response.
+ */
+function isUserInitiatedDocumentNavigation(request: Request): boolean {
   if (
     request.method !== "GET"
     || request.headers.get("sec-fetch-mode") !== "navigate"
@@ -76,7 +115,8 @@ function isUserInitiatedSessionExportNavigation(request: Request): boolean {
   }
 
   try {
-    return /^\/api\/sessions\/[^/]+\/export$/.test(new URL(request.url).pathname);
+    const url = new URL(request.url);
+    return /^\/api\/sessions\/[^/]+\/export$/.test(url.pathname) || isPdfFileReadUrl(url);
   } catch {
     return false;
   }
@@ -90,11 +130,22 @@ function isUserInitiatedSessionExportNavigation(request: Request): boolean {
 export function isApiRequestHostAllowed(
   request: Request,
   configuredHostnames = configuredHostnamesFromEnvironment(),
+  remoteAccess: RemoteAccessConfig | null = readRemoteAccessConfig(),
 ): boolean {
   const host = request.headers.get("host");
   const hostname = host ? hostnameFromAuthority(host) : null;
   if (!hostname) return false;
-  if (isLoopbackHostname(hostname) || isIP(hostname)) return true;
+  // The tailnet name from Settings › Remote access: only a user Tailscale vouched for,
+  // even when PI_WEB_ALLOWED_HOSTS also names it.
+  if (remoteAccess !== null && hostname === remoteAccess.hostname) {
+    return isRemoteAccessRequestAuthorized(request, remoteAccess);
+  }
+  // Tailscale Serve (or any proxy) passes the client's Host through, so a relayed
+  // request can claim to be local. A loopback Host is trusted only from this computer,
+  // and an IP literal from another machine only when the server listens on the network.
+  const relayed = isRelayedFromAnotherMachine(request);
+  if (isLoopbackHostname(hostname) || isLoopbackIp(hostname)) return !relayed;
+  if (isIP(hostname)) return !relayed || isListeningBeyondLoopback();
 
   return configuredHostnames.some(
     (configured) => normalizeConfiguredHostname(configured) === hostname,
@@ -129,7 +180,10 @@ function isProxyRewrittenSameOrigin(request: Request, origin: string): boolean {
 }
 
 /** Reject browser cross-site API requests while preserving non-browser clients. */
-export function isApiRequestOriginAllowed(request: Request): boolean {
+export function isApiRequestOriginAllowed(
+  request: Request,
+  remoteAccess: RemoteAccessConfig | null = readRemoteAccessConfig(),
+): boolean {
   const origin = request.headers.get("origin");
   const fetchSite = request.headers.get("sec-fetch-site");
   if (fetchSite === "cross-site") return false;
@@ -137,6 +191,7 @@ export function isApiRequestOriginAllowed(request: Request): boolean {
 
   const requestOrigin = getRequestOrigin(request);
   if (requestOrigin !== null && canonicalOrigin(origin) === requestOrigin) return true;
+  if (isRemoteAccessOrigin(origin, request, remoteAccess)) return true;
 
   return isProxyRewrittenSameOrigin(request, origin);
 }
@@ -150,7 +205,7 @@ export function isApiRequestAllowed(
   configuredHostnames = configuredHostnamesFromEnvironment(),
 ): boolean {
   if (!isApiRequestHostAllowed(request, configuredHostnames)) return false;
-  if (isUserInitiatedSessionExportNavigation(request)) return true;
+  if (isUserInitiatedDocumentNavigation(request)) return true;
   return !shouldCheckApiRequestOrigin(request) || isApiRequestOriginAllowed(request);
 }
 

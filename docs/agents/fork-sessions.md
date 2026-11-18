@@ -1,5 +1,17 @@
 # Sessions, events and the chat client — fork notes
 
+## Generated session titles
+
+Generate title makes a separate bounded request with the current conversation's
+model and credentials. A stored key is not proof that the provider accepts it.
+AppShell keeps progress and results in the global notice shelf after More closes;
+authentication errors explain that the key/model needs attention and link to Models.
+It never silently switches providers. A synchronous per-session guard prevents
+duplicate submissions; results refresh the sidebar but only update the active
+header when they still belong to that conversation.
+
+Settings › General › "Name sessions automatically" (`autoTitle` in Pi Web's `settings.json`, `lib/session-title-settings.ts`, `/api/session-title/settings`; off by default because it is one more request to the session's model) has the server run the same generator once: `AgentSessionWrapper.autoTitleAfterRun()` fires from `notifyAgentRunCompleteIfIdle()` after the first run that ends `done`, and only for a session with no name. It never renames a named session, re-checks the name before writing (the user may have renamed it meanwhile), and skips wrappers with suppressed completion notifications (subagents). A failure is logged and retried after the next run. The rename goes out as `session_info_changed`, which refreshes every sidebar and the topbar.
+
 ## Editable composer outbox
 
 `lib/composer-queue.ts` owns individually identified pending composer messages, including images.
@@ -26,12 +38,8 @@ Fork-owned notes moved out of `AGENTS.md` to keep it short. The upstream doc on 
 ## Branch summaries (pi's "Summarize branch?")
 pi can summarize the branch being left onto the one entered (`navigateTree(id, { summarize, customInstructions })`, a `branch_summary` entry that becomes the new leaf). In BranchNavigator a plain row click stays a plain switch — rows are also how branches are browsed, and a dialog on every click would be in the way — while rows of other branches offer "Summarize & switch" (hover; always shown on touch) with an optional focus line. That switch is server-first (`summarizeAndNavigate` in `useAgentSession`): the transcript to show only exists once pi has written the summary, so the view does not switch optimistically like a plain switch. It blocks like an LLM call, locks branch switching and the composer, and shows a progress strip in the composer whose Stop sends `abort_branch_summary` (pi answers `{ cancelled: true, aborted: true }` and the leaf stays put). `branch_summary` entries render as a summary card (`CompactionMessageView kind="branch_summary"`) and start a displayed turn; they used to be projected as a fake user bubble that offered Edit / Fork. `branchSummary.skipPrompt` has nothing to skip here, since the GUI never prompts.
 
-## Renaming live sessions
-
-`PATCH /api/sessions/[id]` writes through the live wrapper whenever one exists, including persisted sessions, so detail reads and subsequent appends share the same manager. Only inactive sessions use a fresh mutable disk manager.
-
 ## Session files can be fully rewritten
-`parentSession` in the header is **display metadata only** — has zero effect on chat content. Safe to `writeFileSync` the entire file (pi does this itself during migrations). Used when cascade-reparenting children on delete.
+`parentSession` in the header is **display metadata only** — has zero effect on chat content. Safe to rewrite the entire file (pi does this itself during migrations). Used when cascade-reparenting children on delete and by continue-in-project; both go through `replaceFileAtomicSync()` (`lib/atomic-file.ts`: temp file beside the real path, then rename), never an in-place `writeFileSync`, so a crash or a full disk cannot truncate a transcript. The same helper rewrites `settings.json`, `auth.json` and `SKILL.md`; it keeps a symlinked file's link and its mode.
 
 ## A new session has no file until pi flushes it
 Pi delays the first flush of a new session until an assistant message exists, so a run that just started is invisible to the disk scan behind `/api/sessions`. The sidebar list is derived purely from `.jsonl` files, so without help the session the user is actively watching cannot be found in the list until the turn ends.
@@ -53,8 +61,9 @@ Pi delays the first flush of a new session until an assistant message exists, so
 - `KEPT_DETAIL_MARKERS` must stay in step with `KEPT_DETAIL_KEYS` in `lib/tool-result-details.ts`.
 
 ## Session listing: incremental scanner vs upstream catalogue
-- `lib/session-list-scanner.ts` is the live scanner behind `SessionManager.listAll()`'s replacement: per-file info minus `allMessagesText`, re-parsed only when a file's size/mtime fingerprint changes; `invalidateSessionListCache()` drops the merged list cache. The unused older scanner and its tests were removed; invalidate the live scanner through `invalidateSessionListCache()`.
+- `lib/session-list-scanner.ts` is the live scanner behind `SessionManager.listAll()`'s replacement: per-file info minus `allMessagesText`, re-parsed only when a file's size/mtime fingerprint changes; `invalidateSessionListCache()` drops the merged list cache. The fork's older scanner (`lib/session-scan.ts`) was deleted: nothing read its cache.
 - `resolveSessionPath()` tries a targeted header read (bounded to 4 KiB) before falling back to a full scan; `readSessionHeader()` never parses the whole file.
+- `GET /api/sessions` sends `firstMessage` through `sessionListFirstMessage()` (`lib/slash-display.ts`): the `/skill:` command for a skill expansion, then at most 200 code points. Every list reader shows one line of it; on a real home the untrimmed field was 84% of a 1 MB list fetched three times per cold start. The scanner and `GET /api/sessions/[id]` keep the full text.
 - Never reintroduce a literal `homedir()` into an fs call in these paths — route it through `userHome()` or the scanner walks the whole user profile at build time and Windows releases fail.
 
 ## Client session hook: guards you must keep when merging upstream (`hooks/useAgentSession.ts`)
@@ -77,6 +86,9 @@ pi 0.86 emits `compaction_start`/`compaction_end` (the legacy `auto_compaction_*
 
 ## `isRunning()` must consult the SDK's `isIdle`
 pi ≥ 0.86 `isIdle` stays false through auto-retry backoff, branch summaries, and queued continuations — states where `isStreaming/isCompacting/isBashRunning` are all false between events. `AgentSessionWrapper.isRunning()` therefore ORs `inner.isIdle === false` into the flag check; dropping it re-introduces mid-retry wrapper eviction (`evictIfDiskAhead`) and premature idle shutdown. `IDLE_RESET_EVENT_TYPES` includes the retry-backoff events for the same reason.
+
+## Idle-session cap (`lib/idle-session-cap.ts`)
+Every session the user opens starts a wrapper that the 10-minute idle timer keeps loaded after they leave it; on a real home, opening one 135 MB transcript held ~160 MB of heap for those 10 minutes, and each large session browsed in that window added its own. On top of the timer, `enforceIdleSessionCap()` (`lib/rpc-manager.ts`) runs whenever a wrapper registers and 31 s after one loses its last SSE listener, and shuts down the oldest *unused* wrappers beyond 256 MiB of session-file bytes. The most recently left one is always kept. There is deliberately no session-count limit: 0.8.1 also capped the count at 4, which evicted ordinary small sessions while the user switched among a handful, so each switch back cold-started a wrapper (slower than 0.8.0). Do not re-add a count; the 10-minute idle timer bounds small sessions. `idleCapCandidate()` decides what is unused, and refuses anything that is running (`isRunning()`, so the `isIdle` rule above still holds), has an SSE listener (the selected session keeps one, plus a liveness lease), shows an extension dialog or custom UI, has queued composer messages, is held by a liveness provider, was used in the last 30 s, or has no file on disk yet. `PI_WEB_IDLE_TIMEOUT_MS=0` turns the cap off along with the timer. A capped session reopens on the next request like one the timer shut down.
 
 ## Running-state and cross-window propagation
 `notifyRunningChange()` fires on `agent_start` as well as `agent_end` (idle → running was never pushed, so other windows' sidebars missed starts), and every `/api/agent/running/events` frame carries `sessionListVersion` — the sidebar refetches the list when the version moves. `session_info_changed` (renames from any window/extension) invalidates the list cache *and* broadcasts a running frame, because that frame is the version's only delivery channel; the running set itself is unchanged.
@@ -119,4 +131,4 @@ Switching chats does **not** remount `ChatWindow` — `AppShell.handleSelectSess
 The pi CLI's `AgentSessionRuntime` replaces its single session in place; Pi Web hosts many, so `createExtensionCommandContextActions()` in `lib/rpc-manager.ts` gives the target its own wrapper instead: `newSession` starts one through `startRpcSession()` (with `parentSession`, the source's model/thinking/tool selection, then `setup()` + `refreshContext()`), `fork` writes the file through the same `writeForkedSession()` the browser's Fork uses, and `switchSession` resolves the file's id. The source wrapper is not torn down — it finishes the command that asked for the move — and emits `session_replaced { sessionId }`, which `useAgentSession` follows through `onSessionForked`. `session_before_switch` / `session_before_fork` handlers still cancel, and `withSession` receives the target's `createReplacedSessionContext()`. These used to be stubs returning `{ cancelled: true }`, so commands built on them silently did nothing; `lib/rpc-manager-extension-session-actions.test.mjs` pins the behaviour.
 
 ## Exported session HTML
-- `/api/sessions/[id]/export` delegates to pi's export helper, then patches recursive tree helpers in the generated HTML to iterative versions so very deep linear sessions do not overflow the browser call stack.
+- `/api/sessions/[id]/export` delegates to pi's export helper and returns its HTML unmodified. Since pi 1.5.0 the template walks the session tree iteratively, so very deep linear sessions no longer overflow the browser call stack; do not bring back string patches on the generated HTML, they turn every export into a 500 when the template changes. `app/api/sessions/[id]/export/route.test.mjs` pins this.

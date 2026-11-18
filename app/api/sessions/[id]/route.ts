@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
 import {
   attachSessionProjectInfo,
@@ -28,6 +28,8 @@ import { jsonResponse } from "@/lib/json-response";
 import { isChatFolderPath } from "@/lib/chat-workspace";
 import { samePath } from "@/lib/paths";
 import { moveFolderToTrash } from "@/lib/trash";
+import { replaceFileAtomicSync } from "@/lib/atomic-file";
+import { forgetSessionUiState } from "@/lib/session-ui-state";
 
 export async function GET(
   req: Request,
@@ -191,10 +193,16 @@ export async function PATCH(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    // The live manager owns writes, including names of already-persisted sessions.
+    // A live session owns its file: a second manager appending behind its back
+    // leaves the live one (and GET, which reads it) on the old name, and hangs
+    // the entry off a leaf the live tree has moved past. Before the first flush
+    // the file is also a stub the runtime is about to write over. So whenever
+    // the session is live, let its own manager record the name. Unlike the
+    // set_session_name command this accepts "", which clears the title.
     const live = getRpcSession(id);
     if (live?.isAlive()) {
-      await live.send({ type: "set_session_name", name: name.trim() });
+      live.inner.setSessionName(name.trim());
+      invalidateSessionListCache();
       return NextResponse.json({ ok: true });
     }
     if (!existsSync(filePath)) {
@@ -355,7 +363,7 @@ export async function DELETE(
                 break;
               }
             }
-            writeFileSync(childPath, lines.join("\n"));
+            replaceFileAtomicSync(childPath, lines.join("\n"));
           }
         } catch { /* skip malformed */ }
       }
@@ -376,6 +384,12 @@ export async function DELETE(
       }
       invalidateSessionPathCache(deletedId);
       invalidateSessionManagerCache(deletedPath);
+    }
+    // Drop their pins and archive times; best effort, the files are already gone.
+    try {
+      await forgetSessionUiState(deletedSessionIds);
+    } catch (error) {
+      console.warn(`[pi-web] could not clear the sidebar state of deleted session ${id}: ${error instanceof Error ? error.message : String(error)}`);
     }
     invalidateSessionListCache();
     let folderTrashed = false;

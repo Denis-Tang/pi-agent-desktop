@@ -11,7 +11,7 @@ test("only Shift+click bypasses session deletion confirmation", () => {
   // itself rather than a named function, and tolerate either brace style.
   assert.match(
     sessionItemSource,
-    /if \(e\.shiftKey\)\s*\{?\s*void performDelete\(\);\s*\}?\s*else\s*\{?\s*setConfirmDelete\(true\);/,
+    /if \(e\.shiftKey\)\s*\{?\s*void performDelete\(\);\s*\}?\s*else\s*\{?\s*beginDeleteConfirmation\(\);/,
   );
 });
 
@@ -44,12 +44,24 @@ test("streams running sessions and reconnects after visibility or network change
   assert.match(source, /source\?\.close\(\)/);
 });
 
-test("re-adding a removed project clears only its sidebar marker", () => {
-  assert.match(source, /const activateProject = useCallback\(\(cwd: string\) =>/);
-  assert.match(source, /if \(!previous\.has\(projectRoot\)\) return previous;/);
-  assert.match(source, /next\.delete\(projectRoot\);/);
+test("re-adding an archived project restores it to the list", () => {
+  assert.match(source, /const activateProject = useCallback\(\(cwd: string\) => \{\s*restoreProjectRoot\(projectRootFor\(cwd\) \?\? cwd\);/);
   // The add-project dialog is the only picker left in the sidebar.
   assert.match(source, /onSelectCwd=\{\(cwd\) => \{\s+activateProject\(cwd\);/);
+});
+
+test("archived projects sit in a folded Archive group and need a restore before a new session", () => {
+  // New session in an archived project is refused, never a silent restore.
+  assert.match(source, /if \(archivedProjectRoots\.has\(projectRoot\)\) \{\s*appNotify\.info\([^;]*sidebar\.projectArchivedNewSession[\s\S]*?return;/);
+  // The archived row has no "+" and opens the restore menu, from "…" or a right-click.
+  assert.match(source, /\{!archived && \(\s*<button[\s\S]*?handleNewSession\(group\.projectRoot\)/);
+  assert.match(source, /onContextMenu=\{\(e\) => openProjectMenu\(e, group\.projectRoot, archived\)\}/);
+  assert.match(source, /onRestore=\{\(\) => restoreProject\(projectMenu\.root\)\}/);
+  // The group sits after the project list and unfolds for a search.
+  assert.match(source, /activeProjects\.map\(\(group\) => renderProjectGroup\(group\)\)\)\}\s*\{!projectsSectionFolded && archivedProjects\.length > 0 && \(\s*<ArchivedProjectsSection/);
+  assert.match(source, /const archiveShown = archiveExpanded \|\| Boolean\(trimmedSessionQuery\)/);
+  // Unfolding an archived project must not select it (that opens a composer there).
+  assert.match(source, /if \(archived\) \{\s*setExpandedArchivedProjects\(\(prev\) => toggleId\(prev, group\.projectRoot\)\);\s*return;\s*\}/);
 });
 
 test("exposes the polled running-session set to the shell", () => {
@@ -156,19 +168,44 @@ test("Chats show five families at a time even when there are no projects", () =>
   // available when `activeProjects` is empty.
   assert.match(
     source,
-    /sidebar-chats-header[\s\S]*?\{allProjects\.length === 0 \? \(/,
+    /sidebar-chats-header[\s\S]*?\{!projectsSectionFolded && \(activeProjects\.length === 0 && !\(trimmedSessionQuery && archivedProjects\.length > 0\) \? \(/,
   );
 });
 
 test("Chats fold like a project and unfold back to the first five", () => {
   // Folding drops the extra pages so the next unfold starts at five again.
-  assert.match(source, /const setChatsFolded = \(folded: boolean\) => \{\s*setChatsCollapsed\(folded\);\s*if \(folded\) setChatSessionPages\(0\);/);
+  assert.match(source, /const setChatsFolded = \(folded: boolean\) => \{\s*writeChatsCollapsed\(folded\);\s*if \(folded\) setChatSessionPages\(0\);/);
   // A search lists every match regardless of the fold.
   assert.match(source, /const chatsFolded = !trimmedSessionQuery && chatsCollapsed/);
   assert.match(source, /\{!chatsFolded && \(\s*<div className="sidebar-project-tree-children sidebar-chats-list">/);
   // The fold and the page count survive a reload.
   assert.match(source, /APP_PREF_KEYS\.collapsedChats/);
   assert.match(source, /APP_PREF_KEYS\.chatSessionPages/);
+});
+
+test("Projects section hydrates safely, folds archive, and still works when storage fails", () => {
+  assert.match(source, /let projectsSectionCollapsedMemory: boolean \| null = null;/);
+  assert.match(source, /if \(projectsSectionCollapsedMemory === null\) \{\s*projectsSectionCollapsedMemory = getPref\(APP_PREF_KEYS\.collapsedProjectsSection\) === "1";\s*\}/);
+  assert.match(source, /projectsSectionCollapsedMemory = collapsed;\s*if \(collapsed\) setPref\(/);
+  assert.match(source, /const projectsSectionCollapsed = useSyncExternalStore\(\s*subscribeProjectsSectionCollapsed, readProjectsSectionCollapsed, serverProjectsSectionCollapsed/);
+  assert.match(source, /const serverProjectsSectionCollapsed = \(\) => false/);
+  assert.match(source, /const projectsSectionFolded = !trimmedSessionQuery && projectsSectionCollapsed/);
+  assert.match(source, /aria-expanded=\{!projectsSectionFolded\}/);
+  assert.match(source, /writeProjectsSectionCollapsed\(!projectsSectionCollapsed\)/);
+  assert.match(source, /sidebar-project-tree-count">\(\{activeProjects\.length\}\)/);
+  assert.match(source, /!projectsSectionFolded && archivedProjects\.length > 0 &&/);
+  assert.match(source, /onToggle=\{\(\) => setArchiveExpanded\(!archiveExpanded\)\}/);
+});
+
+test("the Chats fold hydrates with the server value before reading localStorage", () => {
+  // Reading the pref in a useState initializer rendered the header collapsed on
+  // the client but expanded on the server, a hydration mismatch.
+  assert.doesNotMatch(source, /useState\(\(\) => getPref\(APP_PREF_KEYS\.collapsedChats\)/);
+  assert.match(source, /const chatsCollapsed = useSyncExternalStore\(subscribeChatsCollapsed, readChatsCollapsed, serverChatsCollapsed\)/);
+  assert.match(source, /const serverChatsCollapsed = \(\) => false;/);
+  // The pref is written by the setter, never by an effect that could store the
+  // server value over the saved one on the first commit.
+  assert.doesNotMatch(source, /if \(chatsCollapsed\) setPref\(APP_PREF_KEYS\.collapsedChats/);
 });
 
 test("the Chats header shows its menu and add buttons only on hover, like Projects", () => {
@@ -198,8 +235,23 @@ test("chats can be pinned and archived, ordered by recency with no date groups",
   assert.match(source, /APP_PREF_KEYS\.archivedChats/);
   // Row menu: only chat rows (depth 0) get the actions, in both the native and DOM menus.
   assert.match(source, /chatActions=\{depth === 0 \? chatActions : undefined\}/);
-  assert.match(source, /t\(chatActions\.pinned \? "sidebar\.unpinChat" : "sidebar\.pinChat"\)/);
-  assert.match(source, /t\(chatActions\.archived \? "sidebar\.unarchiveChat" : "sidebar\.archiveChat"\)/);
+  // The pin is generic: chats always pass one, project sessions too (S2).
+  assert.match(source, /t\(pin\.pinned \? "sidebar\.unpinChat" : "sidebar\.pinChat"\)/);
+  // Archive is shared with project sessions: chats bring it with their actions.
+  assert.match(source, /const archive: SessionArchiveActions \| undefined = chatActions \?\? archiveActions;/);
+  assert.match(source, /t\(archive\.archived \? "sidebar\.unarchiveChat" : "sidebar\.archiveChat"\)/);
+});
+
+test("project sessions can be archived one by one (#200)", () => {
+  assert.match(source, /APP_PREF_KEYS\.archivedSessions/);
+  // Only top-level rows get the action, in the project tree and the chronological view.
+  assert.match(source, /archiveActions=\{depth === 0 \? archiveActions : undefined\}/);
+  assert.match(source, /archiveActions=\{sessionArchiveActions\(node\.session\.id\)\}/);
+  assert.match(source, /archiveActions=\{sessionArchiveActions\(family\.root\.id\)\}/);
+  // Archived roots leave the list for a per-project fold; a search lists them in place.
+  assert.match(source, /const archivedGroupTree = trimmedSessionQuery\s*\? \[\]\s*: fullGroupTree\.filter\(\(node\) => archivedSessions\.has\(node\.session\.id\)\)/);
+  assert.match(source, /trimmedSessionQuery \|\| !archivedSessions\.has\(family\.root\.id\)/);
+  assert.match(source, /setProjectsShowingArchived\(\(current\) => toggleId\(current, group\.projectRoot\)\)/);
 });
 
 test("a chat's row menu can continue it in a project", () => {
@@ -253,9 +305,11 @@ test("project header shows a session count and chips only while folded", () => {
   // A folded project hides its rows, so the header carries the count.
   assert.match(source, /\{isCollapsed && \(\s*<span className="sidebar-project-tree-count"[^>]*>\s*\(\{groupTree\.length\}\)/);
   assert.match(source, /\{isCollapsed && \(\s*<span className="sidebar-project-tree-meta">/);
-  // The branch moved from the row into its tooltip.
+  // The rendered path replaces the native tooltip; the accessible label keeps the branch.
   assert.doesNotMatch(source, /className="sidebar-project-tree-branch"/);
-  assert.match(source, /title=\{rowTitle\}/);
+  assert.match(source, /const rowTitle = branchSubtitle \? `\$\{group\.projectRoot\} · \$\{branchSubtitle\}` : group\.projectRoot/);
+  assert.match(source, /aria-label=\{`\$\{displayName\} · \$\{rowTitle\}`\}/);
+  assert.doesNotMatch(source, /title=\{rowTitle\}/);
 });
 
 test("project header keeps its actions hover-only and no separate chevron", async () => {
@@ -340,4 +394,53 @@ test("the row menu shows the compaction count only when the session was compacte
     sessionItemSource,
     /\{\(session\.compactionCount \?\? 0\) > 0 && \(\s*<div>\{t\("sidebar\.compactionCount", \{ count: session\.compactionCount \?\? 0 \}\)\}<\/div>/,
   );
+});
+
+test("a project's sessions can be pinned to the top of it, kept per browser (S2)", () => {
+  assert.match(source, /readIdSetPref\(APP_PREF_KEYS\.pinnedSessions\)/);
+  assert.match(source, /setPrefJson\(APP_PREF_KEYS\.pinnedSessions, \[\.\.\.pinnedSessions\]\)/);
+  assert.match(source, /pinned: pinnedSessions\.has\(id\),\s*onTogglePin: \(\) => setPinnedSessions\(\(current\) => toggleId\(current, id\)\),/);
+  assert.match(source, /const groupTree = pinnedFirst\(unarchivedGroupTree, \(node\) => pinnedSessions\.has\(node\.session\.id\)\);/);
+  // The native menu and the DOM menu both offer it, and the row shows the pin.
+  assert.match(source, /\.\.\.\(pin\s*\? \[\{ label: t\(pin\.pinned \? "sidebar\.unpinChat" : "sidebar\.pinChat"\), onSelect: pin\.onTogglePin \}\]/);
+  assert.match(source, /\{pin\?\.pinned && \(\s*<svg className="session-item-pin"/);
+});
+
+test("projects can be pinned above the others from both project menus (S2)", async () => {
+  assert.match(source, /readIdSetPref\(APP_PREF_KEYS\.pinnedProjects\)/);
+  assert.match(source, /setPrefJson\(APP_PREF_KEYS\.pinnedProjects, \[\.\.\.pinnedProjects\]\)/);
+  assert.match(source, /const activeProjects = pinnedFirst\(\s*allProjects\.filter\(\(group\) => !archivedProjectRoots\.has\(group\.projectRoot\)\),\s*\(group\) => pinnedProjects\.has\(group\.projectRoot\),\s*\);/);
+  const nativeMenu = source.slice(source.indexOf("const showNativeProjectMenu = useCallback"));
+  assert.match(nativeMenu.slice(0, 4000), /sidebar\.unpinProject" : "sidebar\.pinProject"/);
+  assert.match(source, /pinned=\{pinnedProjects\.has\(projectMenu\.root\)\}/);
+  const menu = (await readFile(new URL("./ProjectContextMenu.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+  assert.match(menu, /t\(pinned \? "sidebar\.unpinProject" : "sidebar\.pinProject"\)/);
+});
+
+test("a project's sessions can all be deleted, keeping the running ones (S6)", async () => {
+  const helper = source.slice(source.indexOf("const projectSessionsToDelete = useCallback"), source.indexOf("const restoreProject = useCallback"));
+  // Subagent runs go with their parent; scheduled runs and chats are not the project's list.
+  assert.match(helper, /session\.relation\?\.kind === "subagent" \|\| session\.relation\?\.kind === "scheduled"/);
+  assert.match(helper, /if \(runningSessionIds\.has\(session\.id\)\) kept \+= 1;\s*else ids\.push\(session\.id\);/);
+  // One by one through the session delete route, then the list reloads.
+  assert.match(helper, /for \(const id of target\.ids\)[\s\S]*?fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(id\)\}`, \{ method: "DELETE" \}\)/);
+  assert.match(helper, /void loadSessions\(\);/);
+  // A confirmation first, naming the running sessions it keeps.
+  assert.match(source, /title=\{t\("sidebar\.deleteProjectSessionsHeading", \{ name: projectSessionsDelete\.name \}\)\}/);
+  assert.match(source, /t\("sidebar\.deleteProjectSessionsRunning", \{ count: projectSessionsDelete\.kept \}\)/);
+  const nativeMenu = source.slice(source.indexOf("const showNativeProjectMenu = useCallback"));
+  assert.match(nativeMenu.slice(0, 4000), /onSelect: \(\) => requestProjectSessionsDelete\(projectRoot\)/);
+  assert.match(source, /deleteSessionsCount=\{projectSessionsToDelete\(projectMenu\.root\)\.ids\.length\}/);
+});
+
+test("a project session's row menus offer Fork, which opens the copy (S4)", () => {
+  const fork = source.slice(source.indexOf("const forkSession = useCallback"), source.indexOf("const restoreProject = useCallback"));
+  assert.match(fork, /fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(source\.id\)\}\/fork`, \{\s*method: "POST",/);
+  assert.match(fork, /forkFailureMessage\(data\.code, /);
+  assert.match(fork, /handleSelectSessionFromList\(forked\);/);
+  // Project rows only (chats own a folder), and only a family's top row.
+  assert.equal((source.match(/onFork=\{forkSession\}/g) ?? []).length, 3);
+  assert.match(source, /onFork=\{depth === 0 \? onFork : undefined\}/);
+  assert.match(sessionItemSource, /\.\.\.\(onFork \? \[\{ label: t\("sidebar\.fork"\), onSelect: \(\) => onFork\(session\) \}\] : \[\]\),/);
+  assert.match(sessionItemSource, /onClick=\{\(\) => \{ setMenuOpen\(false\); onFork\(session\); \}\}/);
 });

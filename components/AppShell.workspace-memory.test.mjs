@@ -6,8 +6,8 @@ import vm from "node:vm";
 import { createJiti } from "jiti";
 
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const jiti = createJiti(import.meta.url);
-const draftStore = await jiti.import("../lib/draft-store.ts");
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const draftStore = await jiti.import("@/lib/draft-store");
 
 function callbackBody(name, nextName) {
   const start = source.indexOf(`const ${name} = useCallback`);
@@ -93,7 +93,7 @@ test("New restores the draft after session navigation and workspace auto-restore
         rightPanelOpen: false,
         shortcutHelpOpen: false,
         activeNewSessionDraftKeyRef: { current: `new:initial:${cwd}` },
-        scheduledOpenRef: { current: false },
+        pageOpenRef: { current: false },
         activeProjectKeyRef: { current: cwd },
         workspaceRestoreTokenRef: { current: 0 },
         suppressCwdBumpRef: { current: false },

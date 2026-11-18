@@ -1,8 +1,11 @@
 cask "pi-agent" do
-  version "0.7.7"
-  sha256 "5e415f1db3e4249b5827e594660175de98d9a0ef35406f5750a4500f0a43caf5"
+  arch arm: "aarch64", intel: "x64"
 
-  url "https://github.com/abcwyc/pi-agent-desktop/releases/download/v#{version}/Pi.Agent_#{version}_aarch64.dmg"
+  version "0.8.6"
+  sha256 arm:   "4901add68d5f128b27c4a3bf654f94d6e8125e4df8ca91b55cf79a23ef057109",
+         intel: "914f046f5c308baba0f5f3180ed34b8ac18b8d4770730e396d5eefdafe8c610c"
+
+  url "https://github.com/abcwyc/pi-agent-desktop/releases/download/v#{version}/Pi.Agent_#{version}_#{arch}.dmg"
   name "Pi Agent"
   desc "Local AI agent desktop app built on pi"
   homepage "https://github.com/abcwyc/pi-agent-desktop"
@@ -14,7 +17,6 @@ cask "pi-agent" do
 
   # The app upgrades itself from Settings with signed updater builds.
   auto_updates true
-  depends_on arch: :arm64
   # The app builds against macOS 11 (Tauri `minimumSystemVersion`), which is also
   # Homebrew's own floor, so a bare `depends_on :macos` is the whole requirement.
   depends_on :macos

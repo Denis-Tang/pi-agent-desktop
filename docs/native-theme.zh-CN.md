@@ -51,19 +51,26 @@
 下面是各项视觉选择背后的原因。合并后哪里看着不对，就按这里描述的意图恢复。
 
 **配色。** 颜色使用 Pi 原有语义变量，来源及 MIT 许可保留在
-[第三方许可说明](../public/THIRD_PARTY_NOTICES.txt)。“设置 › 外观”将跟随系统 / 浅色 / 深色与背景选择分开，
-背景有花瓣（`rex`，默认）、薄雾、草地、黄昏、纯色五种。外围、侧栏和设置外框共用渐变
-（`--canvas-background`）；阅读面浅色为白色，深色为石墨色 `#232328`，菜单为白色 / `#232327`。
-选中短条、默认星标、设置开关与滑块、文字选区和焦点统一使用 `#3b6cf6` / `#6b93ff` 蓝色；
+[第三方许可说明](../public/THIRD_PARTY_NOTICES.txt)。“设置 › 外观”只提供跟随系统 / 浅色 / 深色，没有背景选择。外围、侧栏和设置外框共用一个纯色中性底
+（`--canvas-background`，即 `--bg-panel`：`#f0f0f1` / `#19191a`），不使用渐变或彩色底；阅读面浅色为白色，深色为中性石墨色 `#242424`，菜单为白色 / `#262626`。
+选中短条、默认星标、设置开关与滑块、文字选区和焦点统一使用 `--menu-selection-color`，通过 CSS `AccentColor` 跟随系统强调色，
+不支持时回退为 `#3b6cf6` / `#6b93ff` 蓝色；
 发送等主按钮使用中性的前景／背景配色。浅色说明文字适度加深：普通标签及脚注目标
-4.5:1，弱化标签 3:1，侧栏标签在渐变上 4.5:1；不照搬仅适合装饰的浅灰。
+4.5:1，弱化标签 3:1，侧栏标签在底色上 4.5:1；不照搬仅适合装饰的浅灰。
 全部颜色仍在 `native-theme.css`，8px 选项内边距、4px 行间距、字体和输入框几何保持不变。
-背景缩略卡与实际窗口共用 `--wash-*` 色值。浏览器在首次绘制前读取 `pi-background`，
-服务通过 `/api/appearance` 将选择保存到 Pi Web 自身的配置文件，桌面端口改变后仍可恢复。
-快速切换串行保存，启动时的旧读取不能覆盖新选择；验证命令为 `node e2e/appearance.mjs`。
+验证命令为 `node e2e/appearance.mjs`。
 
-**形状与动效。** 圆角用 `--radius-sm/md/lg/xl`（6/8/12/16px）。控件高度是 `--control-height-sm` 28px
-或 `--control-height` 32px。层级阴影用四档 `--shadow-*`。缓动用 `--ease-native`。
+**形状与动效。** 圆角用 `--radius-xs/sm/md/lg/xl`（4/6/8/12/16px）；5px 的选项行圆角是菜单系统自己的 token。
+按钮高度用 `--control-h-sm/md/lg`（24/28/32px；`--control-height-sm` 和 `--control-height` 是 md、lg 的别名）。
+层级阴影用四档 `--shadow-*`。过渡用 `--dur-fast`（120ms，悬停与按下）或 `--dur-base`（180ms，展开与淡入），
+缓动用 `--ease-native`；只有无限循环动画保留自己的曲线。焦点环按所在表面保留各自粗细：半透明的 `--focus-ring` 在有底色的表面上是 3px；菜单用实色的 `--menu-focus-ring`（`--text`），保证焦点环在悬停行上对比度不低于 3:1（见 `e2e/option-controls.mjs`）。
+浮在其他界面之上的元素用 `--z-*` 层级（sticky 30、chrome 90、dropdown 120、popover 650、modal 1000、
+toast 1200、menu 2400）；组件内部的个位数 z-index 保持字面值。状态色用 `--danger`、`--success`、`--warning`，
+不写死红、绿、琥珀色。24 单位 viewBox 的图标描边 1.75 或 2，尺寸 12、14 或 16px。
+
+**不再新增内联字面值。** 组件新增内联 `fontSize`、`fontWeight` 或十六进制颜色时，
+`scripts/inline-style-tokens.test.mjs` 会失败。剩余的旧值按文件冻结在 `scripts/inline-style-baseline.json`；
+清理掉一部分后用 `node scripts/inline-style-tokens.mjs update` 下调基线（它不会上调计数）。
 
 **设置选项。** 子代理、模型、技能、插件、MCP 配置列表共用 8px 外留白、4px 行间距与 5px 行圆角，
 选中与相邻悬停不能贴合；鼠标移到选中项也不能覆盖选中底色。明暗模式、语言、发送快捷键、Diff、
@@ -77,7 +84,7 @@
 多行时加号仍跟随首行，发送按钮保持右下角同心圆。`e2e/composer-geometry.mjs` 验证
 12–24px 字号下的空输入、单行和多行输入。
 
-**统一的按钮样式。** 所有工具栏类控件都是安静的 28×28 小按钮，圆角 7px：悬停时是 `--bg-hover`，
+**统一的按钮样式。** 所有工具栏类控件都是安静的 28×28 小按钮，圆角 8px（`--radius-md`）：悬停时是 `--bg-hover`，
 处于开启状态时是 `--bg-selected`。开启状态故意比悬停深一档，这样"开着"不会被误认为"鼠标正停在上面"。
 适用于侧栏顶部按钮、顶栏操作按钮、面板开关、右侧面板标题行和文件面板的展开按钮。
 

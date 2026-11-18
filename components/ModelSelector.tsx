@@ -8,6 +8,8 @@ import { SelectorRow } from "./SelectorRow";
 
 export interface ModelSelectorOption {
   provider: string;
+  /** The provider's display name (DeepSeek, not deepseek); the id when it has none (M4). */
+  providerName?: string;
   modelId: string;
   name: string;
 }
@@ -45,7 +47,8 @@ export function filterModelOptions(options: ModelSelectorOption[], query: string
   if (!normalizedQuery) return options;
 
   return options.filter((option) => (
-    `${option.name} ${option.modelId}`
+    // Name, id, the provider's name and id, and provider/modelId all match (upstream #1308, #1514).
+    `${option.name} ${option.modelId} ${option.provider} ${option.providerName ?? ""} ${option.provider}/${option.modelId}`
       .toLocaleLowerCase()
       .includes(normalizedQuery)
   ));
@@ -78,12 +81,12 @@ export function ModelSelector({
   const sortedOptions = useMemo(() => [...options].sort(compareModelOptions), [options]);
   const filteredOptions = filterModelOptions(sortedOptions, filter);
   const showFilter = sortedOptions.length > MODEL_FILTER_THRESHOLD;
-  const modelsByProvider: { provider: string; options: ModelSelectorOption[] }[] = [];
+  const modelsByProvider: { provider: string; label: string; options: ModelSelectorOption[] }[] = [];
 
   for (const option of filteredOptions) {
     const group = modelsByProvider.find((item) => item.provider === option.provider);
     if (group) group.options.push(option);
-    else modelsByProvider.push({ provider: option.provider, options: [option] });
+    else modelsByProvider.push({ provider: option.provider, label: option.providerName || option.provider, options: [option] });
   }
 
   const currentName = selectedLabel ?? (value
@@ -125,11 +128,11 @@ export function ModelSelector({
         padding: "0 9px",
         overflow: "hidden",
         border: "var(--hairline) solid var(--border)",
-        borderRadius: 5,
+        borderRadius: "var(--radius-sm)",
         background: locked ? "var(--bg-panel)" : "var(--bg)",
         color: locked ? "var(--text-dim)" : "var(--text)",
         cursor: locked ? "default" : "pointer",
-        fontSize: 12,
+        fontSize: "var(--fs-caption)",
         textAlign: "left",
       }
     : {
@@ -143,13 +146,13 @@ export function ModelSelector({
         padding: isMobile ? "8px 10px" : "8px 12px",
         overflow: "hidden",
         border: "none",
-        borderRadius: 9,
+        borderRadius: "var(--radius-md)",
         background: open ? "var(--bg-hover)" : "none",
         color: "var(--text-muted)",
         cursor: locked ? "not-allowed" : "pointer",
-        fontSize: 12,
+        fontSize: "var(--fs-caption)",
         opacity: locked ? 0.5 : 1,
-        transition: "background 0.12s, color 0.12s",
+        transition: "background var(--dur-fast) var(--ease-native), color var(--dur-fast) var(--ease-native)",
       };
 
   const choose = (option: ModelSelectorOption) => {
@@ -209,7 +212,7 @@ export function ModelSelector({
         }}
       >
         {busy ? (
-          <svg width={chipIconSize} height={chipIconSize} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite", flexShrink: 0 }} aria-hidden="true">
+          <svg width={chipIconSize} height={chipIconSize} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite", flexShrink: 0 }} aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           </svg>
         ) : (
@@ -260,9 +263,9 @@ export function ModelSelector({
               maxHeight,
               overflow: "hidden",
               border: "var(--hairline) solid var(--border)",
-              borderRadius: 8,
+              borderRadius: "var(--radius-md)",
               background: "var(--bg)",
-              boxShadow: openAbove ? "0 -4px 16px rgba(0,0,0,0.10)" : "0 4px 16px rgba(0,0,0,0.10)",
+              boxShadow: "var(--shadow-popover)",
             }}
           >
             {showFilter && (
@@ -284,12 +287,12 @@ export function ModelSelector({
                     minWidth: isMobile ? 0 : 220,
                     padding: "5px 8px",
                     border: "var(--hairline) solid var(--border)",
-                    borderRadius: 5,
+                    borderRadius: "var(--radius-sm)",
                     outline: "none",
                     background: "var(--bg)",
                     color: "var(--text)",
                     fontFamily: "var(--font-mono)",
-                    fontSize: 11,
+                    fontSize: "var(--fs-micro)",
                   }}
                 />
               </div>
@@ -305,14 +308,14 @@ export function ModelSelector({
                 </SelectorRow>
               )}
               {modelsByProvider.length === 0 ? (
-                <div style={{ padding: "8px 12px", color: "var(--text-dim)", fontSize: 12, whiteSpace: "nowrap" }}>
+                <div style={{ padding: "8px 12px", color: "var(--text-dim)", fontSize: "var(--fs-caption)", whiteSpace: "nowrap" }}>
                   {filter.trim() ? t("chat.noMatchingModels") : "No available models"}
                 </div>
               ) : modelsByProvider.map((group, index) => (
                 <div key={group.provider}>
                   {modelsByProvider.length > 1 && (
-                    <div style={{ padding: "6px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--border)" : "none", color: "var(--text-dim)", fontSize: 10, fontWeight: 600, letterSpacing: 0, textTransform: "uppercase" }}>
-                      {group.provider}
+                    <div style={{ padding: "6px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--border)" : "none", color: "var(--text-dim)", fontSize: "var(--fs-micro)", fontWeight: "var(--fw-semibold)", letterSpacing: 0 }}>
+                      {group.label}
                     </div>
                   )}
                   {group.options.map((option) => {

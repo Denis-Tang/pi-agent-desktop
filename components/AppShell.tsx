@@ -10,18 +10,22 @@ import { selectProjectDirectoryNative } from "./ProjectPicker";
 import { SessionSidebar } from "./SessionSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { AppNoticeShelf } from "./AppNoticeShelf";
+import { appNotify, updateAppNotice } from "@/lib/notification-store";
+import { useMenuPlacement } from "@/hooks/useMenuPlacement";
+import type { MenuAnchor } from "@/lib/menu-placement";
 import { useScheduledRunNotifications } from "@/hooks/useScheduledRunNotifications";
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { clearDraft } from "@/lib/draft-store";
+import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
 import { TabBar, type Tab } from "./TabBar";
+import { LazyTerminalPanel as TerminalPanel, preloadTerminalPanel } from "./LazyTerminalPanel";
 
 // Heavy, rarely-used surfaces are code-split out of the main bundle. The
 // config modals may never be opened at all; FileViewer drags in markdown +
 // syntax highlighting a second time and only matters once a file tab opens.
 const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false });
 const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false });
-// Only mounted once opened; xterm alone is a large share of the page bundle.
-const TerminalPanel = dynamic(() => import("./TerminalPanel").then((m) => m.TerminalPanel), { ssr: false });
+const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false });
 const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false });
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { SettingsPanel } from "./SettingsPanel";
@@ -30,7 +34,6 @@ import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDial
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
 import { UpdateReminder } from "./UpdateReminder";
 import { useTheme } from "@/hooks/useTheme";
-import { useBackground } from "@/hooks/useBackground";
 import { useFonts } from "@/hooks/useFonts";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -58,9 +61,11 @@ import { WindowControls, useDesktopChrome, useReportDesktopReady, useWindowDrag 
 import { SystemPromptPanel } from "./SystemPromptPanel";
 import { ToolDefinitionsPanel } from "./ToolDefinitionsPanel";
 import { AgentSessionPanel } from "./AgentSessionPanel";
+import { SessionChatPanel } from "./SessionChatPanel";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { artifactPanelTab, artifactTabId, artifactTabsForSession, upsertArtifactTab, type ArtifactTab } from "./artifact-tabs";
 import { ArtifactPanel } from "./ArtifactPanel";
+import { ArtifactsView } from "./artifacts/ArtifactsView";
 import { setArtifactOpener, useArtifactTitles } from "@/lib/artifact-store";
 import { useAudio } from "@/hooks/useAudio";
 import { copyText } from "@/lib/clipboard";
@@ -100,13 +105,24 @@ import { cacheWarmingRows } from "@/lib/cache-warming-display";
 import type { McpErrorResponse, ProjectTrustStatus } from "@/lib/api-types";
 import type { ChatInputHandle } from "./ChatInput";
 import type { FileExplorerHandle } from "./FileExplorer";
+import type { AgentEndInfo } from "@/hooks/useAgentSession";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { FileViewerState } from "@/lib/file-viewer-state";
 import type { ToolEntry } from "@/lib/tool-presets";
-import { getSessionFamily } from "@/lib/session-family";
+import { getSessionFamily, isHiddenRelation, sideChatTitle } from "@/lib/session-family";
+import { createSideChat, deleteSideChat } from "@/lib/side-chat-client";
+import { addSideTab, pruneSideTabs, readSideTabs, SIDE_TABS_KEY, writeSideTabs, type SideTab } from "@/lib/side-tabs";
 import { getLastSettingsSection, type SettingsSection } from "@/lib/settings-navigation";
+import { archivedProjectRootFor, restoreProjectRoot } from "@/lib/archived-projects";
+import { getProjectDisplayName } from "@/lib/project-display";
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
+/** A page covering the chat area, named by `?view=`. */
+type WorkspaceView = "tasks" | "scheduled" | "artifacts" | null;
+
+function parseWorkspaceView(value: string | null | undefined): WorkspaceView {
+  return value === "tasks" || value === "scheduled" || value === "artifacts" ? value : null;
+}
 type AutoNameStatus =
   | { kind: "idle" }
   | { kind: "naming" }
@@ -140,7 +156,6 @@ export function AppShell() {
   // into the desktop config while the settings dialog is closed. The sidebar's
   // sun/moon toggle was removed — theme selection lives in Settings → General.
   useTheme();
-  useBackground();
   useFonts();
   const { locale, t: translate } = useI18n();
   const isMobile = useIsMobile();
@@ -188,12 +203,17 @@ export function AppShell() {
       });
     return () => controller.abort();
   }, []);
-  // The Scheduled page covers the chat area without unmounting it, so the open session keeps its state.
-  const [scheduledOpen, setScheduledOpen] = useState(() => searchParams?.get("view") === "scheduled");
+  // The Scheduled and Artifacts pages cover the chat area without unmounting
+  // it, so the open session keeps its state. At most one is open (`?view=`).
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() => parseWorkspaceView(searchParams?.get("view")));
+  const tasksOpen = workspaceView === "tasks";
+  const scheduledOpen = workspaceView === "scheduled";
+  const artifactsOpen = workspaceView === "artifacts";
+  const pageOpen = workspaceView !== null;
   // Read by restoreWorkspaceContext and handleSelectSession; those identities
-  // must not change when the page opens.
-  const scheduledOpenRef = useRef(scheduledOpen);
-  scheduledOpenRef.current = scheduledOpen;
+  // must not change when a page opens.
+  const pageOpenRef = useRef(pageOpen);
+  pageOpenRef.current = pageOpen;
   const [explorerUploadBusy, setExplorerUploadBusy] = useState(false);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
   // The panel is a preview surface; keep the file index hidden until asked for.
@@ -241,7 +261,6 @@ export function AppShell() {
     () => getSessionFamily(sessionsWithSelection, selectedSession?.id),
     [selectedSession?.id, sessionsWithSelection],
   );
-  const hasSubagentSessions = Boolean(activeSessionFamily?.subagents.length);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
   const handleRunningSessionIdsChange = useCallback((ids: Set<string>) => {
     setRunningSessionIds((previous) => {
@@ -269,12 +288,15 @@ export function AppShell() {
   }, []);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  // Shortcuts open their section; only the plain Settings button opens a phone's list of sections (P1).
+  const [settingsOpenAtHome, setSettingsOpenAtHome] = useState(false);
   useNativeContextMenu();
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [topMoreOpen, setTopMoreOpen] = useState(false);
   const topMoreRef = useRef<HTMLDivElement>(null);
   const topMoreMenuRef = useRef<HTMLDivElement>(null);
   const [topMorePos, setTopMorePos] = useState<{ top: number; right: number } | null>(null);
+  const [topMoreAnchor, setTopMoreAnchor] = useState<MenuAnchor | null>(null);
   useMenuNavigation(topMoreOpen && Boolean(topMorePos), topMoreMenuRef, () => setTopMoreOpen(false));
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const shortcutHelpDialogRef = useRef<HTMLDivElement | null>(null);
@@ -287,6 +309,23 @@ export function AppShell() {
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightPanelExpanded, setRightPanelExpanded] = useState(false);
   const rightPanelFullWidth = rightPanelOpen && rightPanelExpanded && !isMobile;
+  useEffect(() => {
+    const preload = () => {
+      // A failed speculative load must not make the on-demand loader's state
+      // sticky; opening the panel below retries the same import.
+      void preloadTerminalPanel().catch(() => {});
+    };
+    if (rightPanelOpen) {
+      preload();
+      return;
+    }
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(preload, { timeout: 2_000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = window.setTimeout(preload, 1_000);
+    return () => window.clearTimeout(id);
+  }, [rightPanelOpen]);
   useEffect(() => {
     if (!rightPanelOpen || isMobile) setRightPanelExpanded(false);
   }, [rightPanelOpen, isMobile]);
@@ -477,6 +516,8 @@ export function AppShell() {
   const [sessionStats, setSessionStats] = useState<SessionStatsInfo | null>(null);
   const [autoNameStatus, setAutoNameStatus] = useState<AutoNameStatus>({ kind: "idle" });
   const autoNameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoNameInFlightRef = useRef(new Set<string>());
+  const autoNameNoticeIdsRef = useRef(new Map<string, string>());
   const activeSessionIdRef = useRef<string | null>(selectedSession?.id ?? null);
   activeSessionIdRef.current = selectedSession?.id ?? null;
   const handleSessionStatsChange = useCallback((stats: SessionStatsInfo | null) => {
@@ -505,11 +546,13 @@ export function AppShell() {
     }
   }, [sessionHasBranches]);
 
+  // The Agents panel stays open without members: its main row starts a side chat (C1).
+  const hasAgentsFamily = Boolean(activeSessionFamily);
   useEffect(() => {
-    if (!hasSubagentSessions) {
+    if (!hasAgentsFamily) {
       setActiveTopPanel((panel) => panel === "agents" ? null : panel);
     }
-  }, [hasSubagentSessions]);
+  }, [hasAgentsFamily]);
 
   useEffect(() => {
     if (rightPanelFullWidth) setActiveTopPanel(null);
@@ -604,11 +647,16 @@ export function AppShell() {
       const rect = topMoreRef.current?.getBoundingClientRect();
       if (!rect) return;
       setTopMorePos({ top: rect.bottom + 7, right: window.innerWidth - rect.right - 2 });
+      setTopMoreAnchor({ top: rect.top, bottom: rect.bottom, right: rect.right + 2 });
     };
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
   }, [topMoreOpen]);
+
+  // The menu is measured after rendering, so a short window flips it above
+  // the trigger instead of letting its last entries fall off the screen.
+  const placedTopMorePos = useMenuPlacement(topMoreOpen ? topMoreAnchor : null, topMoreMenuRef);
 
   useEffect(() => {
     if (!topMoreOpen) return;
@@ -690,13 +738,38 @@ export function AppShell() {
   const [artifactTabs, setArtifactTabs] = useState<ArtifactTab[]>([]);
   // artifactPanelTab reads each tab's newest title; this re-renders when one changes.
   useArtifactTitles(artifactTabs);
-  const panelTabs: Tab[] = useMemo(() => [...fileTabs, ...terminalTabs.map((tab) => ({
+  // A2: the order the user dragged the tabs into; tabs opened since go last.
+  const [panelTabOrder, setPanelTabOrder] = useState<string[]>([]);
+  // C1: side chats open as right-panel tabs, kept per main session in this
+  // browser tab (sessionStorage); only the shown family's tabs are listed.
+  const [sideTabs, setSideTabs] = useState<SideTab[]>([]);
+  const [sideTabsRestored, setSideTabsRestored] = useState(false);
+  // The first message a just-forked side chat's tab sends, once.
+  const [sideChatPrompts, setSideChatPrompts] = useState<Record<string, string>>({});
+  const familyRootId = activeSessionFamily?.root.id ?? null;
+  const familyMembers = activeSessionFamily?.subagents;
+  const visibleSideTabs = useMemo(
+    () => sideTabs.filter((tab) => tab.parentId === familyRootId),
+    [familyRootId, sideTabs],
+  );
+  const panelTabs: Tab[] = useMemo(() => orderPanelTabs([...fileTabs, ...terminalTabs.map((tab) => ({
     id: tab.id,
     label: getFileName(tab.cwd) || tab.cwd,
     filePath: tab.cwd,
     kind: "terminal" as const,
     closing: Boolean(tab.closing),
-  })), ...artifactTabs.map(artifactPanelTab)], [fileTabs, terminalTabs, artifactTabs]);
+  })), ...artifactTabs.map(artifactPanelTab), ...visibleSideTabs.map((tab) => {
+    const member = familyMembers?.find((session) => session.id === tab.sessionId);
+    const label = member ? sideChatTitle(member, translate("sideChat.title"), familyMembers ?? []) : translate("sideChat.title");
+    return { id: `agent:${tab.sessionId}`, label, filePath: label, kind: "side" as const };
+  })], panelTabOrder), [fileTabs, terminalTabs, artifactTabs, visibleSideTabs, familyMembers, translate, panelTabOrder]);
+  const activeSideTab = visibleSideTabs.find((tab) => `agent:${tab.sessionId}` === activeFileTabId) ?? null;
+  // A closed tab leaves the saved order, so reopening it appends it like any new tab.
+  const panelTabIds = panelTabs.map((tab) => tab.id).join("\n");
+  useEffect(() => {
+    const open = new Set(panelTabIds.split("\n"));
+    setPanelTabOrder((order) => order.every((id) => open.has(id)) ? order : order.filter((id) => open.has(id)));
+  }, [panelTabIds]);
   const activeArtifactTab = artifactTabs.find((tab) => tab.id === activeFileTabId) ?? null;
   const handleRightPanelToggle = useCallback(() => {
     if (isMobile) {
@@ -942,9 +1015,9 @@ export function AppShell() {
       // the restored session's messages.
       setSelectedSession(s);
       setSessionKey((k) => k + 1);
-      // A direct Scheduled URL can restore its hidden workspace while sessions
-      // load. That fills the chat but must not switch the visible page.
-      if (!scheduledOpenRef.current) {
+      // A direct Scheduled / Artifacts URL can restore its hidden workspace while
+      // sessions load. That fills the chat but must not switch the visible page.
+      if (!pageOpenRef.current) {
         if (new URLSearchParams(window.location.search).get("session") !== s.id) {
           router.replace(`?session=${encodeURIComponent(s.id)}`, { scroll: false });
         }
@@ -1048,16 +1121,16 @@ export function AppShell() {
       restoreWorkspaceContext(newProject, cwd);
     }
     // This callback also runs when the sidebar picks its default project on a
-    // direct Scheduled URL. There is no explicit navigation away from that
-    // page yet, so retain the URL that made it visible.
-    if (!scheduledOpenRef.current) {
+    // direct Scheduled / Artifacts URL. There is no explicit navigation away
+    // from that page yet, so retain the URL that made it visible.
+    if (!pageOpenRef.current) {
       router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
     }
   }, [activeCwd, activeFileTabId, invalidateWorkspaceRestore, newSessionCwd, router, selectedSession, restoreWorkspaceContext]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number) => {
-    // Picking a session means leaving Scheduled; a cold-start restore must not.
-    if (!isRestore) setScheduledOpen(false);
+    // Picking a session means leaving Scheduled / Artifacts; a cold-start restore must not.
+    if (!isRestore) setWorkspaceView(null);
     setNewSessionWorkspaceKind(
       session.workspaceKind
       ?? (chatWorkspaceCwd && session.cwd === chatWorkspaceCwd ? "chat" : "project"),
@@ -1120,8 +1193,8 @@ export function AppShell() {
     // replace in production Next.js triggers a Suspense remount loop.
     // Tab-memory restore lands on `/` and must write `?session=` so reload
     // and copy-link keep this session.
-    if (isRestore && scheduledOpenRef.current) {
-      // A cold-start restore behind the Scheduled page leaves `?view=scheduled` alone.
+    if (isRestore && pageOpenRef.current) {
+      // A cold-start restore behind the Scheduled / Artifacts page leaves `?view=` alone.
     } else if (!isRestore || new URLSearchParams(window.location.search).get("session") !== session.id) {
       router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
     }
@@ -1134,7 +1207,7 @@ export function AppShell() {
   ) => {
     const resolvedWorkspaceKind = workspaceKind
       ?? (chatWorkspaceCwd && cwd === chatWorkspaceCwd ? "chat" : newSessionWorkspaceKind);
-    setScheduledOpen(false);
+    setWorkspaceView(null);
     invalidateWorkspaceRestore();
     setNewSessionWorkspaceKind(resolvedWorkspaceKind);
     // "New task" is an explicit reset. A cwd-based blank-task draft would
@@ -1180,6 +1253,16 @@ export function AppShell() {
     ));
   }, []);
 
+  // The keyboard shortcut and the app menu start a session in the active cwd,
+  // which is an archived project while one of its sessions is open. Those stay
+  // readable; a new one waits until the project is restored (sidebar rule).
+  const blockArchivedNewSession = useCallback((cwd: string): boolean => {
+    const root = archivedProjectRootFor(cwd, sessionCatalog);
+    if (!root) return false;
+    appNotify.info({ message: translate("sidebar.projectArchivedNewSession", { name: getProjectDisplayName(root, [root]) }) });
+    return true;
+  }, [sessionCatalog, translate]);
+
   const handleProjectChangeFromComposer = useCallback((projectRoot: string) => {
     if (selectedSession || isChatWorkspaceActive) return;
     handleNewSession(`project-${Date.now()}`, projectRoot, "project");
@@ -1189,16 +1272,20 @@ export function AppShell() {
     if (!desktopMode || isChatWorkspaceActive) return;
     try {
       const cwd = await selectProjectDirectoryNative(projectPickerStartCwd, "");
-      if (cwd) handleNewSession(`project-${Date.now()}`, cwd, "project");
+      if (!cwd) return;
+      // Picking a folder is the explicit "add project" gesture: it restores an archived one.
+      const archivedRoot = archivedProjectRootFor(cwd, sessionCatalog);
+      if (archivedRoot) restoreProjectRoot(archivedRoot);
+      handleNewSession(`project-${Date.now()}`, cwd, "project");
     } catch (error) {
       console.error("Failed to switch project:", error);
     }
-  }, [desktopMode, handleNewSession, isChatWorkspaceActive, projectPickerStartCwd]);
+  }, [desktopMode, handleNewSession, isChatWorkspaceActive, projectPickerStartCwd, sessionCatalog]);
 
   const handleNativeMenuAction = useCallback((payload: string) => {
     if (payload === "new-session") {
       const cwd = isChatWorkspaceActive ? chatWorkspaceCwd : activeCwd;
-      if (cwd) {
+      if (cwd && (isChatWorkspaceActive || !blockArchivedNewSession(cwd))) {
         handleNewSession(
           `native-menu-${Date.now()}`,
           cwd,
@@ -1212,11 +1299,13 @@ export function AppShell() {
       setTopMoreOpen(false);
       setSettingsSection(payload === "settings-general" ? "general" : "models");
     }
-  }, [activeCwd, chatWorkspaceCwd, handleNewSession, isChatWorkspaceActive]);
+  }, [activeCwd, blockArchivedNewSession, chatWorkspaceCwd, handleNewSession, isChatWorkspaceActive]);
 
   const openSettingsAtLastSection = useCallback(() => {
     setActiveTopPanel(null);
     setTopMoreOpen(false);
+    // P1: the plain Settings button opens a phone's Settings on its list of sections.
+    setSettingsOpenAtHome(true);
     // A project-only section without a project falls back to General (SettingsPanel re-checks).
     setSettingsSection(getLastSettingsSection(
       isChatWorkspaceActive ? null : selectedSession?.cwd ?? newSessionCwd ?? activeCwd,
@@ -1241,11 +1330,14 @@ export function AppShell() {
   useGlobalKeyboardShortcuts({
     onNewSession: settingsSection || shortcutHelpOpen
       ? undefined
-      : (cwd: string) => handleNewSession(
-        `kb-${Date.now()}`,
-        cwd,
-        isChatWorkspaceActive ? "chat" : "project",
-      ),
+      : (cwd: string) => {
+        if (!isChatWorkspaceActive && blockArchivedNewSession(cwd)) return;
+        handleNewSession(
+          `kb-${Date.now()}`,
+          cwd,
+          isChatWorkspaceActive ? "chat" : "project",
+        );
+      },
     activeCwd: isChatWorkspaceActive ? chatWorkspaceCwd : activeCwd,
     // Only while open: a closed panel must leave \ and focus alone.
     onCloseRightPanel: rightPanelOpen && !shortcutHelpOpen ? handleRightPanelClose : undefined,
@@ -1305,32 +1397,45 @@ export function AppShell() {
       .catch(() => {});
   }, []);
 
-  const handleOpenSession = useCallback(async (sessionId: string) => {
+  const handleOpenSession = useCallback(async (sessionId: string, entryId?: string) => {
     // Prefer the catalogue the sidebar already delivered: selecting from it
     // avoids a full detail round trip just to obtain the SessionInfo.
     const catalogued = sessionCatalog.find((s) => s.id === sessionId);
     if (catalogued && !catalogued.transient) {
-      handleSelectSession(catalogued);
+      handleSelectSession(catalogued, false, entryId);
       return;
     }
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
       const data = await response.json() as { info?: SessionInfo; error?: string };
       if (!response.ok || !data.info) throw new Error(data.error ?? `HTTP ${response.status}`);
-      handleSelectSession(data.info);
+      handleSelectSession(data.info, false, entryId);
     } catch (error) {
       console.error("[pi-web] failed to open session:", error instanceof Error ? error.message : error);
     }
   }, [handleSelectSession, sessionCatalog]);
 
-  const handleOpenScheduled = useCallback(() => {
-    setScheduledOpen(true);
+  const openWorkspaceView = useCallback((view: Exclude<WorkspaceView, null>) => {
+    setWorkspaceView(view);
     if (isMobile) setSidebarOpen(false);
     // Skip the replace when the URL already says so (see handleSelectSession).
-    if (new URLSearchParams(window.location.search).get("view") !== "scheduled") {
-      router.replace("?view=scheduled", { scroll: false });
+    if (new URLSearchParams(window.location.search).get("view") !== view) {
+      router.replace(`?view=${view}`, { scroll: false });
     }
   }, [isMobile, router]);
+  const handleOpenTasks = useCallback(() => openWorkspaceView("tasks"), [openWorkspaceView]);
+  // The task the Scheduled page opens on; null opens its list. Bumped per open so
+  // picking the same task again from the Tasks calendar still remounts on it.
+  const [scheduledFocus, setScheduledFocus] = useState<{ taskId: string; seq: number } | null>(null);
+  const handleOpenScheduled = useCallback(() => {
+    setScheduledFocus(null);
+    openWorkspaceView("scheduled");
+  }, [openWorkspaceView]);
+  const handleOpenScheduledTask = useCallback((taskId: string) => {
+    setScheduledFocus((current) => ({ taskId, seq: (current?.seq ?? 0) + 1 }));
+    openWorkspaceView("scheduled");
+  }, [openWorkspaceView]);
+  const handleOpenArtifacts = useCallback(() => openWorkspaceView("artifacts"), [openWorkspaceView]);
 
   // Validated and allow-listed like any project pick, which /api/models needs for the new folder.
   const handleBrowseScheduledFolder = useCallback(
@@ -1390,12 +1495,14 @@ export function AppShell() {
     }
   }, [handleSelectSession, locale]);
 
-  const handleAgentEnd = useCallback(() => {
+  const handleAgentEnd = useCallback((end?: AgentEndInfo) => {
     setRefreshKey((k) => k + 1);
     setExplorerRefreshKey((k) => k + 1);
     if (selectedSession) hydrateSelectedSession(selectedSession.id);
 
-    if (selectedSession?.relation?.kind === "subagent") return;
+    // A stopped run did not finish a task: refresh, but announce nothing.
+    if (end?.aborted) return;
+    if (isHiddenRelation(selectedSession?.relation)) return;
     if (!shouldShowBrowserNotification()) return;
     const targetSession = selectedSession;
     deliverSessionNotification({
@@ -1426,7 +1533,7 @@ export function AppShell() {
   });
 
   const handleAttentionNeeded = useCallback((request: BlockingExtensionUiRequest) => {
-    if (selectedSession?.relation?.kind === "subagent") return;
+    if (isHiddenRelation(selectedSession?.relation)) return;
     if (!shouldShowBrowserNotification()) return;
     if (!claimExtensionAttentionNotification(request, notifiedAttentionRequestIdsRef.current)) return;
 
@@ -1442,12 +1549,21 @@ export function AppShell() {
 
   const handleAutoName = useCallback(async () => {
     const sessionId = selectedSession?.id;
-    if (!sessionId || autoNameStatus.kind === "naming") return;
+    if (!sessionId || autoNameInFlightRef.current.has(sessionId)) return;
+    autoNameInFlightRef.current.add(sessionId);
+    if (autoNameTimerRef.current) clearTimeout(autoNameTimerRef.current);
     setAutoNameStatus({ kind: "naming" });
+    const progress = { message: translate("title.generatingNotice"), type: "info" as const, persistent: true, action: undefined };
+    const previousNoticeId = autoNameNoticeIdsRef.current.get(sessionId);
+    const noticeId = previousNoticeId && updateAppNotice(previousNoticeId, progress)
+      ? previousNoticeId
+      : appNotify.info(progress);
+    autoNameNoticeIdsRef.current.set(sessionId, noticeId);
 
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-name`, {
         method: "POST",
+        signal: AbortSignal.timeout(105_000),
       });
       const body = (await response.json().catch(() => ({}))) as { title?: string; error?: string };
       if (!response.ok || !body.title) {
@@ -1455,6 +1571,9 @@ export function AppShell() {
       }
 
       const title = body.title.trim();
+      if (!title) throw new Error(translate("title.emptyResponse"));
+      const completed = { message: translate("title.updatedNotice", { title }), type: "success" as const, persistent: false };
+      if (!updateAppNotice(noticeId, completed)) appNotify.success(completed);
       setRefreshKey((key) => key + 1);
       if (activeSessionIdRef.current !== sessionId) return;
       setSelectedSession((current) => current?.id === sessionId ? { ...current, name: title } : current);
@@ -1462,16 +1581,29 @@ export function AppShell() {
       setAutoNameStatus({ kind: "success" });
       autoNameTimerRef.current = setTimeout(() => setAutoNameStatus({ kind: "idle" }), 1800);
     } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const authenticationFailed = /\b401\b|authentication[_ ](?:error|fails?)|invalid[_ ]api[_ ]?key/i.test(detail);
+      const message = authenticationFailed
+        ? translate("title.authError")
+        : error instanceof Error && error.name === "TimeoutError"
+          ? translate("title.timeoutNotice")
+          : translate("title.errorNotice", { error: detail });
+      const failed = {
+        message, type: "error" as const, persistent: true,
+        action: { label: translate("title.modelSettings"), run: () => setSettingsSection("models") },
+      };
+      if (!updateAppNotice(noticeId, failed)) appNotify.error(failed);
       if (activeSessionIdRef.current !== sessionId) return;
-      const message = error instanceof Error ? error.message : String(error);
       setAutoNameStatus({ kind: "error", message });
       autoNameTimerRef.current = setTimeout(() => setAutoNameStatus({ kind: "idle" }), 5000);
+    } finally {
+      autoNameInFlightRef.current.delete(sessionId);
     }
-  }, [autoNameStatus.kind, selectedSession?.id]);
+  }, [selectedSession?.id, translate]);
 
   useEffect(() => {
     if (autoNameTimerRef.current) clearTimeout(autoNameTimerRef.current);
-    setAutoNameStatus({ kind: "idle" });
+    setAutoNameStatus(selectedSession?.id && autoNameInFlightRef.current.has(selectedSession.id) ? { kind: "naming" } : { kind: "idle" });
   }, [selectedSession?.id]);
 
   const handleSessionForked = useCallback((newSessionId: string) => {
@@ -1488,19 +1620,26 @@ export function AppShell() {
     router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
   }, [invalidateWorkspaceRestore, router, hydrateSelectedSession]);
 
-  const handleAskInNewChat = useCallback(async (
-    prompt: string,
+  // The Artifacts page's "continue in new chat": like the quote flow, a fork at
+  // the artifact's entry that sends the prompt once it opens. The source may
+  // not be the session shown, so the fork is opened from its own info.
+  const handleContinueArtifact = useCallback(async (
     sourceSessionId: string,
     sourceEntryId: string,
+    prompt: string,
   ) => {
     const result = await sendAgentCommand<{ newSessionId?: string }>(sourceSessionId, {
       type: "fork_branch",
       entryId: sourceEntryId,
     });
     if (!result?.newSessionId) throw new Error(translate("chat.quoteForkFailed"));
+    const response = await fetch(`/api/sessions/${encodeURIComponent(result.newSessionId)}`, { cache: "no-store" });
+    const data = await response.json().catch(() => ({})) as { info?: SessionInfo; error?: string };
+    if (!response.ok || !data.info) throw new Error(data.error ?? translate("chat.quoteForkFailed"));
     setPendingQuotePrompt({ sessionId: result.newSessionId, text: prompt });
-    handleSessionForked(result.newSessionId);
-  }, [handleSessionForked, translate]);
+    setRefreshKey((k) => k + 1);
+    handleSelectSession(data.info);
+  }, [handleSelectSession, translate]);
 
   const handleInitialRestoreDone = useCallback(() => {
     setInitialSessionRestored(true);
@@ -1622,11 +1761,19 @@ export function AppShell() {
   };
 
   const handleCloseFileTab = useCallback((tabId: string) => {
+    if (tabId.startsWith("agent:")) {
+      const sessionId = tabId.slice("agent:".length);
+      const remaining = visibleSideTabs.filter((tab) => tab.sessionId !== sessionId);
+      setSideTabs((tabs) => tabs.filter((tab) => tab.sessionId !== sessionId));
+      setActiveFileTabId((cur) => cur !== tabId ? cur : fileTabs.at(-1)?.id ?? terminalTabs.at(-1)?.id ?? artifactTabs.at(-1)?.id ?? (remaining.at(-1) ? `agent:${remaining.at(-1)!.sessionId}` : null));
+      if (!remaining.length && !fileTabs.length && !terminalTabs.length && !artifactTabs.length) setRightPanelOpen(false);
+      return;
+    }
     if (artifactTabs.some((tab) => tab.id === tabId)) {
       const remaining = artifactTabs.filter((tab) => tab.id !== tabId);
       setArtifactTabs(remaining);
       setActiveFileTabId((cur) => cur !== tabId ? cur : remaining.at(-1)?.id ?? fileTabs.at(-1)?.id ?? terminalTabs.at(-1)?.id ?? null);
-      if (!remaining.length && !fileTabs.length && !terminalTabs.length) setRightPanelOpen(false);
+      if (!remaining.length && !fileTabs.length && !terminalTabs.length && !visibleSideTabs.length) setRightPanelOpen(false);
       return;
     }
     if (terminalTabs.some((tab) => tab.id === tabId)) {
@@ -1635,7 +1782,7 @@ export function AppShell() {
     }
     setFileTabs((prev) => {
       const next = prev.filter((t) => t.id !== tabId);
-      if (next.length === 0 && terminalTabs.length === 0 && artifactTabs.length === 0) setRightPanelOpen(false);
+      if (next.length === 0 && terminalTabs.length === 0 && artifactTabs.length === 0 && visibleSideTabs.length === 0) setRightPanelOpen(false);
       return next;
     });
     setActiveFileTabId((cur) => {
@@ -1643,7 +1790,95 @@ export function AppShell() {
       const remaining = fileTabs.filter((t) => t.id !== tabId);
       return remaining.at(-1)?.id ?? terminalTabs.at(-1)?.id ?? artifactTabs.at(-1)?.id ?? null;
     });
-  }, [fileTabs, terminalTabs, artifactTabs]);
+  }, [fileTabs, terminalTabs, artifactTabs, visibleSideTabs]);
+
+  // --- C1: side chats in right-panel tabs ---
+  // Restored once from this browser tab, then written back on every change.
+  useEffect(() => {
+    try {
+      setSideTabs(readSideTabs(window.sessionStorage.getItem(SIDE_TABS_KEY)));
+    } catch {
+      // Private mode or blocked storage: tabs live for this page only.
+    }
+    setSideTabsRestored(true);
+  }, []);
+  useEffect(() => {
+    if (!sideTabsRestored) return;
+    try {
+      const value = writeSideTabs(sideTabs);
+      if (value === null) window.sessionStorage.removeItem(SIDE_TABS_KEY);
+      else window.sessionStorage.setItem(SIDE_TABS_KEY, value);
+    } catch {
+      // Best-effort, as above.
+    }
+  }, [sideTabs, sideTabsRestored]);
+
+  // A deleted side chat's tab goes once the catalog no longer lists it; a
+  // just-forked one waits until the catalog has shown it.
+  const seenSideIdsRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (sessionCatalog.length === 0) return;
+    const ids = new Set(sessionCatalog.map((session) => session.id));
+    for (const tab of sideTabs) if (ids.has(tab.sessionId)) seenSideIdsRef.current.add(tab.sessionId);
+    setSideTabs((tabs) => pruneSideTabs(tabs, ids, seenSideIdsRef.current));
+  }, [sessionCatalog, sideTabs]);
+
+  // One session, one chat: the main chat showing a side chat closes its tab.
+  useEffect(() => {
+    if (!selectedSessionId || !sideTabs.some((tab) => tab.sessionId === selectedSessionId)) return;
+    setSideTabs((tabs) => tabs.filter((tab) => tab.sessionId !== selectedSessionId));
+  }, [selectedSessionId, sideTabs]);
+
+  // Another family's side tab is not listed: leave it for the latest other tab.
+  useEffect(() => {
+    if (!activeFileTabId?.startsWith("agent:") || activeSideTab) return;
+    setActiveFileTabId(panelTabsRef.current.fileTabs.at(-1)?.id ?? panelTabsRef.current.terminalTabs.at(-1)?.id ?? null);
+  }, [activeFileTabId, activeSideTab]);
+
+  const openSideTab = useCallback((sessionId: string, parentId: string) => {
+    setSideTabs((tabs) => addSideTab(tabs, { sessionId, parentId }));
+    setActiveFileTabId(`agent:${sessionId}`);
+    setRightPanelOpen(true);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile]);
+
+  // `/side`, the composer's Side chat button, "Ask in side chat" and the Agents panel.
+  const handleSideSession = useCallback((session: SessionInfo, prompt: string | null) => {
+    const parentId = session.relation?.kind === "side" ? session.relation.parentSessionId : null;
+    if (!parentId) return;
+    if (prompt) setSideChatPrompts((prompts) => ({ ...prompts, [session.id]: prompt }));
+    // The sidebar reloads, so the family (and the Agents panel) lists it.
+    setRefreshKey((key) => key + 1);
+    // A fork that returns after the main chat moved on joins its parent's saved
+    // tabs instead of opening beside the session now shown.
+    if (parentId === familyRootId) openSideTab(session.id, parentId);
+    else setSideTabs((tabs) => addSideTab(tabs, { sessionId: session.id, parentId }));
+  }, [familyRootId, openSideTab]);
+
+  const handleToggleSideTab = useCallback((sessionId: string) => {
+    if (!familyRootId) return;
+    const tabId = `agent:${sessionId}`;
+    if (rightPanelOpen && activeFileTabId === tabId) handleCloseFileTab(tabId);
+    else openSideTab(sessionId, familyRootId);
+  }, [activeFileTabId, familyRootId, handleCloseFileTab, openSideTab, rightPanelOpen]);
+
+  const handleNewSideChat = useCallback(async (): Promise<string | null> => {
+    if (!familyRootId) return translate("sideChat.error.noSession");
+    const result = await createSideChat(familyRootId, translate);
+    if ("error" in result) return result.error;
+    handleSideSession(result.session, null);
+    return null;
+  }, [familyRootId, handleSideSession, translate]);
+
+  const handleDeleteSideChat = useCallback(async (sessionId: string): Promise<string | null> => {
+    const failure = await deleteSideChat(sessionId);
+    if (failure) return failure.error;
+    if (sideTabs.some((tab) => tab.sessionId === sessionId)) handleCloseFileTab(`agent:${sessionId}`);
+    setRefreshKey((key) => key + 1);
+    // The main chat showing it goes back to the parent, as the Main agent row does.
+    if (selectedSession?.id === sessionId && activeSessionFamily) handleSelectSession(activeSessionFamily.root);
+    return null;
+  }, [activeSessionFamily, handleCloseFileTab, handleSelectSession, selectedSession?.id, sideTabs]);
 
   const handleViewFullHistory = useCallback(() => {
     if (!selectedSession) return;
@@ -1786,14 +2021,18 @@ export function AppShell() {
     }
   };
   const activeCwdName = visibleProjectCwd ? getFileName(visibleProjectCwd) || visibleProjectCwd : null;
-  const topBarTitle = scheduledOpen
+  const topBarTitle = tasksOpen
+    ? translate("tasks.title")
+    : scheduledOpen
     ? translate("scheduled.title")
+    : artifactsOpen
+      ? translate("artifacts.page.title")
     : selectedSession
       ? selectedSession.name || selectedSession.firstMessage || translate("appshell.untitledTask")
       : showChat
         ? translate(isChatWorkspaceActive ? "sidebar.newChatTitle" : "appshell.newTask")
         : PRODUCT_NAME;
-  const topBarSubtitle = scheduledOpen
+  const topBarSubtitle = pageOpen
     ? ""
     : isChatWorkspaceActive
       ? translate("workspace.chatTitle")
@@ -1818,7 +2057,7 @@ export function AppShell() {
         aria-label={translate("common.settings")}
         aria-haspopup="dialog"
       >
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </svg>
@@ -1829,7 +2068,7 @@ export function AppShell() {
         title={translate("sidebar.hide")}
         aria-label={translate("sidebar.hide")}
       >
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="9" y1="3" x2="9" y2="21" />
         </svg>
       </button>
@@ -1855,8 +2094,12 @@ export function AppShell() {
         onBackgroundTaskDone={handleBackgroundTaskDone}
         onRunningSessionIdsChange={handleRunningSessionIdsChange}
         onSessionsChange={handleSessionsChange}
+        onOpenTasks={handleOpenTasks}
+        tasksOpen={tasksOpen}
         onOpenScheduled={handleOpenScheduled}
         scheduledOpen={scheduledOpen}
+        onOpenArtifacts={handleOpenArtifacts}
+        artifactsOpen={artifactsOpen}
         onChatWorkspaceCwdChange={setChatWorkspaceCwd}
       />
     </>
@@ -1879,14 +2122,14 @@ export function AppShell() {
           minHeight: mobileBanner ? 32 : undefined,
           height: mobileBanner ? undefined : "100%",
           padding: mobileBanner ? "6px 12px" : "0 12px",
-          background: mobileBanner ? "color-mix(in srgb, #d97706 8%, var(--bg-panel))" : "none",
+          background: mobileBanner ? "color-mix(in srgb, var(--warning) 8%, var(--bg-panel))" : "none",
           border: "none",
           borderRight: mobileBanner ? "none" : "1px solid var(--border)",
           borderBottom: mobileBanner ? "1px solid var(--border)" : "none",
-          color: "#d97706",
+          color: "var(--warning)",
           cursor: "pointer",
           flexShrink: 0,
-          fontSize: 11,
+          fontSize: "var(--fs-micro)",
           lineHeight: 1.35,
           textAlign: "left",
         }}
@@ -1914,9 +2157,9 @@ export function AppShell() {
   };
 
 
-  // The workspace can still show a terminal or artifact while Scheduled is open,
+  // The workspace can still show a terminal or artifact while a page is open,
   // and the overlay always needs its own visible way back to the page.
-  const showFilePanelToggle = (!isChatWorkspaceActive || Boolean(chatFolderCwd)) && (isMobile || !scheduledOpen || rightPanelOpen);
+  const showFilePanelToggle = (!isChatWorkspaceActive || Boolean(chatFolderCwd)) && (isMobile || !pageOpen || rightPanelOpen);
 
   const renderMainFileToggle = () => {
     return (
@@ -2015,7 +2258,7 @@ export function AppShell() {
             background: "color-mix(in srgb, var(--danger) 14%, var(--bg-panel))",
             borderBottom: "var(--hairline) solid color-mix(in srgb, var(--danger) 35%, var(--border))",
             color: "var(--text)",
-            fontSize: 12,
+            fontSize: "var(--fs-caption)",
             zIndex: 300,
           }}
         >
@@ -2027,12 +2270,12 @@ export function AppShell() {
               height: 24,
               padding: "0 10px",
               border: "var(--hairline) solid var(--border)",
-              borderRadius: 5,
+              borderRadius: "var(--radius-sm)",
               background: "var(--bg)",
               color: "var(--accent)",
               cursor: "pointer",
-              fontSize: 11,
-              fontWeight: 600,
+              fontSize: "var(--fs-micro)",
+              fontWeight: "var(--fw-semibold)",
             }}
           >
             {translate("connection.retry")}
@@ -2051,7 +2294,7 @@ export function AppShell() {
           background: "rgba(0,0,0,0.4)",
           opacity: sidebarOpen ? 1 : 0,
           pointerEvents: sidebarOpen ? "auto" : "none",
-          transition: "opacity 0.25s ease",
+          transition: "opacity 0.25s var(--ease-native)",
         }}
       />
 
@@ -2060,7 +2303,10 @@ export function AppShell() {
         ref={sidebarResizer.panelRef}
         id="session-sidebar"
         className={`app-sidebar sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizer.isResizing ? " sidebar-resizing" : ""}`}
-        inert={rightPanelFullWidth}
+        // A closed sidebar is only slid off-canvas (phone) or squeezed to 0px
+        // (desktop): without inert its rows stay in the Tab order and are read
+        // out by screen readers. A phone also hides it while mobile-pending.
+        inert={rightPanelFullWidth || !sidebarOpen || (isMobile && !mobileSidebarReady)}
         style={{
           "--sidebar-width": `${sidebarResizer.width}px`,
           background: "var(--bg-panel)",
@@ -2119,7 +2365,7 @@ export function AppShell() {
             <span>{topBarTitle}</span>
             <small>{topBarSubtitle}</small>
           </div>
-          {showChat && !scheduledOpen && projectTrust?.requiresTrust && !projectTrust.trusted && (
+          {showChat && !pageOpen && projectTrust?.requiresTrust && !projectTrust.trusted && (
             <button
               type="button"
               onClick={() => {
@@ -2155,57 +2401,22 @@ export function AppShell() {
               {!isMobile && <span>{translate("trust.resourcesNotLoaded")}</span>}
             </button>
           )}
-          {showChat && !scheduledOpen && (
+          {showChat && !pageOpen && (
             <div className="app-topbar-actions" style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
-              <button
-                className="native-toolbar-button"
-                onClick={handleViewFullHistory}
-                disabled={!selectedSession}
-                 title={selectedSession ? translate("history.full") : translate("history.unsaved")}
-                 aria-label={translate("history.full")}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  height: "100%",
-                  padding: "0 12px",
-                  background: "none",
-                  color: selectedSession ? "var(--text-muted)" : "var(--text-dim)",
-                  cursor: selectedSession ? "pointer" : "not-allowed",
-                  opacity: selectedSession ? 1 : 0.45,
-                  flexShrink: 0,
-                  fontSize: 11,
-                  whiteSpace: "nowrap",
-                }}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  style={{ flexShrink: 0 }}
-                >
-                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                  <path d="M3 3v5h5" />
-                  <path d="M12 7v5l3 2" />
-                </svg>
-                 {!isMobile && <span>{translate("history.label")}</span>}
-              </button>
-              {!isChatWorkspaceActive && (
+              {/* Branches opens from the More menu; this instance only hosts its dropdown. */}
+              {!isChatWorkspaceActive && sessionHasBranches && (
                 <BranchNavigator
                   tree={branchTree}
                   activeLeafId={branchActiveLeafId}
                   onLeafChange={handleBranchLeafChange}
+                  locked={branchSwitchLocked}
                   inline
-                  compact={isMobile}
+                  compact
                   containerRef={topBarRef}
                   open={activeTopPanel === "branches"}
                   onToggle={() => toggleTopPanel("branches")}
                   hasSession
+                  hideInlineButton
                 />
               )}
               {(() => {
@@ -2250,8 +2461,19 @@ export function AppShell() {
                 // Desktop shell: the same five actions as a native popup. A
                 // native item holds one line, so the DOM menu's caption is
                 // appended to the label where it carries live state.
+                const historyDisabled = !selectedSession || selectedSession.transient;
+                const showBranches = !isChatWorkspaceActive;
+
                 const openNativeMore = (anchor: Element) => {
                   void showNativeMenu([
+                    ...(showBranches ? [{
+                      label: translate("i18n.branches"),
+                      disabled: !sessionHasBranches,
+                      checked: activeTopPanel === "branches" ? true : undefined,
+                      onSelect: () => toggleTopPanel("branches"),
+                    }] : []),
+                    { label: translate("history.full"), disabled: historyDisabled, onSelect: handleViewFullHistory },
+                    { kind: "separator" as const },
                     { label: nameLabel, disabled: nameDisabled, onSelect: () => void handleAutoName() },
                     {
                       label: `${translate("system.prompt")}${systemPrompt === null ? "" : systemPrompt ? "" : ` (${translate("appshell.toolsDisabled")})`}`,
@@ -2303,8 +2525,8 @@ export function AppShell() {
                         borderTop: topMoreOpen ? "2px solid var(--accent)" : "2px solid transparent",
                         color: topMoreOpen ? "var(--text)" : "var(--text-muted)",
                         cursor: "pointer",
-                        fontSize: 11, whiteSpace: "nowrap",
-                        transition: "color 0.1s, background 0.1s",
+                        fontSize: "var(--fs-micro)", whiteSpace: "nowrap",
+                        transition: "color var(--dur-fast) var(--ease-native), background var(--dur-fast) var(--ease-native)",
                       }}
                     >
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -2312,7 +2534,6 @@ export function AppShell() {
                         <circle cx="12" cy="12" r="1.65" />
                         <circle cx="19" cy="12" r="1.65" />
                       </svg>
-                      {!isMobile && <span>{translate("appshell.more")}</span>}
                     </button>
                     {topMoreOpen && topMorePos && createPortal(
                       <div
@@ -2320,10 +2541,63 @@ export function AppShell() {
                         className="native-popover app-menu app-topbar-more-menu"
                         role="menu"
                         aria-label={translate("appshell.moreActions")}
-                        style={{ position: "fixed", top: topMorePos.top, right: topMorePos.right, zIndex: 700 }}
+                        style={{
+                          position: "fixed", zIndex: 700,
+                          ...(placedTopMorePos
+                            ? { top: placedTopMorePos.top, left: placedTopMorePos.left }
+                            : { top: topMorePos.top, right: topMorePos.right }),
+                        }}
                       >
+                        {showBranches && (
+                          <button
+                            className="app-topbar-more-item"
+                            type="button"
+                            role="menuitem"
+                            disabled={!sessionHasBranches}
+                            onClick={() => toggleTopPanel("branches")}
+                          >
+                            <span
+                              className="app-topbar-more-icon"
+                              style={{ color: activeTopPanel === "branches" ? "var(--accent)" : "var(--text-muted)" }}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <line x1="6" y1="3" x2="6" y2="15" />
+                                <circle cx="18" cy="6" r="3" />
+                                <circle cx="6" cy="18" r="3" />
+                                <path d="M18 9a9 9 0 0 1-9 9" />
+                              </svg>
+                            </span>
+                            <span className="app-topbar-more-copy">
+                              <span>{translate("i18n.branches")}</span>
+                              <small>{sessionHasBranches ? translate("appshell.branchesHint") : translate("i18n.noBranches")}</small>
+                            </span>
+                          </button>
+                        )}
                         <button
                           className="app-topbar-more-item"
+                          type="button"
+                          role="menuitem"
+                          disabled={historyDisabled}
+                          onClick={() => {
+                            setTopMoreOpen(false);
+                            handleViewFullHistory();
+                          }}
+                        >
+                          <span className="app-topbar-more-icon" style={{ color: historyDisabled ? "var(--text-dim)" : "var(--text-muted)" }}>
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                              <path d="M3 3v5h5" />
+                              <path d="M12 7v5l3 2" />
+                            </svg>
+                          </span>
+                          <span className="app-topbar-more-copy">
+                            <span>{translate("history.full")}</span>
+                            <small>{historyDisabled ? translate("history.unsaved") : translate("appshell.historyHint")}</small>
+                          </span>
+                        </button>
+                        <div className="app-topbar-more-separator" role="separator" />
+                        <button
+                          className="app-topbar-more-item app-topbar-more-title"
                           type="button"
                           role="menuitem"
                           disabled={nameDisabled}
@@ -2464,21 +2738,6 @@ export function AppShell() {
           )}
           {!isMobile && renderProjectTrustWarning(false)}
           {!isMobile && showFilePanelToggle && renderMainFileToggle()}
-          {isMobile && !isChatWorkspaceActive && sessionHasBranches && (
-            <BranchNavigator
-              tree={branchTree}
-              activeLeafId={branchActiveLeafId}
-              onLeafChange={handleBranchLeafChange}
-              locked={branchSwitchLocked}
-              inline
-              compact
-              containerRef={topBarRef}
-              open={activeTopPanel === "branches"}
-              onToggle={() => toggleTopPanel("branches")}
-              hasSession={showChat}
-              hideInlineButton
-            />
-          )}
           {/* Top panel dropdown — shared, only one active at a time */}
           {activeTopPanel && topPanelPos && (
             <div style={{
@@ -2497,6 +2756,10 @@ export function AppShell() {
                   selectedSessionId={selectedSession.id}
                   runningSessionIds={runningSessionIds}
                   onSelectSession={handleSelectSession}
+                  openSideTabIds={new Set(rightPanelOpen ? visibleSideTabs.map((tab) => tab.sessionId) : [])}
+                  onToggleSideTab={handleToggleSideTab}
+                  onNewSideChat={isChatWorkspaceActive ? undefined : handleNewSideChat}
+                  onDeleteSideChat={handleDeleteSideChat}
                 />
               )}
               {activeTopPanel === "system" && (
@@ -2517,7 +2780,7 @@ export function AppShell() {
                 <div className="session-info-popover" style={{
                   background: "var(--bg-panel)",
                   borderBottom: "var(--hairline) solid var(--border)",
-                  boxShadow: "0 10px 28px rgba(0,0,0,0.10)",
+                  boxShadow: "var(--shadow-popover)",
                   padding: "12px 16px",
                 }}>
                   {sessionStats ? (() => {
@@ -2575,7 +2838,7 @@ export function AppShell() {
                       compact = false,
                     ) => (
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text)", marginBottom: 6 }}>{title}</div>
+                          <div style={{ fontSize: "var(--fs-micro)", fontWeight: "var(--fw-bold)", color: "var(--text)", marginBottom: 6 }}>{title}</div>
                           <div style={{
                             display: "grid",
                             gridTemplateColumns: compact ? "max-content max-content" : "auto minmax(0, 1fr)",
@@ -2648,7 +2911,7 @@ export function AppShell() {
                     const cacheWarmingSectionRows = cacheWarmingInfo ? cacheWarmingRows(cacheWarmingInfo, translate) : [];
                     const sessionInfoSection = (
                       <div style={{ minWidth: 0 }}>
-                         <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text)", marginBottom: 6 }}>{translate("session.infoSection")}</div>
+                         <div style={{ fontSize: "var(--fs-micro)", fontWeight: "var(--fw-bold)", color: "var(--text)", marginBottom: 6 }}>{translate("session.infoSection")}</div>
                         <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr) auto", columnGap: 12, rowGap: 8, alignItems: "start" }}>
                           {sessionRows.map((row) => (
                             <div key={`session-info:${row.label}`} style={{ display: "contents" }}>
@@ -2668,7 +2931,7 @@ export function AppShell() {
                     );
                     const projectInfoSection = projectRows.length > 0 ? (
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text)", marginBottom: 6 }}>{translate("session.projectSection")}</div>
+                        <div style={{ fontSize: "var(--fs-micro)", fontWeight: "var(--fw-bold)", color: "var(--text)", marginBottom: 6 }}>{translate("session.projectSection")}</div>
                         <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr) auto", columnGap: 12, rowGap: 8, alignItems: "start" }}>
                           {projectRows.map((row) => (
                             <div key={`project-info:${row.label}`} style={{ display: "contents" }}>
@@ -2697,7 +2960,7 @@ export function AppShell() {
                           ? "1fr"
                           : "minmax(360px, 1.7fr) minmax(140px, 0.55fr) minmax(190px, 0.75fr)",
                         gap: isMobile ? 16 : 24,
-                        fontSize: 12,
+                        fontSize: "var(--fs-caption)",
                         lineHeight: 1.5,
                         fontFamily: "var(--font-mono)",
                       }}>
@@ -2712,7 +2975,7 @@ export function AppShell() {
                       </div>
                     );
                   })() : (
-                    <div style={{ fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
+                    <div style={{ fontSize: "var(--fs-caption)", color: "var(--text-muted)", fontStyle: "italic" }}>
                        {translate("session.load")}
                     </div>
                   )}
@@ -2731,7 +2994,7 @@ export function AppShell() {
         {isMobile && renderProjectTrustWarning(true)}
 
         {/* Chat content */}
-        <div inert={scheduledOpen} aria-hidden={scheduledOpen || undefined} style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+        <div inert={pageOpen} aria-hidden={pageOpen || undefined} style={{ flex: 1, overflow: "hidden", position: "relative" }}>
           {showChat ? (
             <ChatWindow
               key={sessionKey}
@@ -2769,7 +3032,7 @@ export function AppShell() {
               onOpenModelsConfig={() => setSettingsSection("models")}
               onOpenFile={handleOpenLinkedFile}
               onOpenSession={handleOpenSession}
-              onAskInNewChat={handleAskInNewChat}
+              onSideSession={isChatWorkspaceActive ? undefined : handleSideSession}
               quoteSelectionEnabled={quoteSelectionEnabled}
               initialPrompt={pendingQuotePrompt?.sessionId === selectedSession?.id ? pendingQuotePrompt?.text : undefined}
               onInitialPromptConsumed={() => setPendingQuotePrompt(null)}
@@ -2789,27 +3052,27 @@ export function AppShell() {
               role="alert"
               style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, color: "var(--text-muted)", textAlign: "center" }}
             >
-              <div style={{ fontSize: 14, color: "#dc2626" }}>{translate("workspace.unable")}</div>
+              <div style={{ fontSize: 14, color: "var(--danger)" }}>{translate("workspace.unable")}</div>
               {showInitialRequestedCwd && (
-                <div style={{ maxWidth: "min(720px, 100%)", overflowWrap: "anywhere", fontFamily: "var(--font-mono)", fontSize: 12 }}>
+                <div style={{ maxWidth: "min(720px, 100%)", overflowWrap: "anywhere", fontFamily: "var(--font-mono)", fontSize: "var(--fs-caption)" }}>
                   {initialNavigation.requestedCwd}
                 </div>
               )}
-              <div style={{ maxWidth: 720, fontSize: 12 }}>{initialCwdError}</div>
+              <div style={{ maxWidth: 720, fontSize: "var(--fs-caption)" }}>{initialCwdError}</div>
             </div>
           ) : showPlaceholder ? (
             visibleProjectCwd ? (
-              <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 15 }}>
+              <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: "var(--fs-title)" }}>
                  {translate("workspace.selectSession")}
               </div>
             ) : (
               <div style={{ position: "absolute", top: 12, left: 12, display: "flex", alignItems: "flex-start", gap: 8, userSelect: "none", pointerEvents: "none" }}>
-                <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.7, flexShrink: 0 }}>
+                <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.7, flexShrink: 0 }}>
                   <line x1="20" y1="12" x2="4" y2="12" /><polyline points="10 6 4 12 10 18" />
                 </svg>
                 <div>
-                   <div style={{ fontSize: 18, fontWeight: 600, color: "var(--text)", marginBottom: 8 }}>{translate("workspace.getStarted")}</div>
-                  <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.8 }}>
+                   <div style={{ fontSize: 18, fontWeight: "var(--fw-semibold)", color: "var(--text)", marginBottom: 8 }}>{translate("workspace.getStarted")}</div>
+                  <div style={{ fontSize: "var(--fs-caption)", color: "var(--text-muted)", lineHeight: 1.8 }}>
                     <span style={{ color: "var(--text-dim)", marginRight: 6 }}>1.</span>{translate("workspace.selectProject")}<br />
                     <span style={{ color: "var(--text-dim)", marginRight: 6 }}>2.</span>{translate("workspace.addModels")}
                   </div>
@@ -2819,8 +3082,18 @@ export function AppShell() {
           ) : null}
         </div>
 
+        {tasksOpen && (
+          <TasksView
+            sessions={sessionCatalog}
+            runningSessionIds={runningSessionIds}
+            onOpenSession={(sessionId, entryId) => void handleOpenSession(sessionId, entryId)}
+            onOpenScheduledTask={handleOpenScheduledTask}
+          />
+        )}
         {scheduledOpen && (
           <ScheduledView
+            key={scheduledFocus ? `task-${scheduledFocus.seq}` : "list"}
+            initialTaskId={scheduledFocus?.taskId}
             projectRoots={availableProjectRoots}
             defaultCwd={isChatWorkspaceActive ? null : selectedSession?.cwd ?? newSessionCwd ?? activeCwd}
             onBrowseFolder={desktopMode ? handleBrowseScheduledFolder : undefined}
@@ -2834,6 +3107,21 @@ export function AppShell() {
               await handleOpenSession(sessionId);
               return true;
             }}
+          />
+        )}
+        {artifactsOpen && (
+          <ArtifactsView
+            runningCount={runningSessionIds.size}
+            onOpenInConversation={async (sessionId, entryId) => {
+              const known = sessionCatalog.some((s) => s.id === sessionId && !s.transient);
+              if (!known) {
+                const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" }).catch(() => null);
+                if (!response?.ok) return false;
+              }
+              await handleOpenSession(sessionId, entryId);
+              return true;
+            }}
+            onContinueInNewChat={handleContinueArtifact}
           />
         )}
       </div>
@@ -2855,7 +3143,7 @@ export function AppShell() {
           aria-label={rightPanelOpen ? translate("workspace.hidePanel") : translate("workspace.showPanel")}
           aria-pressed={rightPanelOpen}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2" />
             <line x1="15" y1="3" x2="15" y2="21" />
           </svg>
@@ -2890,7 +3178,7 @@ export function AppShell() {
                 aria-label={translate("i18n.close")}
                 title={translate("i18n.close")}
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M6 6l12 12M18 6L6 18" />
                 </svg>
               </button>
@@ -2927,6 +3215,9 @@ export function AppShell() {
         ref={rightPanelResizer.panelRef}
         id="file-panel"
         className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelFullWidth ? " right-panel-full-width" : ""}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
+        // Closed, the panel is 0px wide or slid off-screen; keep it out of the
+        // Tab order and the accessibility tree like the sidebar.
+        inert={!rightPanelOpen}
         style={{
           "--right-panel-width": `${rightPanelResizer.width}px`,
           display: "flex",
@@ -2993,6 +3284,7 @@ export function AppShell() {
               onSelectTab={setActiveFileTabId}
               onCloseTab={handleCloseFileTab}
               onNewTerminal={visibleProjectCwd ? () => handleOpenTerminal(visibleProjectCwd) : undefined}
+              onReorderTab={(source, target, after) => setPanelTabOrder(movePanelTab(panelTabs.map((tab) => tab.id), source, target, after))}
             />
           </div>
           {workbenchCwd && (
@@ -3004,7 +3296,7 @@ export function AppShell() {
               aria-label={translate(fileTreeShown ? "contextPanel.hideFileList" : "contextPanel.showFileList")}
               aria-pressed={fileTreeShown}
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <circle cx="4.25" cy="5.25" r="1.35" fill="currentColor" stroke="none" /><path d="M7.75 5.25H21" />
                 <circle cx="4.25" cy="12" r="1.35" fill="currentColor" stroke="none" /><path d="M7.75 12H21" />
                 <circle cx="4.25" cy="18.75" r="1.35" fill="currentColor" stroke="none" /><path d="M7.75 18.75H21" />
@@ -3038,7 +3330,7 @@ export function AppShell() {
           title={translate("workspace.hidePanelHint")}
           aria-label={translate("workspace.hidePanel")}
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
@@ -3048,7 +3340,30 @@ export function AppShell() {
         {/* Only the active viewer is mounted. Lightweight per-tab state is restored on activation. */}
         <div ref={panelBodyRef} className="right-panel-body" style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-          {activeArtifactTab ? (
+          {activeSideTab ? (
+            <div className="session-chat-panel" key={activeSideTab.sessionId}>
+              <SessionChatPanel
+                sessionId={activeSideTab.sessionId}
+                running={runningSessionIds.has(activeSideTab.sessionId)}
+                modelsRefreshKey={modelsRefreshKey}
+                onAgentEnd={() => setRefreshKey((key) => key + 1)}
+                onOpenFile={handleOpenLinkedFile}
+                onOpenSession={handleOpenSession}
+                onSessionForked={handleSessionForked}
+                onOpenSettings={openSettingsSection}
+                quoteSelectionEnabled={quoteSelectionEnabled}
+                initialPrompt={sideChatPrompts[activeSideTab.sessionId]}
+                onInitialPromptConsumed={() => setSideChatPrompts((prompts) => {
+                  const next = { ...prompts };
+                  delete next[activeSideTab.sessionId];
+                  return next;
+                })}
+                soundEnabled={soundEnabled}
+                playDoneSound={playDoneSound}
+                unlockAudio={unlockAudio}
+              />
+            </div>
+          ) : activeArtifactTab ? (
             <ArtifactPanel
               key={activeArtifactTab.id}
               sessionId={activeArtifactTab.sessionId}
@@ -3143,10 +3458,10 @@ export function AppShell() {
                       background: changesCollapsed ? "none" : "var(--bg-selected)",
                       border: "none",
                       color: changesCollapsed ? "var(--text-dim)" : "var(--accent)",
-                      cursor: "pointer", borderRadius: 5,
+                      cursor: "pointer", borderRadius: "var(--radius-sm)",
                     }}
                   >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <circle cx="12" cy="12" r="3" />
                       <path d="M3 12h6" />
                       <path d="M15 12h6" />
@@ -3163,11 +3478,11 @@ export function AppShell() {
                     display: "flex", alignItems: "center", justifyContent: "center",
                     width: 26, height: 26, padding: 0,
                     background: "none", border: "none",
-                    color: "var(--text-dim)", cursor: "pointer", borderRadius: 5,
+                    color: "var(--text-dim)", cursor: "pointer", borderRadius: "var(--radius-sm)",
                     opacity: explorerUploadBusy ? 0.6 : 1,
                   }}
                 >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                     <path d="m17 8-5-5-5 5" />
                     <path d="M12 3v12" />
@@ -3198,12 +3513,14 @@ export function AppShell() {
         cwd={projectTrustCwd}
         sessionId={selectedSession?.id ?? null}
         initialSection={settingsSection}
+        openAtHome={settingsOpenAtHome}
         quoteSelectionEnabled={quoteSelectionEnabled}
         onQuoteSelectionChange={handleQuoteSelectionChange}
         soundEnabled={soundEnabled}
         onSoundToggle={onSoundToggle}
         onClose={() => {
           setSettingsSection(null);
+          setSettingsOpenAtHome(false);
           setModelsRefreshKey((key) => key + 1);
         }}
         onSessionReloaded={() => setSessionKey((key) => key + 1)}

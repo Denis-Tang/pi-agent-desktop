@@ -49,8 +49,8 @@ test("keeps the session event stream open through the idle grace window", () => 
   assert.doesNotMatch(agentEndSource, /closeEvents\(\)/);
   assert.match(agentStartSource, /cancelEventStreamGrace\(\)/);
   assert.match(agentSettledSource, /scheduleEventStreamClose\(sid\)/);
-  assert.match(agentSettledSource, /onAgentEnd\?\.\(\)/);
-  assert.match(promptDoneSource, /notifyPromptStage\(runId\)/);
+  assert.match(agentSettledSource, /onAgentEnd\?\.\(\{ aborted: event\.aborted === true \}\)/);
+  assert.match(promptDoneSource, /notifyPromptStage\(runId, event\.aborted === true\)/);
   assert.match(promptDoneSource, /scheduleEventStreamClose\(sid\)/);
   assert.match(sendSource, /const definitivelyRejected = !promptRequestStarted/);
   assert.match(sendSource, /if \(!definitivelyRejected && sentSessionId\) \{[\s\S]*?waitForPromptSettlement/);
@@ -209,7 +209,8 @@ test("forking stays available during a run while in-session branch switches wait
   assert.match(chatWindowSource, /editDisabled=\{sessionBusy\}/);
   assert.match(messageViewSource, /disabled=\{editBlocked\}/);
   assert.match(messageViewSource, /t\("i18n\.editFromHereBusyTitle"\)/);
-  assert.match(chatWindowSource, /onAskInNewChat && quotedSelection\.sourceEntryId && !bashRunning &&/);
+  // The selection's side chat (C1) copies what is on disk, so a run does not block it either.
+  assert.match(chatWindowSource, /\{onSideSession && !isHiddenRelation\(session\?\.relation\) && \(/);
   assert.match(forkSource, /addNotice\(\{ type: "error", message:/);
 
   // A branch summary being generated holds the leaf too, like compaction.
@@ -242,7 +243,7 @@ test("history edits move the branch only when sent, so cancel or reload keeps it
   );
 
   assert.doesNotMatch(chatWindowSource, /onNavigate=/);
-  assert.match(source, /opts\.chatInputRef\?\.current\?\.replaceMessage\(message\);\s*setEdit\(entryId\)/);
+  assert.match(source, /if \(!input\.replaceMessage\(message\)\) \{[\s\S]*?return;\s*\}\s*setEdit\(entryId\)/);
   assert.match(messageViewSource, /onClick=\{onCancelEdit\}/);
   assert.match(source, /const cancelEdit = useCallback\(\(\) => setEdit\(null\)/);
   assert.match(sendSource, /setEdit\(null\);\s*if \(!\(await handleNavigateRef\.current\?\.\(entryId\)\)\) \{\s*setEdit\(entryId\);\s*restoreSubmission\(/);
@@ -649,11 +650,12 @@ test("suppresses sounds and browser attention for the active subagent session", 
     appShellSource.indexOf("  const handleAutoName = useCallback"),
   );
 
-  assert.match(chatWindowSource, /completionNotificationsEnabled = session\?\.relation\?\.kind !== "subagent"/);
+  // Subagents and side chats (C1) are family members, not chats of their own.
+  assert.match(chatWindowSource, /completionNotificationsEnabled = !isHiddenRelation\(session\?\.relation\)/);
   assert.match(chatWindowSource, /completionNotificationsEnabled && soundEnabledRef\.current/);
   assert.match(chatWindowSource, /!completionNotificationsEnabled \|\| !surfaced/);
-  assert.match(completionSource, /selectedSession\?\.relation\?\.kind === "subagent"\) return/);
-  assert.match(attentionSource, /selectedSession\?\.relation\?\.kind === "subagent"\) return/);
+  assert.match(completionSource, /if \(isHiddenRelation\(selectedSession\?\.relation\)\) return;/);
+  assert.match(attentionSource, /if \(isHiddenRelation\(selectedSession\?\.relation\)\) return;/);
 });
 
 test("routes blocking extension requests through deduplicated browser attention notifications", () => {
@@ -800,7 +802,8 @@ test("sizes the floating-composer spacer without a React render", () => {
   assert.doesNotMatch(chatWindowSource, /bottomComposer(?:Ref|Height|ScrollFrameRef)/);
   assert.match(chatWindowSource, /spacer\.style\.height = `\$\{next\}px`/);
   assert.match(chatWindowSource, /if \(atBottom\) container\.scrollTop = container\.scrollHeight/);
-  assert.match(chatWindowSource, /className=\{isEmptyNew \? "relative shrink-0" : "absolute inset-x-0 z-20"\}/);
+  // chat-composer-overlay only carries the fade above the composer; the positioning classes are what matter.
+  assert.match(chatWindowSource, /className=\{isEmptyNew \? "relative shrink-0" : "chat-composer-overlay absolute inset-x-0 z-20"\}/);
 });
 
 test("keeps a detached viewport in place when streaming completes", () => {
@@ -851,4 +854,21 @@ test("keeps the compaction control reachable while a turn is auto-compacting", (
   assert.match(controlBlock, /cursor: "pointer"/);
   // Starting one is offered only when nothing is running.
   assert.match(chatInputSource, /const canCompactNow = Boolean\(onCompact && !isStreaming && !isCompacting\)/);
+});
+
+test("the model list is requested after the session's opening read, with a bounded wait", () => {
+  const openSource = source.slice(
+    source.indexOf("// Load session on mount and whenever the stable ChatWindow changes identity."),
+    source.indexOf("// Load the model list with bounded retries"),
+  );
+  const modelsSource = source.slice(
+    source.indexOf("// Load the model list with bounded retries"),
+    source.indexOf("}, [loadModels, modelsRefreshKey]);"),
+  );
+  // The load effect must come first: both run in the same commit, in declaration order.
+  assert.ok(openSource.includes("sessionOpenLoadRef.current = openLoad;"));
+  assert.ok(openSource.indexOf("sessionOpenLoadRef.current = null;") < openSource.indexOf("if (session) {"));
+  assert.match(modelsSource, /const openLoad = sessionOpenLoadRef\.current;/);
+  assert.match(modelsSource, /Promise\.race\(\[openLoad\.catch\(\(\) => \{\}\), delay\(MODELS_AFTER_SESSION_MAX_WAIT_MS\)\]\)/);
+  assert.ok(modelsSource.indexOf("Promise.race") < modelsSource.indexOf("await loadModels(controller.signal)"));
 });

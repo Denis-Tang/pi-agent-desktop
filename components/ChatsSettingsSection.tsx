@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { AppSelect } from "./AppSelect";
-import { ConfigSwitch } from "./SettingsUi";
 import { CHAT_THINKING_LEVELS, parseToolNameList, type ChatSettings } from "@/lib/chat-settings-shared";
 
 type Loaded = ChatSettings & { instructionsMaxChars: number };
@@ -53,7 +52,7 @@ export function ChatsSettingsSection() {
     return () => { cancelled = true; };
   }, []);
 
-  const save = useCallback((patch: Partial<Pick<ChatSettings, "model" | "thinkingLevel" | "instructions" | "allowedTools" | "confirmSave">>) => {
+  const save = useCallback((patch: Partial<Pick<ChatSettings, "model" | "thinkingLevel" | "instructions" | "allowedTools">>) => {
     setSaving(true);
     setFailed(false);
     return fetch("/api/chat-settings", {
@@ -83,6 +82,7 @@ export function ChatsSettingsSection() {
   return (
     <section className="settings-general-section">
       <h3 className="settings-general-heading">{t("settings.chats")}</h3>
+      <p className="settings-general-description">{t("settings.chatsDescription")}</p>
       <div className="settings-chat-options">
         <div className="settings-chat-option settings-chats-field">
           <label htmlFor="settings-chats-model">{t("settings.chatsModel")}</label>
@@ -158,15 +158,11 @@ export function ChatsSettingsSection() {
             onBlur={() => { if (toolsDirty) void save({ allowedTools: parseToolNameList(toolsDraftRef.current) }); }}
           />
           <span id={`${hintId}-tools`} className="settings-chats-hint">{t("settings.chatsToolsHint")}</span>
-        </div>
-        <div className="settings-chat-option settings-chat-switch-option">
-          <span>{t("settings.chatsConfirmSave")}</span>
-          <ConfigSwitch
-            checked={settings?.confirmSave ?? false}
-            label={t("settings.chatsConfirmSave")}
-            disabled={settings === null || saving}
-            onChange={(enabled) => void save({ confirmSave: enabled })}
-          />
+          {/* The full capability and safety note stays one click away instead of a paragraph under the box. */}
+          <details className="settings-chats-details">
+            <summary>{t("settings.chatsToolsMore")}</summary>
+            <p>{t("settings.chatsToolsDetails")}</p>
+          </details>
         </div>
       </div>
     </section>

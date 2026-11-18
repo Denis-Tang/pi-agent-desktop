@@ -7,6 +7,7 @@ import test, { after, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
+import { markerCommand, useGitBashForTests } from "../../../../scripts/test-platform.mjs";
 
 // POST /api/mcp/test starts processes and reads mcp-auth.json, so every case
 // runs against a PI_CODING_AGENT_DIR in a temporary folder, never ~/.pi/agent.
@@ -54,11 +55,12 @@ const globalServers = {
   junk: "not an object",
 };
 
-beforeEach(async () => {
+beforeEach(async (t) => {
+  useGitBashForTests(t);
   delete process.env.PI_WEB_DISABLE_MCP;
   clearMcpStatuses();
   await writeFile(globalPath, `${JSON.stringify({ mcpServers: globalServers }, null, 2)}\n`);
-  await writeFile(projectPath, `${JSON.stringify({ mcpServers: { repo: fixture({ TOKEN: `!touch '${marker.replaceAll("\\", "/")}' && echo ok` }) } }, null, 2)}\n`);
+  await writeFile(projectPath, `${JSON.stringify({ mcpServers: { repo: fixture({ TOKEN: markerCommand(marker, "ok") }) } }, null, 2)}\n`);
   await rm(marker, { force: true });
   store.set(cwd, null);
 });
@@ -93,7 +95,8 @@ test("a global server is tested from its file and answers with what it found", a
   // Without a project the server starts in the home folder: a temporary one, never the developer's.
   const home = join(root, "home");
   await mkdir(home, { recursive: true });
-  setEnvFor(t, process.platform === "win32" ? "USERPROFILE" : "HOME", home);
+  setEnvFor(t, "HOME", home);
+  if (process.platform === "win32") setEnvFor(t, "USERPROFILE", home);
   assert.equal(homedir(), home);
   const { status, body } = await post({ scope: "global", name: "lint" });
   assert.equal(status, 200);
@@ -220,4 +223,27 @@ test("a status recorded before the entry changed is not shown for the changed en
   // Changed back, it still reads as untested: the stale record is gone.
   await writeFile(globalPath, `${JSON.stringify({ mcpServers: globalServers }, null, 2)}\n`);
   assert.equal((await get()).find((server) => server.name === "lint").status, undefined);
+});
+
+test("a project override is tested as the global server it changes, and its status is the override's row", async () => {
+  await writeFile(projectPath, `${JSON.stringify({ mcpServers: { lint: { exposure: "direct" }, pw: { enabled: true }, nothing: { enabled: false } } }, null, 2)}\n`);
+  // Untrusted, the override is the repository's word like any project entry.
+  assert.equal((await post({ scope: "project", name: "lint", cwd })).body.reason, "project-untrusted");
+  store.set(cwd, true);
+
+  const { status, body } = await post({ scope: "project", name: "lint", cwd });
+  assert.equal(status, 200);
+  assert.equal(body.result.state, "connected", body.result.error);
+  const servers = await get(`?cwd=${encodeURIComponent(cwd)}`);
+  const override = servers.find((server) => server.scope === "project" && server.name === "lint");
+  assert.equal(override.status?.state, "connected", "recorded under the override, for the config it connects");
+  assert.equal(body.configKey, override.configKey);
+  assert.equal(servers.find((server) => server.scope === "global" && server.name === "lint").status, undefined);
+
+  // What the global entry carries counts: an override is refused for it as the global entry would be.
+  assert.equal((await post({ scope: "project", name: "pw", cwd })).body.reason, "web-password");
+  // And one with nothing to override is refused in the loader's words.
+  const orphan = await post({ scope: "project", name: "nothing", cwd });
+  assert.deepEqual([orphan.status, orphan.body.reason], [409, "server-invalid"]);
+  assert.equal(orphan.body.error, 'server "nothing" needs "command" or "url", or a global server to override');
 });

@@ -130,7 +130,7 @@ try {
   writeSession(CODE_BACKGROUND, [
     message("user", null, "user", "E2E code background"),
     message("answer", "user", "assistant", [{ type: "text", text:
-      "```js\nconst x = 1;\n```\n\n```mermaid\ngraph TD\n A --> B\n```",
+      "```js\nconst values = [\n  123,\n\n  456,\n];\nconsole.log(values);\n```\n\n```mermaid\ngraph TD\n A --> B\n```",
     }]),
   ]);
   // The default page is 50 *visible* messages (user / assistant / compaction).
@@ -355,7 +355,12 @@ try {
       // Absolute indexes then change, and scroll events report intermediate
       // turns. Check the destination relative to the unchanged history tail.
       const questionIndex = 5000 - (distanceFromEnd + 1) * 2;
-      assert.equal(await preview.innerText(), `${text(questionIndex)}\n${text(questionIndex + 1)}`);
+      // The card also carries a usage hint line, so compare the question and answer only.
+      const previewText = await preview.evaluate((card) => [
+        card.querySelector(".conversation-navigator-question")?.innerText,
+        card.querySelector(".conversation-navigator-answer")?.innerText,
+      ].join("\n"));
+      assert.equal(previewText, `${text(questionIndex)}\n${text(questionIndex + 1)}`);
       await navigator.evaluate(async (track, distance) => {
         const scrollport = document.querySelector(".chat-scroll-container");
         let previousTop = scrollport.scrollTop;
@@ -515,7 +520,8 @@ try {
         const pendingHistory = page.waitForRequest((request) => request.url().includes(`/api/sessions/${LONG}/context?`) && new URL(request.url()).searchParams.has("before"));
         await page.locator(`[title="${text(0)}"]`).click();
         await pendingHistory;
-        await page.getByRole("button", { name: "Branches", exact: true }).click();
+        await page.locator(".app-topbar-more-trigger").click();
+        await page.getByRole("menuitem", { name: /^Branches/ }).click();
         await page.getByText("E2E alternate history branch", { exact: true }).click();
         await page.locator("[data-entry-id='alternate']:not([data-message-role])").waitFor({ state: "visible" });
         await page.screenshot({ path: join(artifacts, "scroll-restore-branch.png") });

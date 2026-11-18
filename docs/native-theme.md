@@ -65,24 +65,41 @@ the intent described here.
 **Palette.** The palette uses Pi's existing semantic tokens; attribution and its
 MIT license are retained in [third-party notices](../public/THIRD_PARTY_NOTICES.txt).
 Settings › Appearance separates light/dark/system
-mode from five background choices: Petal (`rex`, default), Mist, Meadow, Dusk and Plain.
-The sidebar/canvas and Settings chrome share `--canvas-background`; reading surfaces stay white in light
-mode and graphite `#232328` in dark mode. Popovers are opaque white / `#232327`.
-The blue `#3b6cf6` / `#6b93ff` is shared by selection pills, default stars,
+mode; there is no background picker. The sidebar/canvas and Settings chrome share one flat, neutral
+`--canvas-background` (`--bg-panel`, `#f0f0f1` / `#19191a`); no gradients or tinted washes; reading surfaces stay white in light
+mode and neutral graphite `#242424` in dark mode. Popovers are opaque white / `#262626`.
+The accent (`--menu-selection-color`) follows the system accent colour through the CSS `AccentColor`
+keyword, falling back to blue `#3b6cf6` / `#6b93ff` where unsupported. It is shared by selection pills, default stars,
 settings switches/sliders, text selection and focus. Primary action fills retain the
 neutral foreground/background pair. The semantic gray text is slightly darkened in light mode
 where needed: ordinary labels and metadata target 4.5:1, dim labels 3:1, and sidebar
-labels 4.5:1 on the wash. Do not use faint decorative gray on small labels.
+labels 4.5:1 on the canvas. Do not use faint decorative gray on small labels.
 Colors stay in `native-theme.css`; the 8px choice inset, 4px row gap, fonts and composer
-geometry are preserved. Thumbnail cards use the same `--wash-*` stops as the canvas.
-The background is cached in `pi-background` before paint and persisted through
-`/api/appearance` to Pi Web's own settings file. This survives changing desktop server
-ports. Writes are serialized and stale startup reads cannot undo a newer selection.
-`node e2e/appearance.mjs` covers all washes, themes, widths, keyboard use and persistence.
+geometry are preserved.
+Edges come in two tiers: `--border` outlines a surface (cards, inputs, code blocks) and `--separator`
+divides rows inside one; both are set above a 7% black so the 0.5px retina hairline stays visible.
+Shadows are pure black, grays are neutral (no blue cast), radii use `--radius-sm/md/lg` and sizes `--fs-*`.
+Syntax colours come from `lib/code-theme.ts` (one muted blue, one muted warm tone, gray comments) through
+`--code-accent`, `--code-warm` and `--code-comment`, so a mode switch is CSS-only.
+`node e2e/appearance.mjs` covers light/dark, widths and the flat neutral canvas.
 
-**Shape and motion.** Radii come from `--radius-sm/md/lg/xl` (6/8/12/16px). Controls are
-`--control-height-sm` 28px or `--control-height` 32px. Elevation uses the four
-`--shadow-*` levels. Easing is `--ease-native`.
+**Shape and motion.** Radii come from `--radius-xs/sm/md/lg/xl` (4/6/8/12/16px); the
+5px choice-row radius is the menu system's own token. Buttons sit on `--control-h-sm/md/lg`
+(24/28/32px; `--control-height-sm` and `--control-height` alias md and lg). Elevation uses the
+four `--shadow-*` levels. Transitions take `--dur-fast` (120ms, hover and press) or `--dur-base`
+(180ms, reveals) with `--ease-native`; only infinite loops keep their own curve. Focus rings
+keep their per-surface weight: the translucent `--focus-ring` is 3px where it sits on a tinted
+surface, and menus use the solid `--menu-focus-ring` (`--text`) so the ring keeps 3:1 against a
+hovered row (`e2e/option-controls.mjs`). Anything floating over other UI takes a
+`--z-*` layer (sticky 30, chrome 90, dropdown 120, popover 650, modal 1000, toast 1200,
+menu 2400); single-digit z-index stays literal inside a component. States use `--danger`,
+`--success` and `--warning`, never a hard-coded red, green or amber. Icons drawn on a
+24-unit viewBox use a 1.75 or 2 stroke and render at 12, 14 or 16px.
+
+**No new inline literals.** `scripts/inline-style-tokens.test.mjs` fails when a component
+gains an inline `fontSize`, `fontWeight` or hex colour. The legacy ones left are frozen per
+file in `scripts/inline-style-baseline.json`; after removing some, lower it with
+`node scripts/inline-style-tokens.mjs update` (it refuses to raise a count).
 
 **Settings choices.** Config sidebars (Agents, Models, Skills, Plugins and MCP) reuse
 the 8px choice inset, 4px row gap and 5px row radius. Selected and hovered neighbors
@@ -102,7 +119,7 @@ position derive from `--composer-line-height` and `--composer-send-size`; do not
 the icon by a fixed pixel offset. Send stays bottom-aligned with the card's arc.
 `e2e/composer-geometry.mjs` checks empty, single-line and multi-line drafts at 12–24px.
 
-**One chip language.** Every toolbar-ish control is a quiet 28×28 chip with a 7px radius.
+**One chip language.** Every toolbar-ish control is a quiet 28×28 chip with an 8px (`--radius-md`) radius.
 It shows `--bg-hover` when hovered and `--bg-selected` when pinned on. The pinned state is
 deliberately one step stronger than hover, so "on" is never mistaken for the pointer resting on
 the control. This applies to sidebar chrome buttons, the topbar actions, the panel toggle, the

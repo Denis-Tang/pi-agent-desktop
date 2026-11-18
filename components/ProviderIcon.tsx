@@ -23,6 +23,8 @@ const PROVIDER_ICONS: Record<string, { symbol: string; color: boolean }> = {
   "vercel-ai-gateway": { symbol: "vercel", color: false },
   "github-copilot": { symbol: "githubcopilot", color: false },
   "amazon-bedrock": { symbol: "aws", color: true },
+  azure: { symbol: "azure", color: true },
+  // pi's id before 1.0.3; a models.json block may still name it.
   "azure-openai-responses": { symbol: "azure", color: true },
   "kimi-coding": { symbol: "kimi", color: true },
   nvidia: { symbol: "nvidia", color: true },
@@ -73,14 +75,14 @@ export function ProviderIcon({ id, size }: { id: string; size: number }) {
         width: size,
         height: size,
         border: "var(--hairline) solid var(--border)",
-        borderRadius: 4,
+        borderRadius: "var(--radius-xs)",
         color: "var(--text-dim)",
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
         flexShrink: 0,
         fontSize: Math.max(8, Math.floor(size * 0.42)),
-        fontWeight: 700,
+        fontWeight: "var(--fw-bold)",
         lineHeight: 1,
       }}
     >

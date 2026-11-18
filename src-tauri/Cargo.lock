@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "pi-agent-desktop"
-version = "0.7.7"
+version = "0.8.6"
 dependencies = [
  "dunce",
  "getrandom 0.3.4",
@@ -2845,7 +2845,9 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "webview2-com",
  "window-vibrancy",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

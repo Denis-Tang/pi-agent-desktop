@@ -1,7 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import lockfile from "proper-lockfile";
+import { replaceFileAtomicSync } from "./atomic-file";
 
 // Locked read-modify-write of the global `settings.json` for the keys pi's
 // SettingsManager has no setter for (`defaultTools`). The lock is the one
@@ -17,7 +18,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseSettings(path: string): Record<string, unknown> {
   if (!existsSync(path)) return {};
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const text = readFileSync(path, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    // The path is in the message, because the parser's text alone does not
+    // say which file is broken. The error stays a `SyntaxError`, and the file
+    // stays where it is: pi reads and writes the same file, and it refuses
+    // every write until the user repairs it by hand.
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new SyntaxError(`${path}: ${reason}`);
+  }
   if (!isRecord(parsed)) throw new Error("Invalid settings.json: expected an object");
   return parsed;
 }
@@ -66,8 +78,7 @@ export async function updateGlobalSettings<T>(
   try {
     const settings = parseSettings(settingsPath);
     const result = update(settings);
-    writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
-    chmodSync(settingsPath, 0o600);
+    replaceFileAtomicSync(settingsPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
     return result;
   } finally {
     await release();

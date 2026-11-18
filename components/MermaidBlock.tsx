@@ -1,7 +1,8 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { SyntaxHighlighter, vs, vscDarkPlus } from "@/lib/syntax-highlighting";
+import { SyntaxHighlighter } from "@/lib/syntax-highlighting";
+import { calmCodeTheme } from "@/lib/code-theme";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { copyText } from "@/lib/clipboard";
@@ -56,6 +57,26 @@ type RenderState =
   | { key: string; status: "error" }
   | { key: string; status: "ready"; svg: string };
 
+/** Renders a diagram to an SVG string (strict security level); rejects on invalid input. */
+export async function renderMermaidSvg(code: string, isDark: boolean): Promise<string> {
+  const { default: mermaid } = await import("mermaid");
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    suppressErrorRendering: true,
+    theme: isDark ? "dark" : "default",
+  });
+
+  const parsed = await mermaid.parse(code, { suppressErrors: true });
+  if (!parsed) throw new Error("Invalid Mermaid diagram");
+
+  const id =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? `mermaid-${crypto.randomUUID()}`
+      : `mermaid-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return (await mermaid.render(id, code)).svg;
+}
+
 export function MermaidBlock({ code, isStreaming, defaultPreview = false, fit = false, headerAction }: MermaidBlockProps) {
   const { isDark } = useTheme();
   const { t } = useI18n();
@@ -98,29 +119,9 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false, fit = 
     let cancelled = false;
     setRenderState({ key: currentKey, status: "loading" });
 
-    const render = async () => {
-      const { default: mermaid } = await import("mermaid");
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        suppressErrorRendering: true,
-        theme: isDark ? "dark" : "default",
-      });
-
-      const parsed = await mermaid.parse(code, { suppressErrors: true });
-      if (!parsed) throw new Error("Invalid Mermaid diagram");
-
-      const id =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? `mermaid-${crypto.randomUUID()}`
-          : `mermaid-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const result = await mermaid.render(id, code);
-      if (!cancelled) {
-        setRenderState({ key: currentKey, status: "ready", svg: result.svg });
-      }
-    };
-
-    render().catch(() => {
+    renderMermaidSvg(code, isDark).then((svg) => {
+      if (!cancelled) setRenderState({ key: currentKey, status: "ready", svg });
+    }).catch(() => {
       if (!cancelled) setRenderState({ key: currentKey, status: "error" });
     });
 
@@ -263,7 +264,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
                 title={t("i18n.zoomOut")}
                 aria-label={t("i18n.zoomOut")}
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M5 12h14" />
                 </svg>
               </button>
@@ -275,7 +276,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
                 title={t("i18n.zoomIn")}
                 aria-label={t("i18n.zoomIn")}
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M12 5v14M5 12h14" />
                 </svg>
               </button>
@@ -287,7 +288,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
               title={t("i18n.fitToWidth")}
               aria-label={t("i18n.fitToWidth")}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" />
               </svg>
             </button>
@@ -298,7 +299,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
               title={t("i18n.close")}
               aria-label={t("i18n.close")}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                 <path d="M6 6l12 12M18 6 6 18" />
               </svg>
             </button>
@@ -321,23 +322,21 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
   );
 }
 
+/** Blocks longer than this fold to their first lines until expanded. */
+export const CODE_FOLD_LINES = 30;
+/** A one- or two-line snippet (a command, a path) reads better without a gutter. */
+export const CODE_LINE_NUMBER_MIN_LINES = 3;
+
+export function codeLineCount(code: string): number {
+  return code.replace(/\n$/, "").split("\n").length;
+}
+
 interface CodeBlockProps {
   code: string;
   lang: string;
   headerAction?: ReactNode;
   isStreaming?: boolean;
 }
-
-// Prism's light theme uses backgroundColor, while its dark theme uses the
-// background shorthand. Keep the pre background solely in customStyle so a
-// theme switch cannot remove/update one and reset the other in React's diff.
-const codeBlockDarkTheme = {
-  ...vscDarkPlus,
-  'pre[class*="language-"]': {
-    ...vscDarkPlus['pre[class*="language-"]'],
-  },
-};
-delete codeBlockDarkTheme['pre[class*="language-"]'].background;
 
 /**
  * Syntax-highlighted code block with copy button.
@@ -348,9 +347,16 @@ delete codeBlockDarkTheme['pre[class*="language-"]'].background;
  * highlighting a growing block re-tokenizes all of it on every chunk.
  */
 export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isStreaming }: CodeBlockProps) {
-  const { isDark } = useTheme();
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
+  // Long lines wrap by default, as pi's TUI shows them (C10, upstream #1369).
+  const [wrap, setWrap] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const lineCount = codeLineCount(code);
+  // A block keeps growing while it streams, so it only folds once complete.
+  const foldable = !isStreaming && lineCount > CODE_FOLD_LINES;
+  const folded = foldable && !expanded;
+  const showLineNumbers = lineCount >= CODE_LINE_NUMBER_MIN_LINES;
 
   const copy = () => {
     copyText(code).then(() => {
@@ -366,6 +372,13 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
         <div className="markdown-code-actions">
           {headerAction}
           <button
+            onClick={() => setWrap((value) => !value)}
+            className={`markdown-code-action${wrap ? " is-active" : ""}`}
+            aria-pressed={wrap}
+          >
+            {wrap ? t("chat.codeNoWrap") : t("chat.codeWrap")}
+          </button>
+          <button
             onClick={copy}
             className="markdown-code-action"
           >
@@ -373,6 +386,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
           </button>
         </div>
       </div>
+      <div className={`markdown-code-body${folded ? " is-folded" : ""}${wrap ? " is-wrapped" : ""}`}>
       {isStreaming ? (
         <pre
           style={{
@@ -389,16 +403,15 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
       ) : (
         <SyntaxHighlighter
           language={lang || "text"}
-          style={isDark ? codeBlockDarkTheme : vs}
-          showLineNumbers
+          style={calmCodeTheme}
+          showLineNumbers={showLineNumbers}
           lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal" }}
           customStyle={{
             margin: 0,
             padding: "11px 13px",
             fontSize: "calc(12.5px + var(--chat-font-size-offset, 0px))",
             lineHeight: 1.62,
-            // The light `vs` theme puts its own 1px #ddd border on <pre>; the
-            // block's wrapper already draws the frame.
+            // The wrapper draws the frame; the theme carries no border or background.
             border: "none",
             borderRadius: 0,
             backgroundColor: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
@@ -407,6 +420,17 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
         >
           {code}
         </SyntaxHighlighter>
+      )}
+      </div>
+      {foldable && (
+        <button
+          type="button"
+          className="markdown-code-fold"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? t("chat.codeCollapse") : t("chat.codeExpand", { count: lineCount })}
+        </button>
       )}
     </div>
   );

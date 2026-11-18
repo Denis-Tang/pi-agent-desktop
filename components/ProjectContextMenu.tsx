@@ -2,7 +2,8 @@
 
 // Fork-owned: the "…" menu on a project row of the sidebar's project tree —
 // switch branch (and fetch remote branches), worktrees (switch, create,
-// remove), open a terminal, reveal in the file manager, archive. Rendered as a
+// remove), open a terminal, reveal in the file manager, archive. An archived
+// project's menu (the sidebar's Archive group) offers only restore and reveal. Rendered as a
 // DOM menu here, or as native popups in the desktop shell (showNative*); the
 // steps a native menu cannot do (typing a branch name, confirming a removal)
 // open the DOM menu at the same point. SessionSidebar (upstream-owned) keeps
@@ -13,6 +14,8 @@ import type { RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isImeComposing } from "@/lib/ime";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
+import { useMenuPlacement } from "@/hooks/useMenuPlacement";
+import type { MenuAnchor } from "@/lib/menu-placement";
 import { showNativeMenu, type NativeMenuEntry, type NativeMenuPoint } from "@/lib/desktop-menu";
 import type { TranslationParams } from "@/lib/i18n/types";
 
@@ -217,6 +220,9 @@ interface ProjectContextMenuProps {
   menuRef: RefObject<HTMLDivElement | null>;
   projectRoot: string;
   pos: { top: number; left: number };
+  /** The "…" button the menu belongs to. The menu flips above it when the
+   *  space below is too small for its measured height. */
+  anchor: MenuAnchor | null;
   view: ProjectMenuView;
   branchMenu: ProjectBranchMenuState | null;
   branchLoading: boolean;
@@ -237,7 +243,16 @@ interface ProjectContextMenuProps {
   onBackToActions: () => void;
   onOpenTerminal?: () => void;
   onReveal: () => void;
+  /** The project sits in the Archive group: the menu is Restore + Reveal. */
+  archived?: boolean;
   onArchive: () => void;
+  onRestore: () => void;
+  /** S2: the project sits above the others while pinned. */
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  /** S6: deletes every session of the project that is not running; null hides it (none to delete). */
+  deleteSessionsCount?: number;
+  onDeleteSessions?: () => void;
   onSwitchBranch: (branch: string) => void;
   onFetch: () => void;
   onSelectWorktree: (path: string) => void;
@@ -251,15 +266,21 @@ interface ProjectContextMenuProps {
 
 /** The menu itself; ProjectContextMenu portals it to the document body. */
 export function ProjectContextMenuPanel({
-  menuRef, projectRoot, pos, view, branchMenu, branchLoading, selectedCwd, switchingBranch,
+  menuRef, projectRoot, pos, anchor, view, branchMenu, branchLoading, selectedCwd, switchingBranch,
   fetching, worktreeBusy, worktreeError, confirmRemove, newBranch,
   canReveal, revealLabel, projectRevealError, t,
-  onShowBranches, onShowWorktrees, onShowNewWorktree, onBackToActions, onOpenTerminal, onReveal, onArchive,
+  onShowBranches, onShowWorktrees, onShowNewWorktree, onBackToActions, onOpenTerminal, onReveal, archived = false, onArchive, onRestore,
+  pinned = false, onTogglePin, deleteSessionsCount = 0, onDeleteSessions,
   onSwitchBranch, onFetch, onSelectWorktree, onRequestRemove, onConfirmRemove, onCancelRemove,
   onNewBranchChange, onCreateWorktree,
   onClose = () => {},
 }: ProjectContextMenuProps) {
   useMenuNavigation(view !== "new-worktree" && !confirmRemove, menuRef, onClose);
+  // The menu is far taller than the row that opened it, so its real height is
+  // measured after rendering: a row near the bottom of the window flips the
+  // menu upward instead of letting it run off the screen.
+  const placed = useMenuPlacement(anchor, menuRef);
+  const position = placed ?? pos;
   const data = branchMenu?.root === projectRoot ? branchMenu : null;
   const loaded = Boolean(data?.loaded);
   const checkout = data ? currentCheckout(data.worktrees, selectedCwd) : undefined;
@@ -281,7 +302,23 @@ export function ProjectContextMenuPanel({
   );
 
   let body;
-  if (view === "actions") {
+  if (archived) {
+    body = (
+      <>
+        <button type="button" role="menuitem" onClick={onRestore}>
+          {t("sidebar.restoreProject")}
+        </button>
+        {canReveal && (
+          <button type="button" role="menuitem" onClick={onReveal}>
+            {revealLabel}
+          </button>
+        )}
+        {projectRevealError && (
+          <div className="sidebar-project-context-menu-hint" role="alert">{projectRevealError}</div>
+        )}
+      </>
+    );
+  } else if (view === "actions") {
     body = (
       <>
         <button type="button" role="menuitem" onClick={onShowBranches}>
@@ -303,9 +340,19 @@ export function ProjectContextMenuPanel({
         {projectRevealError && (
           <div className="sidebar-project-context-menu-hint" role="alert">{projectRevealError}</div>
         )}
+        {onTogglePin && (
+          <button type="button" role="menuitem" onClick={onTogglePin}>
+            {t(pinned ? "sidebar.unpinProject" : "sidebar.pinProject")}
+          </button>
+        )}
         <button type="button" role="menuitem" onClick={onArchive}>
           {t("sidebar.archiveProject")}
         </button>
+        {onDeleteSessions && deleteSessionsCount > 0 && (
+          <button type="button" role="menuitem" className="is-danger" onClick={onDeleteSessions}>
+            {t("sidebar.deleteProjectSessions", { count: deleteSessionsCount })}
+          </button>
+        )}
       </>
     );
   } else if (view === "branches") {
@@ -491,7 +538,7 @@ export function ProjectContextMenuPanel({
     <div
       ref={menuRef}
       className={`sidebar-project-context-menu native-popover app-menu${view === "actions" ? "" : " sidebar-project-context-menu--wide"}`}
-      style={{ top: pos.top, left: pos.left, maxHeight: "min(70vh, 420px)", overflowY: "auto" }}
+      style={{ top: position.top, left: position.left, maxHeight: "min(70vh, 420px)", overflowY: "auto" }}
       role="menu"
     >
       {body}

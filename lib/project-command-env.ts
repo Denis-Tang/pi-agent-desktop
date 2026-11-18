@@ -221,18 +221,26 @@ export function createProjectCommandBashExtension(options: {
     name: HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
+<<<<<<< HEAD
       pi.on("session_shutdown", async (_event, context) => {
         const sessionId = context.sessionManager.getSessionId();
         await stopSessionShellTasks(sessionId);
         for (const [id, task] of shellTasks()) {
           if (task.sessionId === sessionId) shellTasks().delete(id);
         }
+=======
+>>>>>>> upstream/main
       });
       const definitions = [createBashToolDefinition(options.cwd)];
       if (process.platform === "win32") definitions.push(createPowerShellToolDefinition(options.cwd));
       for (const definition of definitions) {
         pi.registerTool({
           ...definition,
+          // This stands in for pi's built-in bash, so like it, it is active only when named:
+          // by `defaultTools` (pi's default list names it), a preset or `set_tools`. Otherwise
+          // pi turns it on at every start and reload, as it does any extension tool, whatever
+          // `defaultTools` leaves out (#1235).
+          defaultActive: false,
           renderCall: undefined,
           renderResult: undefined,
           description: `${definition.description} Commands have a default 600-second execution timeout; set timeout explicitly for longer work. After 10 seconds a running command returns task_id. Call this same tool with task_id and no command to poll (default wait 30 seconds, maximum 300 seconds), or with task_id and action="stop" to stop it. yield_time_ms changes only how long this call waits. Keep polling until the command finishes or stop it before giving the final answer.`,
