@@ -53,7 +53,7 @@ test("long user messages scroll inside a height-capped bubble (#419)", async () 
 
 test("the right-panel file tree refreshes when a run ends", async () => {
   const shell = await read("./AppShell.tsx");
-  const explorer = shell.slice(shell.search(/<FileExplorer\s/));
+  const explorer = shell.slice(shell.indexOf("<FileExplorer\n"));
   assert.match(explorer.slice(0, 400), /refreshKey=\{explorerRefreshKey\}/);
   assert.match(shell, /const handleAgentEnd = useCallback\(\((?:end\?: AgentEndInfo)?\) => \{[\s\S]{0,120}setExplorerRefreshKey\(/);
 });

@@ -1,5 +1,4 @@
 import type { SessionInfo } from "./types";
-import { workspaceKeyOf } from "./workspace-memory.ts";
 
 /**
  * A project group is the unit rendered as one row in the sidebar's Projects
@@ -31,13 +30,6 @@ function basenameOf(path: string): string {
   return idx === -1 ? trimmed : trimmed.slice(idx + 1);
 }
 
-// Match server-validated display paths to their server-provided identity.
-function rootLookupKey(root: string): string {
-  return /^[a-z]:[\\/]|^\\\\|^\/\//i.test(root)
-    ? root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
-    : root;
-}
-
 /**
  * Group sessions by project root. Sessions without `projectRoot` (older records
  * built before the server started filling it) fall back to their cwd and are
@@ -53,22 +45,19 @@ function rootLookupKey(root: string): string {
  */
 export function groupByProject(
   sessions: SessionInfo[],
-  options: { runningIds?: Set<string>; unreadIds?: Set<string>; projectRoots?: string[] } = {},
+  options: { runningIds?: Set<string>; unreadIds?: Set<string> } = {},
 ): ProjectGroup[] {
   const { runningIds, unreadIds } = options;
   const groups = new Map<string, ProjectGroup>();
-  const keysByRoot = new Map<string, string>();
 
   for (const session of sessions) {
     if (session.workspaceKind === "chat") continue;
-    const root = session.projectRoot || session.cwd;
-    const key = workspaceKeyOf(session);
-    keysByRoot.set(rootLookupKey(root), key);
+    const key = session.projectRoot || session.cwd;
     let group = groups.get(key);
     if (!group) {
       group = {
-        projectRoot: root,
-        displayName: basenameOf(root),
+        projectRoot: key,
+        displayName: basenameOf(key),
         sessions: [],
         latestModified: session.modified,
         unreadIds: new Set<string>(),
@@ -83,14 +72,6 @@ export function groupByProject(
     }
     if (runningIds?.has(session.id)) group.runningIds.add(session.id);
     if (unreadIds?.has(session.id)) group.unreadIds.add(session.id);
-  }
-
-  for (const root of options.projectRoots ?? []) {
-    const key = keysByRoot.get(rootLookupKey(root)) ?? rootLookupKey(root);
-    if (!groups.has(key)) groups.set(key, {
-      projectRoot: root, displayName: basenameOf(root), sessions: [], latestModified: "",
-      unreadIds: new Set(), runningIds: new Set(), branches: [],
-    });
   }
 
   for (const group of groups.values()) {

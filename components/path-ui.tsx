@@ -1,13 +1,24 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
-import { getRecentProjects as recentProjects } from "@/lib/project-groups";
 
 /**
  * Return all projects (deduped by projectRoot so worktrees collapse into their
  * main repo) sorted by most recent session activity.
  */
 export function getRecentProjects(sessions: SessionInfo[]): string[] {
-  return recentProjects(sessions).map((project) => project.root);
+  const latestByRoot = new Map<string, string>(); // projectRoot -> most recent modified
+  for (const s of sessions) {
+    if (s.workspaceKind === "chat") continue;
+    const root = s.projectRoot ?? s.cwd;
+    if (!root) continue;
+    const prev = latestByRoot.get(root);
+    if (!prev || s.modified > prev) {
+      latestByRoot.set(root, s.modified);
+    }
+  }
+  return [...latestByRoot.entries()]
+    .sort((a, b) => b[1].localeCompare(a[1]))
+    .map(([root]) => root);
 }
 
 /** Substitute the home dir prefix with ~ (no path truncation — see PathLabel) */
