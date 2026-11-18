@@ -52,9 +52,15 @@ function registry(): Map<string, TerminalRecord> {
 function shellEnvironment(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    // The browser login password guards this server, not the shells it starts.
+    // The browser login password guards this server, not the shells it starts;
+    // the desktop token guards the native-dialog/save routes, and a shell that
+    // holds it can call them back over loopback (or leak it into scripts/logs).
     const comparableKey = process.platform === "win32" ? key.toUpperCase() : key;
-    if (value !== undefined && comparableKey !== "PI_WEB_PASSWORD") env[key] = value;
+    if (value === undefined) continue;
+    if (comparableKey === "PI_WEB_PASSWORD"
+      || comparableKey === "PI_DESKTOP_API_TOKEN"
+      || comparableKey === "PI_DESKTOP_INSTANCE_ID") continue;
+    env[key] = value;
   }
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";

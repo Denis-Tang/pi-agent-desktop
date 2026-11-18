@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
   getAllowedFileRoots,
   isExistingFilePathAllowed,
@@ -27,7 +28,21 @@ function resolveAbsolutePath(candidate: string): string | null {
   return resolver.resolve(trimmed);
 }
 
+// A native save dialog may write anywhere the user picks, but the agent
+// directory is not a save target: its extensions load into every session, so
+// a write there is code execution on the next start. Compare case-folded on
+// Windows (both halves of the chain are Windows paths there).
+function isInsideDir(candidate: string, dir: string): boolean {
+  const normalize = (value: string) => value.replace(/[\\/]$/, "").replace(/\\/g, "/").toLowerCase();
+  const target = normalize(candidate);
+  const root = normalize(dir);
+  return target === root || target.startsWith(`${root}/`);
+}
+
 function assertWritableDest(destPath: string): string | null {
+  if (isInsideDir(destPath, getAgentDir())) {
+    return "Refusing to write inside the pi agent directory";
+  }
   try {
     if (fs.existsSync(destPath)) {
       const stat = fs.lstatSync(destPath);
