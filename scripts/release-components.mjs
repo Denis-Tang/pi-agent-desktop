@@ -11,7 +11,7 @@ export const componentRepositories = {
 };
 
 export function normalizeVersion(value) {
-  const normalized = String(value).trim().replace(/^v/i, "");
+  const normalized = String(value).trim().replace(/^(?:desktop-)?v/i, "");
   if (!/^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(normalized)) {
     throw new Error(`Invalid release version: ${value}`);
   }

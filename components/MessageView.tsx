@@ -424,7 +424,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
     copyText(copyTarget).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+    }).catch(() => {});
   };
 
   return (
@@ -520,7 +520,9 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
         }}>
           <div className="message-copy-actions">
             <button
+              type="button"
               onClick={copyContent}
+              onMouseDown={(e) => e.preventDefault()}
                title={t("i18n.copyMessage")}
               aria-live="polite"
               style={{
@@ -748,7 +750,7 @@ function AssistantMessageView({
     copyText(textContent).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+    }).catch(() => {});
   };
 
   useEffect(() => {
@@ -934,7 +936,9 @@ function AssistantMessageView({
       }}>
         {textContent && !isStreaming && (
           <button
+            type="button"
             onClick={copyContent}
+            onMouseDown={(e) => e.preventDefault()}
              title={t("i18n.copyMessage")}
             className="message-copy-action"
             aria-live="polite"
@@ -1939,7 +1943,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
     copyText(text || detailsText).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+    }).catch(() => {});
   };
 
   return (
@@ -2025,7 +2029,9 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
         >
           {text || detailsText ? (
             <button
+              type="button"
               onClick={copyContent}
+              onMouseDown={(e) => e.preventDefault()}
               style={{
                 padding: "3px 7px",
                 border: "none",

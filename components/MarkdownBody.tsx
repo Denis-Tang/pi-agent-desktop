@@ -94,7 +94,7 @@ function MathDisplay({ source, children }: { source: string; children: ReactNode
   return (
     <div className="markdown-math-display">
       {children}
-      <button type="button" onClick={copy} className="markdown-code-action markdown-math-copy">
+      <button type="button" onClick={copy} onMouseDown={(e) => e.preventDefault()} className="markdown-code-action markdown-math-copy">
         {copied ? t("i18n.copied") : t("i18n.copy")}
       </button>
     </div>

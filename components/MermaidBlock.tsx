@@ -362,7 +362,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
     copyText(code).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+    }).catch(() => {});
   };
 
   return (
@@ -379,7 +379,9 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
             {wrap ? t("chat.codeNoWrap") : t("chat.codeWrap")}
           </button>
           <button
+            type="button"
             onClick={copy}
+            onMouseDown={(e) => e.preventDefault()}
             className="markdown-code-action"
           >
             {copied ? t("i18n.copied") : t("i18n.copy")}

@@ -42,7 +42,7 @@ export const APP_UPDATE_PROJECTS: readonly AppUpdateProject[] = [
 ];
 
 function parseVersion(value: string): ParsedVersion | null {
-  const display = value.trim().replace(/^v/i, "");
+  const display = value.trim().replace(/^(?:desktop-)?v/i, "");
   const match = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(display);
   if (!match) return null;
 

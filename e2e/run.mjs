@@ -218,6 +218,16 @@ try {
   assert.equal(detail.context.messages.length, 50);
   assert.equal(detail.context.hasMore, true);
   assert.ok(JSON.stringify(detail).length < 100_000, "Detail transferred unbounded history");
+  if (mode === "start") {
+    for (const [accepted, expected] of [["gzip", "gzip"], ["gzip;q=0, identity", null]]) {
+      const response = await fetch(`${base}/api/sessions/${LONG}?deferThinking=1&deferMedia=1`, {
+        headers: { "Accept-Encoding": accepted }, signal: AbortSignal.timeout(30_000),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("Content-Encoding"), expected);
+      assert.deepEqual((await response.json()).context.entryIds, detail.context.entryIds);
+    }
+  }
   const tail = await api(`/api/sessions/${LONG}/context?tail=50`);
   assert.deepEqual(tail.context.entryIds, ids(4950, 5000));
   assert.equal(tail.context.messages.length, 50);

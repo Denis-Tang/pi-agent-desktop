@@ -2,7 +2,7 @@ import { access, chmod, copyFile, cp, mkdir, readdir, rm, writeFile } from "node
 import { constants, existsSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { desktopTargetTriple } from "./desktop-platform.mjs";
 import { assertPayloadClean, findLocalConfigDirs, pruneLocalConfig } from "./packaged-payload.mjs";
@@ -186,7 +186,13 @@ async function assembleServer() {
   await access(join(standaloneDir, "server.js"), constants.R_OK);
   await rm(serverResourcesDir, { recursive: true, force: true });
   await mkdir(dirname(serverResourcesDir), { recursive: true });
-  await cp(standaloneDir, serverResourcesDir, { recursive: true });
+  // Next already used these file lists to assemble standalone. Ship the
+  // resolved files and runtime manifests, leaving the build traces behind.
+  const nextOutput = join(standaloneDir, ".next-desktop") + sep;
+  await cp(standaloneDir, serverResourcesDir, {
+    recursive: true,
+    filter: (source) => !(source.startsWith(nextOutput) && source.endsWith(".nft.json")),
+  });
 
   // Next's file tracer follows normal imports but intentionally omits files
   // reached through dynamic provider/export/plugin paths. These packages are

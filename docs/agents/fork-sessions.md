@@ -61,6 +61,7 @@ Pi delays the first flush of a new session until an assistant message exists, so
 - `KEPT_DETAIL_MARKERS` must stay in step with `KEPT_DETAIL_KEYS` in `lib/tool-result-details.ts`.
 
 ## Session listing: incremental scanner vs upstream catalogue
+- Session list and detail routes return UTF-8 JSON. Next's HTTP server negotiates gzip with the client. Next 16.4.6 strips a route-supplied `Content-Encoding` header, so precompressing the body makes large histories unreadable. The production browser test checks gzip and identity over HTTP.
 - `lib/session-list-scanner.ts` is the live scanner behind `SessionManager.listAll()`'s replacement: per-file info minus `allMessagesText`, re-parsed only when a file's size/mtime fingerprint changes; `invalidateSessionListCache()` drops the merged list cache. The fork's older scanner (`lib/session-scan.ts`) was deleted: nothing read its cache.
 - `resolveSessionPath()` tries a targeted header read (bounded to 4 KiB) before falling back to a full scan; `readSessionHeader()` never parses the whole file.
 - `GET /api/sessions` sends `firstMessage` through `sessionListFirstMessage()` (`lib/slash-display.ts`): the `/skill:` command for a skill expansion, then at most 200 code points. Every list reader shows one line of it; on a real home the untrimmed field was 84% of a 1 MB list fetched three times per cold start. The scanner and `GET /api/sessions/[id]` keep the full text.

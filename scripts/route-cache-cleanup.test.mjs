@@ -64,10 +64,11 @@ test("a missing BUILD_ID leaves the cache alone and still starts the server", as
   assert.equal(await readFile(cachedPage(dir), "utf8"), "unknown ui");
 });
 
-test("the Windows installer hook clears the route cache before writing files", async () => {
+test("Windows overwrite installs replace the generated Next build, including old traces and route cache", async () => {
   const hooks = await readFile(join(rootDir, "src-tauri", "installer-hooks.nsh"), "utf8");
+  assert.match(hooks.slice(0, hooks.indexOf("RMDir /r")), /!insertmacro CheckIfAppIsRunning/);
   assert.match(
     hooks,
-    /RMDir \/r "\$INSTDIR\\resources\\server\\\.next-desktop\\server\\route-cache"/,
+    /RMDir \/r "\$INSTDIR\\resources\\server\\\.next-desktop"/,
   );
 });

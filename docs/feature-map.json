@@ -1,0 +1,220 @@
+{
+  "$comment": "Machine-readable feature index: which API routes, UI components and deterministic test commands belong to each core feature. Validated by scripts/check-api-contracts.mjs (routes must exist and export the method — a comma-separated method list such as \"GET,PUT /api/x\" validates each one; components and test files must exist).",
+  "features": {
+    "sessions": {
+      "summary": "Session list, transcript, context paging, rename/delete, fork and in-session branches.",
+      "routes": [
+        "GET /api/sessions",
+        "GET /api/sessions/[id]",
+        "PATCH /api/sessions/[id]",
+        "DELETE /api/sessions/[id]",
+        "GET /api/sessions/[id]/context",
+        "POST /api/sessions/[id]/fork",
+        "GET /api/sessions/[id]/state",
+        "GET /api/sessions/search",
+        "POST /api/sessions/delete"
+      ],
+      "components": [
+        "components/SessionSidebar.tsx",
+        "components/ChatWindow.tsx",
+        "components/MessageView.tsx",
+        "hooks/useAgentSession.ts",
+        "lib/session-reader.ts"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/session-list-scanner.test.mjs",
+        "node --experimental-strip-types --test hooks/useAgentSession.test.mjs",
+        "node --experimental-strip-types --test components/sidebar-and-message-updates.test.mjs"
+      ]
+    },
+    "agent-rpc": {
+      "summary": "Sending a prompt to a session and streaming its events back over SSE.",
+      "routes": [
+        "GET /api/agent/[id]",
+        "POST /api/agent/[id]",
+        "GET /api/agent/[id]/events",
+        "POST /api/agent/new",
+        "GET /api/agent/running",
+        "GET /api/agent/running/events"
+      ],
+      "components": [
+        "lib/agent-client.ts",
+        "lib/rpc-manager.ts",
+        "hooks/useAgentSession.ts"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/agent-client.test.mjs",
+        "node --experimental-strip-types --test lib/agent-event-stream.test.mjs"
+      ]
+    },
+    "models": {
+      "summary": "Model listing, the enabledModels switch list, default model and provider auth.",
+      "routes": [
+        "GET /api/models",
+        "GET /api/models/enabled",
+        "PUT /api/models/enabled",
+        "GET /api/models/nonchat",
+        "POST /api/models/refresh",
+        "PUT /api/models/default",
+        "GET /api/auth/providers"
+      ],
+      "components": [
+        "components/ModelsConfig.tsx",
+        "components/EnabledModelsSection.tsx",
+        "lib/enabled-models.ts",
+        "lib/enabled-models-runtime.ts"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/enabled-models.test.mjs",
+        "node --experimental-strip-types --test lib/enabled-models-runtime.test.mjs"
+      ]
+    },
+    "mcp": {
+      "summary": "MCP server configuration, trust, connection testing and OAuth sign-in.",
+      "routes": [
+        "GET /api/mcp",
+        "POST /api/mcp",
+        "POST /api/mcp/test",
+        "POST /api/mcp/sign-in",
+        "GET /api/mcp/sign-in/[flowId]",
+        "GET /api/project-trust",
+        "POST /api/project-trust"
+      ],
+      "components": [
+        "components/McpConfig.tsx",
+        "lib/mcp-host.ts",
+        "lib/mcp-config-read.ts",
+        "components/mcp-sign-in-helpers.ts"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/mcp-config-read.test.mjs",
+        "node --experimental-strip-types --test components/McpConfig.test.mjs"
+      ]
+    },
+    "worktrees": {
+      "summary": "Project grouping, git worktrees and branch switching above the composer.",
+      "routes": [
+        "GET /api/worktrees",
+        "POST /api/worktrees",
+        "PUT /api/worktrees",
+        "DELETE /api/worktrees",
+        "POST /api/worktrees/fetch"
+      ],
+      "components": [
+        "lib/worktree.ts",
+        "components/ProjectPicker.tsx",
+        "components/SessionSidebar.tsx"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/worktree.test.mjs",
+        "node --experimental-strip-types --test lib/worktree-branches.test.mjs"
+      ]
+    },
+    "scheduled-tasks": {
+      "summary": "Server-side scheduler, run history and the Tasks page calendar.",
+      "routes": [
+        "GET /api/scheduled-tasks",
+        "POST /api/scheduled-tasks",
+        "GET /api/scheduled-tasks/[id]",
+        "PATCH /api/scheduled-tasks/[id]",
+        "DELETE /api/scheduled-tasks/[id]",
+        "POST /api/scheduled-tasks/[id]/run",
+        "GET /api/scheduled-tasks/[id]/runs",
+        "GET /api/scheduled-tasks/events"
+      ],
+      "components": [
+        "lib/scheduled-tasks/scheduler.ts",
+        "components/scheduled/ScheduledView.tsx",
+        "hooks/useScheduledTasks.ts"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/scheduled-tasks/cron.test.mjs",
+        "node --experimental-strip-types --test lib/scheduled-tasks/scheduler.test.mjs"
+      ]
+    },
+    "artifacts": {
+      "summary": "Inline HTML/SVG/React previews, the artifact panel and the cross-session Artifacts page.",
+      "routes": [
+        "GET /api/artifacts",
+        "GET /api/artifacts/item",
+        "GET /api/artifacts/file",
+        "GET /api/artifacts/settings",
+        "PUT /api/artifacts/settings",
+        "PUT /api/artifacts/favorite"
+      ],
+      "components": [
+        "lib/artifact-index.ts",
+        "lib/artifact-store.ts",
+        "components/ArtifactView.tsx",
+        "components/artifacts/ArtifactsView.tsx"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/artifact-index.test.mjs",
+        "node --experimental-strip-types --test lib/artifacts.test.mjs"
+      ]
+    },
+    "clipboard": {
+      "summary": "Copy to the system clipboard from desktop (Tauri plugin with retries) or the browser.",
+      "routes": [],
+      "components": [
+        "lib/clipboard.ts",
+        "components/MessageView.tsx",
+        "components/MermaidBlock.tsx",
+        "components/MarkdownBody.tsx",
+        "app/native-theme.css"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/clipboard.test.mjs",
+        "node --experimental-strip-types --test components/message-copy-reliability.test.mjs"
+      ]
+    },
+    "desktop-shell": {
+      "summary": "The Tauri window, native dialogs and the packaged payload the installer ships.",
+      "routes": [
+        "GET /api/desktop/fonts",
+        "GET /api/desktop/identity",
+        "POST /api/desktop/read-images",
+        "POST /api/desktop/save",
+        "GET /api/updates"
+      ],
+      "components": [
+        "lib/desktop-native.ts",
+        "lib/desktop-api.ts",
+        "components/AppUpdatesSection.tsx",
+        "src-tauri/src/lib.rs"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test lib/desktop-api-contract.test.mjs",
+        "node --experimental-strip-types --test lib/desktop-api-auth.test.mjs"
+      ]
+    },
+    "agent-tooling": {
+      "summary": "Deterministic self-check CLIs: the API contract scan and the agent doctor.",
+      "routes": [],
+      "components": [
+        "scripts/check-api-contracts.mjs",
+        "scripts/agent-doctor.mjs",
+        "docs/feature-map.json"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test scripts/check-api-contracts.test.mjs",
+        "node --experimental-strip-types --test scripts/agent-doctor.test.mjs"
+      ]
+    },
+    "settings": {
+      "summary": "Settings › General: server-backed switches (artifacts, auto-title) and the appearance/chat preferences they write.",
+      "routes": [
+        "GET,PUT /api/session-title/settings",
+        "GET,PUT /api/artifacts/settings"
+      ],
+      "components": [
+        "components/ArtifactsSettingRow.tsx",
+        "components/ServerSwitchSettingRow.tsx"
+      ],
+      "tests": [
+        "node --experimental-strip-types --test scripts/check-api-contracts.test.mjs",
+        "lib/artifact-settings.test.mjs"
+      ]
+    }
+  }
+}

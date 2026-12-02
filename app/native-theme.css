@@ -5308,15 +5308,21 @@ html.dark {
   margin-bottom: 18px !important;
 }
 
-/* Message actions are pointer-revealed on hover-only devices, but remain in
-   the tab order. Reveal them for keyboard focus and on touch, where there is
-   no hover affordance. */
+/* Message actions are always hit-testable. They used to rest at
+   `opacity: 0; pointer-events: none` and only became interactive inside
+   `:hover`/`:focus-within`, so a click that arrived while WebView2 was still
+   settling the hover state (or after a text selection collapsed, or across
+   the 7px gap between the bubble/content and the action row) landed on the
+   message instead of the button — the "copy takes several clicks" report.
+   Resting opacity alone keeps them subtle; hit-testing never depends on
+   hover. Keyboard focus and touch raise the opacity to 1. */
 .message-copy-actions,
-.user-msg-actions {
+.user-msg-actions,
+.message-copy-action {
   display: flex;
   gap: 3px;
-  opacity: 0;
-  pointer-events: none;
+  opacity: 0.65;
+  pointer-events: auto !important;
   transition: opacity var(--dur-fast) var(--ease-native);
 }
 
@@ -5327,7 +5333,6 @@ html.dark {
 .message-assistant:hover .message-copy-action,
 .message-assistant:focus-within .message-copy-action {
   opacity: 1;
-  pointer-events: auto;
 }
 
 @media (hover: none) {
@@ -5335,26 +5340,6 @@ html.dark {
   .user-msg-actions,
   .message-copy-action {
     opacity: 1;
-    pointer-events: auto;
-  }
-}
-
-/* The workbench styles above this point can layer broad interaction rules
-   after the message section. Keep action affordances authoritative here. */
-.message-user:hover .message-copy-actions,
-.message-user:focus-within .message-copy-actions,
-.message-user:hover .user-msg-actions,
-.message-user:focus-within .user-msg-actions,
-.message-assistant:hover .message-copy-action,
-.message-assistant:focus-within .message-copy-action {
-  pointer-events: auto !important;
-}
-
-@media (hover: none) {
-  .message-copy-actions,
-  .user-msg-actions,
-  .message-copy-action {
-    pointer-events: auto !important;
   }
 }
 

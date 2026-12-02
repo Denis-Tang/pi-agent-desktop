@@ -11,6 +11,7 @@ import {
 
 test("normalizes GitHub release tags", () => {
   assert.equal(normalizeVersion("v0.81.1"), "0.81.1");
+  assert.equal(normalizeVersion("desktop-v1.0.1"), "1.0.1");
   assert.equal(normalizeVersion("0.7.17"), "0.7.17");
   assert.throws(() => normalizeVersion("latest"), /Invalid release version/);
 });

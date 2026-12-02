@@ -29,7 +29,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { glob, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -142,6 +142,11 @@ async function main() {
   const nodePath = NODE_CANDIDATES.find((candidate) => existsSync(candidate));
   if (!nodePath || !existsSync(join(serverDir, "server.js"))) {
     fail("no packaged server found; run `npm run desktop:prepare` first.");
+    return;
+  }
+
+  for await (const trace of glob("**/*.nft.json", { cwd: join(serverDir, ".next-desktop") })) {
+    fail(`packaged server contains a Next.js build trace: ${trace}`);
     return;
   }
 
