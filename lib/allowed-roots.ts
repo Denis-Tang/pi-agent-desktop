@@ -23,6 +23,10 @@ export function getAdditionalAllowedRoots(): Set<string> {
   return globalThis.__piAdditionalAllowedRoots;
 }
 
+export function invalidateAllowedRootsCache(): void {
+  globalThis.__piAllowedRootsCache = undefined;
+}
+
 export function allowFileRoot(root: string): void {
   if (!root) return;
   const normalizedRoot = normalizeSlashes(root);

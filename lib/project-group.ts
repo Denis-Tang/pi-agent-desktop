@@ -14,6 +14,8 @@ export interface ProjectGroup {
   sessions: SessionInfo[];
   /** Most recent `modified` timestamp across the group's sessions, ISO. */
   latestModified: string;
+  /** First session creation time, falling back to modification for older records. */
+  earliestCreated: string;
   /** Unread session ids within this group. */
   unreadIds: Set<string>;
   /** Session ids currently running within this group. */
@@ -22,7 +24,7 @@ export interface ProjectGroup {
   branches: string[];
 }
 
-function basenameOf(path: string): string {
+export function projectBasename(path: string): string {
   const normalized = path.replace(/\\/g, "/");
   const trimmed = normalized.replace(/\/+$/, "");
   if (!trimmed) return path;
@@ -53,13 +55,15 @@ export function groupByProject(
   for (const session of sessions) {
     if (session.workspaceKind === "chat") continue;
     const key = session.projectRoot || session.cwd;
+    const created = session.created || session.modified;
     let group = groups.get(key);
     if (!group) {
       group = {
         projectRoot: key,
-        displayName: basenameOf(key),
+        displayName: projectBasename(key),
         sessions: [],
         latestModified: session.modified,
+        earliestCreated: created,
         unreadIds: new Set<string>(),
         runningIds: new Set<string>(),
         branches: [],
@@ -67,6 +71,7 @@ export function groupByProject(
       groups.set(key, group);
     }
     group.sessions.push(session);
+    if (created < group.earliestCreated) group.earliestCreated = created;
     if (session.modified > group.latestModified) {
       group.latestModified = session.modified;
     }

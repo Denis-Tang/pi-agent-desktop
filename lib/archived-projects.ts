@@ -9,6 +9,7 @@
 
 import { useSyncExternalStore } from "react";
 import { APP_PREF_KEYS, getPref, getPrefJson, removePref, setPref, setPrefJson } from "./app-prefs";
+import { matchingProjectRoot, normalizeProjectKey } from "./project-order";
 
 const EMPTY: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
@@ -42,16 +43,16 @@ function write(next: ReadonlySet<string>): void {
 
 export function archiveProjectRoot(projectRoot: string): void {
   const current = readArchivedProjects();
-  if (current.has(projectRoot)) return;
+  if (matchingProjectRoot(current, projectRoot)) return;
   write(new Set([...current, projectRoot]));
 }
 
 /** Returns true when the root was archived (and is now restored). */
 export function restoreProjectRoot(projectRoot: string): boolean {
   const current = readArchivedProjects();
-  if (!current.has(projectRoot)) return false;
-  const next = new Set(current);
-  next.delete(projectRoot);
+  const key = normalizeProjectKey(projectRoot);
+  const next = new Set([...current].filter((root) => normalizeProjectKey(root) !== key));
+  if (next.size === current.size) return false;
   write(next);
   return true;
 }
@@ -65,11 +66,14 @@ export function archivedProjectRootFor(
   sessions: readonly { cwd: string; projectRoot?: string | null }[],
   archived: ReadonlySet<string> = readArchivedProjects(),
 ): string | null {
-  if (archived.has(cwd)) return cwd;
+  const directMatch = matchingProjectRoot(archived, cwd);
+  if (directMatch) return directMatch;
+  const cwdKey = normalizeProjectKey(cwd);
   for (const session of sessions) {
-    if (session.cwd !== cwd) continue;
+    if (normalizeProjectKey(session.cwd) !== cwdKey) continue;
     const root = session.projectRoot ?? session.cwd;
-    if (archived.has(root)) return root;
+    const match = matchingProjectRoot(archived, root);
+    if (match) return match;
   }
   return null;
 }

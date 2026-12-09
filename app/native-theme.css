@@ -2427,8 +2427,59 @@ html.dark .sidebar-view-switcher-thumb {
 }
 
 .sidebar-project-tree-group {
+  position: relative;
   display: flex;
   flex-direction: column;
+}
+
+.sidebar-project-tree-empty-group {
+  padding: 3px 10px 6px 31px;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  color: var(--text-dim);
+  user-select: none;
+}
+
+.sidebar-project-tree.is-reordering {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.sidebar-project-tree.is-reordering .sidebar-project-tree-row-main {
+  cursor: grabbing;
+}
+
+.sidebar-project-tree.can-reorder [data-project-drag-row] .sidebar-project-tree-row-main {
+  user-select: none;
+}
+
+.sidebar-project-tree.can-reorder [data-project-drag-row] .sidebar-project-tree-folder {
+  touch-action: none;
+}
+
+.sidebar-project-tree-group.is-dragging {
+  opacity: 0.45;
+}
+
+.sidebar-project-tree-group.is-drop-before::before,
+.sidebar-project-tree-group.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--menu-selection-color);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.sidebar-project-tree-group.is-drop-before::before {
+  top: -1px;
+}
+
+.sidebar-project-tree-group.is-drop-after::after {
+  bottom: -1px;
 }
 
 .sidebar-project-tree-row {

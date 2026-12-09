@@ -22,7 +22,7 @@ import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { useI18n } from "@/hooks/useI18n";
 import { formatCompactRelativeTime, formatRelativeTime } from "@/lib/i18n/format";
 import { createPortal } from "react-dom";
-import { ProjectPicker, selectProjectDirectoryNative } from "./ProjectPicker";
+import { ProjectPicker, selectProjectSelectionNative, type ProjectDirectorySelection } from "./ProjectPicker";
 import {
   ProjectContextMenu,
   currentCheckout,
@@ -38,6 +38,9 @@ import { useProjectWorktreeActions } from "@/hooks/useProjectWorktreeActions";
 import { getRecentProjects, PathLabel } from "./path-ui";
 import { APP_PREF_KEYS, getPref, getPrefJson, removePref, setPref, setPrefJson } from "@/lib/app-prefs";
 import { groupByProject } from "@/lib/project-group";
+import { buildRecentProjectRoots, computeReorderedProjectOrder, matchingProjectRoot, mergeAndOrderProjects, normalizeProjectKey } from "@/lib/project-order";
+import { addSidebarProject, refreshSidebarProjects, removeSidebarProject, retainSidebarProject, saveSidebarProjectOrder, useSidebarProjects } from "@/lib/sidebar-projects-client";
+import { useProjectDragOrder, type ProjectDragBand } from "@/hooks/useProjectDragOrder";
 import { getProjectDisplayName, getProjectDisplayNames } from "@/lib/project-display";
 import { notifyDesktop } from "@/lib/desktop-notify";
 import { revealItemInDirNative } from "@/lib/desktop-native";
@@ -105,6 +108,7 @@ interface Props {
   onRunningSessionIdsChange?: (ids: Set<string>) => void;
   onSessionsChange?: (sessions: SessionInfo[]) => void;
   onProjectsChange?: (projectRoots: string[]) => void;
+  projectToReveal?: ProjectDirectorySelection | null;
   headerControls?: ReactNode;
   /** Opens the Scheduled page; the row under New Session is absent without it. */
   onOpenScheduled?: () => void;
@@ -288,8 +292,17 @@ function readIdSetPref(key: Parameters<typeof getPrefJson>[0]): Set<string> {
     : new Set();
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, projectToReveal, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
   const { t } = useI18n();
+  const { projects: registeredProjects, order: customOrder } = useSidebarProjects();
+  const [projectsReady, setProjectsReady] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    void refreshSidebarProjects().then(() => {
+      if (mounted) setProjectsReady(true);
+    });
+    return () => { mounted = false; };
+  }, [refreshKey]);
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
   // Same fold model as a project: folding drops the extra pages, so the next
@@ -328,6 +341,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
+  const [pickedProject, setPickedProject] = useState<ProjectDirectorySelection | null>(null);
   const [homeDir, setHomeDir] = useState<string>("");
   // On macOS the native traffic lights float over this header. The mac-inset
   // class keeps its control row 48px tall so it shares the lights' centre line.
@@ -337,6 +351,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, []);
   const windowDrag = useWindowDrag();
   const [sessionQuery, setSessionQuery] = useState("");
+  const trimmedSessionQuery = sessionQuery.trim().toLowerCase();
   // Content search (server-side, across every session) vs. the default title
   // filter over the loaded project tree. Enter engages it; clearing the box
   // (Escape or the clear button) drops back to the title filter.
@@ -381,9 +396,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     // Only for a top-level checkout: a repo subfolder's list also holds the
     // parent repo, which keeps its own project identity.
     if (worktreeState?.isTopLevel && worktreeState.worktrees.some((w) => w.path === cwd)) return worktreeState.projectRoot;
+    if (pickedProject?.cwd === cwd) return pickedProject.projectRoot;
     const match = allSessions.find((s) => s.cwd === cwd);
     return match?.projectRoot ?? cwd;
-  }, [allSessions, isChatCwd, worktreeState]);
+  }, [allSessions, isChatCwd, pickedProject, worktreeState]);
   // Branch currently being checked out (name shown dimmed with a spinner)
   const [wtSwitchingBranch, setWtSwitchingBranch] = useState<string | null>(null);
   // Ticked by the poll/focus effect below so the worktree row reflects
@@ -914,6 +930,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     if (worktreeState?.isTopLevel && worktreeState.worktrees.some((w) => w.path === cwd)) {
       return projectSelection(worktreeState.projectRoot, worktreeState.projectKey);
     }
+    if (pickedProject?.cwd === cwd) return projectSelection(pickedProject.projectRoot, pickedProject.projectKey);
     const match = allSessions.find((session) => (
       session.cwd === cwd || (session.projectRoot ?? session.cwd) === cwd
     ));
@@ -922,16 +939,60 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     }
     return match
       ? projectSelection(match.projectRoot ?? match.cwd, workspaceKeyOf(match))
-      : projectSelection(cwd, cwd);
-  }, [worktreeState, allSessions, isChatCwd, projectSelection]);
+      : projectSelection(cwd, normalizeProjectKey(cwd));
+  }, [worktreeState, allSessions, isChatCwd, pickedProject, projectSelection]);
 
-  // Selecting a directory is also the explicit "add project" action. If the
-  // project was previously removed from the sidebar, make it visible again
-  // without touching any of the session files discovered for that directory.
-  const activateProject = useCallback((cwd: string) => {
-    restoreProjectRoot(projectRootFor(cwd) ?? cwd);
+  const closeProjectViewMenu = useCallback(() => {
+    setProjectViewMenuOpen(false);
+    setProjectViewMenuPos(null);
+    setProjectViewMenuAnchor(null);
+  }, []);
+
+  const changeProjectViewMode = useCallback((mode: ProjectViewMode) => {
+    setProjectViewMode(mode);
+    setPref(APP_PREF_KEYS.projectViewMode, mode);
+    closeProjectViewMenu();
+  }, [closeProjectViewMenu]);
+
+  const expandProject = useCallback((root: string) => {
+    setCollapsedProjects((current) => {
+      const key = normalizeProjectKey(root);
+      const next = new Set([...current].filter((candidate) => normalizeProjectKey(candidate) !== key));
+      return next.size === current.size ? current : next;
+    });
+  }, []);
+
+  const revealProject = useCallback((root: string) => {
+    if (projectsSectionCollapsed) writeProjectsSectionCollapsed(false);
+    if (projectViewMode === "timeline") changeProjectViewMode("grouped");
+    if (trimmedSessionQuery) setSessionQuery("");
+    setContentSearch(false);
+    expandProject(root);
+  }, [changeProjectViewMode, expandProject, projectViewMode, projectsSectionCollapsed, trimmedSessionQuery]);
+
+  const activateProject = useCallback((cwd: string, projectRoot?: string) => {
+    const root = projectRoot ?? projectRootFor(cwd) ?? cwd;
+    restoreProjectRoot(root);
+    void addSidebarProject(cwd, root).then((result) => {
+      if (result.error) appNotify.error({ message: t("sidebar.uiStateFailed", { error: result.error }) });
+      if (!result.cwd || !result.projectRoot || !result.projectKey || result.projectRoot === root) return;
+      const canonical = { cwd: result.cwd, projectRoot: result.projectRoot, projectKey: result.projectKey };
+      restoreProjectRoot(canonical.projectRoot);
+      expandProject(canonical.projectRoot);
+      setPickedProject((current) => current?.cwd === cwd ? canonical : current);
+    });
+    revealProject(root);
+    setPickedProject({ cwd, projectRoot: root, projectKey: normalizeProjectKey(root) });
     setSelectedCwd(cwd);
-  }, [projectRootFor]);
+  }, [expandProject, projectRootFor, revealProject, t]);
+
+  const revealedProjectRef = useRef<ProjectDirectorySelection | null>(null);
+  useLayoutEffect(() => {
+    if (!projectToReveal || revealedProjectRef.current === projectToReveal) return;
+    revealedProjectRef.current = projectToReveal;
+    revealProject(projectToReveal.projectRoot);
+    setPickedProject(projectToReveal);
+  }, [projectToReveal, revealProject]);
 
   // Notify parent only when the effective cwd actually changes (not when
   // projectRootFor identity changes due to session/worktree refreshes).
@@ -1011,9 +1072,62 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     };
   }, []);
 
-  // Most-recent projects, deduped by projectRoot, used to pick the default
-  // cwd when no session is selected yet.
-  const recentProjects = getRecentProjects(allSessions);
+  // Scheduled runs live in Scheduled, and search only filters the displayed groups.
+  const treeSessions = useMemo(() => allSessions.filter((session) => session.relation?.kind !== "scheduled"), [allSessions]);
+  const unfilteredProjectSessions = useMemo(() => treeSessions.filter(
+    (session) => session.workspaceKind !== "chat" && !isChatCwd(session.cwd),
+  ), [isChatCwd, treeSessions]);
+  const filteredSessions = trimmedSessionQuery
+    ? treeSessions.filter((session) =>
+        (session.name ?? "").toLowerCase().includes(trimmedSessionQuery)
+        || session.firstMessage.toLowerCase().includes(trimmedSessionQuery))
+    : treeSessions;
+  const projectSessions = trimmedSessionQuery ? filteredSessions.filter(
+    (session) => session.workspaceKind !== "chat" && !isChatCwd(session.cwd),
+  ) : unfilteredProjectSessions;
+  const unfilteredGroups = useMemo(
+    () => groupByProject(unfilteredProjectSessions, { runningIds: runningSessionIds, unreadIds: unreadSessionIds }),
+    [unfilteredProjectSessions, runningSessionIds, unreadSessionIds],
+  );
+  const allProjectGroups = useMemo(() => mergeAndOrderProjects({
+    filteredGroups: unfilteredGroups, unfilteredGroups, registeredProjects, archivedProjectRoots, pinnedProjects, customOrder, isFiltering: false,
+  }), [unfilteredGroups, registeredProjects, archivedProjectRoots, pinnedProjects, customOrder]);
+  const { activeProjects, archivedProjects } = trimmedSessionQuery ? mergeAndOrderProjects({
+    filteredGroups: groupByProject(projectSessions, { runningIds: runningSessionIds, unreadIds: unreadSessionIds }),
+    unfilteredGroups, registeredProjects, archivedProjectRoots, pinnedProjects, customOrder, isFiltering: true,
+  }) : allProjectGroups;
+  const { unfilteredSessionCountByKey, earliestCreatedByKey } = allProjectGroups;
+  const recentProjects = useMemo(() => buildRecentProjectRoots(allProjectGroups.activeProjects,
+    getRecentProjects(unfilteredProjectSessions).filter((root) => !matchingProjectRoot(archivedProjectRoots, root)),
+  ), [allProjectGroups, archivedProjectRoots, unfilteredProjectSessions]);
+  useEffect(() => { onProjectsChange?.(recentProjects); }, [recentProjects, onProjectsChange]);
+
+  const isProjectPinned = useCallback((root: string) => Boolean(matchingProjectRoot(pinnedProjects, root)), [pinnedProjects]);
+  const toggleProjectPin = useCallback((root: string) => {
+    setPinnedProjects((current) => {
+      const key = normalizeProjectKey(root);
+      if (!matchingProjectRoot(current, root)) return new Set([...current, root]);
+      return new Set([...current].filter((candidate) => normalizeProjectKey(candidate) !== key));
+    });
+  }, []);
+  const dragEnabled = projectViewMode === "grouped" && !trimmedSessionQuery && !projectsSectionCollapsed;
+  const projectBands: Record<ProjectDragBand, string[]> = { pinned: [], other: [] };
+  for (const group of activeProjects) {
+    projectBands[isProjectPinned(group.projectRoot) ? "pinned" : "other"].push(normalizeProjectKey(group.projectRoot));
+  }
+  const handleReorderProject = (band: ProjectDragBand, draggedKey: string, targetKey: string, position: "before" | "after") => {
+    if (!dragEnabled) return;
+    const order = computeReorderedProjectOrder({ bandKeys: projectBands[band], customOrder, draggedKey, targetKey, position });
+    if (order.length === customOrder.length && order.every((key, index) => key === customOrder[index])) return;
+    void saveSidebarProjectOrder(order).then(({ error }) => {
+      if (error) appNotify.error({ message: t("sidebar.uiStateFailed", { error }) });
+    });
+  };
+  const { dragState, startPointerDrag, consumeSuppressedClick } = useProjectDragOrder({
+    enabled: dragEnabled, containerRef: listScrollRef, pinnedKeys: projectBands.pinned, unpinnedKeys: projectBands.other,
+    onReorder: handleReorderProject, onDragStart: hideProjectPathHint,
+  });
+
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
     if (loading || skipInitialProjectSelection) return;
@@ -1031,11 +1145,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         // Session not found — notify parent so it can show the placeholder
         onInitialRestoreDone?.();
       }
+      // The cached registry can paint immediately, but a stale entry may be pruned on refresh.
+      if (!projectsReady) return;
       const projects = recentProjects;
       if (projects.length > 0) setSelectedCwd(projects[0]);
       else if (chatWorkspaceCwd) setSelectedCwd(chatWorkspaceCwd);
     }
-  }, [allSessions, chatWorkspaceCwd, loading, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, recentProjects]);
+  }, [allSessions, chatWorkspaceCwd, loading, projectsReady, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, recentProjects]);
 
   // The worktree behind the active project's branch subtitle; falls back to
   // the main worktree while worktreeState catches up with a new selection.
@@ -1211,7 +1327,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     // project restored to the list first (its row menu, or "Add project").
     if (workspaceKind === "project") {
       const projectRoot = projectRootFor(cwd) ?? cwd;
-      if (archivedProjectRoots.has(projectRoot)) {
+      if (matchingProjectRoot(archivedProjectRoots, projectRoot)) {
         appNotify.info({ message: t("sidebar.projectArchivedNewSession", { name: getProjectDisplayName(projectRoot, [projectRoot]) }) });
         return;
       }
@@ -1232,23 +1348,58 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     }
 
     try {
-      const cwd = await selectProjectDirectoryNative(selectedCwd, homeDir);
-      if (cwd) activateProject(cwd);
+      const picked = await selectProjectSelectionNative(selectedCwd, homeDir);
+      if (picked) activateProject(picked.cwd, picked.projectRoot);
     } catch (error) {
-      console.error("Failed to select project folder:", error);
+      appNotify.error({ message: t("sidebar.uiStateFailed", { error: error instanceof Error ? error.message : String(error) }) });
     }
-  }, [selectedCwd, homeDir, activateProject]);
+  }, [selectedCwd, homeDir, activateProject, t]);
 
   const archiveProject = useCallback((projectRoot: string) => {
     archiveProjectRoot(projectRoot);
     closeProjectMenu();
     // The selection must not stay on an archived project, or the next "New
     // session" would land there. Move to the most recent project still listed.
-    if (selectedCwd && !isChatCwd(selectedCwd) && (projectRootFor(selectedCwd) ?? selectedCwd) === projectRoot) {
-      const next = recentProjects.find((root) => root !== projectRoot && !archivedProjectRoots.has(root));
+    const key = normalizeProjectKey(projectRoot);
+    if (selectedCwd && !isChatCwd(selectedCwd) && normalizeProjectKey(projectRootFor(selectedCwd) ?? selectedCwd) === key) {
+      const next = recentProjects.find((root) => normalizeProjectKey(root) !== key);
       setSelectedCwd(next ?? chatWorkspaceCwd ?? null);
     }
-  }, [archivedProjectRoots, chatWorkspaceCwd, closeProjectMenu, isChatCwd, projectRootFor, recentProjects, selectedCwd]);
+  }, [chatWorkspaceCwd, closeProjectMenu, isChatCwd, projectRootFor, recentProjects, selectedCwd]);
+
+  const isEmptyProjectRoot = useCallback((root: string) => !loading && (
+    unfilteredSessionCountByKey.get(normalizeProjectKey(root)) ?? 0
+  ) === 0, [loading, unfilteredSessionCountByKey]);
+  const removeEmptyProject = useCallback(async (projectRoot: string) => {
+    const result = await removeSidebarProject(projectRoot);
+    if (result.hasSessions) {
+      void loadSessions(false, true);
+      return;
+    }
+    if (!result.removed) {
+      if (result.error) appNotify.error({ message: t("sidebar.uiStateFailed", { error: result.error }) });
+      return;
+    }
+    const key = normalizeProjectKey(projectRoot);
+    setPinnedProjects((current) => new Set([...current].filter((root) => normalizeProjectKey(root) !== key)));
+    expandProject(projectRoot);
+    setProjectSessionPages((current) => Object.fromEntries(Object.entries(current).filter(([root]) => normalizeProjectKey(root) !== key)));
+    closeProjectMenu();
+    setSelectedCwd((current) => {
+      const selectedRoot = projectRootFor(current);
+      if (!selectedRoot || normalizeProjectKey(selectedRoot) !== key) return current;
+      const index = recentProjects.findIndex((root) => normalizeProjectKey(root) === key);
+      const next = index < 0 ? recentProjects[0] : recentProjects[index + 1] ?? recentProjects[index - 1];
+      return next ?? chatWorkspaceCwd ?? null;
+    });
+  }, [chatWorkspaceCwd, closeProjectMenu, expandProject, loadSessions, projectRootFor, recentProjects, t]);
+
+  const retainProject = useCallback((projectRoot: string) => {
+    if (matchingProjectRoot(archivedProjectRoots, projectRoot)) return;
+    void retainSidebarProject(projectRoot, earliestCreatedByKey.get(normalizeProjectKey(projectRoot))).then(({ error }) => {
+      if (error) appNotify.error({ message: t("sidebar.uiStateFailed", { error }) });
+    });
+  }, [archivedProjectRoots, earliestCreatedByKey, t]);
 
   // S6: a project's top-level sessions (subagent runs go with their parent), split
   // into those a delete may remove and those running now, which it keeps.
@@ -1258,7 +1409,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     for (const session of allSessions) {
       if (session.transient || session.relation?.kind === "subagent" || session.relation?.kind === "scheduled") continue;
       if (session.workspaceKind === "chat" || isChatCwd(session.cwd)) continue;
-      if ((session.projectRoot || session.cwd) !== projectRoot) continue;
+      if (normalizeProjectKey(session.projectRoot || session.cwd) !== normalizeProjectKey(projectRoot)) continue;
       if (runningSessionIds.has(session.id)) kept += 1;
       else ids.push(session.id);
     }
@@ -1275,6 +1426,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const performProjectSessionsDelete = useCallback(async () => {
     const target = projectSessionsDelete;
     if (!target) return;
+    retainProject(target.root);
     setProjectSessionsDeleting(true);
     setProjectSessionsDeleteError(null);
     let failure: string | null = null;
@@ -1296,7 +1448,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     void loadSessions();
     if (failure) setProjectSessionsDeleteError(failure);
     else setProjectSessionsDelete(null);
-  }, [loadSessions, onSessionDeleted, projectSessionsDelete, t]);
+  }, [loadSessions, onSessionDeleted, projectSessionsDelete, retainProject, t]);
 
   // S4: Fork copies a session's current branch into a new session beside it
   // (POST /api/sessions/[id]/fork) and opens the copy; the source is untouched.
@@ -1397,15 +1549,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         : []),
       { label: revealProjectLabel, onSelect: () => void revealProjectInFileManager(projectRoot) },
       { kind: "separator" as const },
-      { label: t(pinnedProjects.has(projectRoot) ? "sidebar.unpinProject" : "sidebar.pinProject"), onSelect: () => setPinnedProjects((current) => toggleId(current, projectRoot)) },
-      { label: t("sidebar.archiveProject"), onSelect: () => archiveProject(projectRoot) },
+      { label: t(isProjectPinned(projectRoot) ? "sidebar.unpinProject" : "sidebar.pinProject"), onSelect: () => toggleProjectPin(projectRoot) },
+      isEmptyProjectRoot(projectRoot)
+        ? { label: t("sidebar.removeProject"), onSelect: () => void removeEmptyProject(projectRoot) }
+        : { label: t("sidebar.archiveProject"), onSelect: () => archiveProject(projectRoot) },
       ...(projectSessionsToDelete(projectRoot).ids.length > 0
         ? [{ label: t("sidebar.deleteProjectSessions", { count: projectSessionsToDelete(projectRoot).ids.length }), onSelect: () => requestProjectSessionsDelete(projectRoot) }]
         : []),
     ], at);
     setProjectMenu((current) => (current?.root === projectRoot ? null : current));
     return shown;
-  }, [archiveProject, onOpenTerminal, pinnedProjects, projectSessionsToDelete, requestProjectSessionsDelete, restoreProject, revealProjectInFileManager, revealProjectLabel, showNativeBranchMenu, showNativeWorktreeMenu, t]);
+  }, [archiveProject, isEmptyProjectRoot, isProjectPinned, onOpenTerminal, projectSessionsToDelete, removeEmptyProject, requestProjectSessionsDelete, restoreProject, revealProjectInFileManager, revealProjectLabel, showNativeBranchMenu, showNativeWorktreeMenu, t, toggleProjectPin]);
 
   /** "…" opens the menu under the button; a right-click opens it at the cursor. */
   const openProjectMenu = useCallback((e: React.MouseEvent<HTMLElement>, projectRoot: string, archived = false) => {
@@ -1438,22 +1592,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     setProjectRevealError(null);
   }, [closeProjectMenu, hideProjectPathHint, projectMenu, resetWorktreeActions, showNativeProjectMenu]);
 
-  // Phase A: project tree — groups sessions by project root. Sorting is
-  const trimmedSessionQuery = sessionQuery.trim().toLowerCase();
-  // Runs of scheduled tasks live under Scheduled, not in the project tree: an
-  // hourly task would otherwise bury the sessions the user started themselves.
-  const treeSessions = allSessions.filter((session) => session.relation?.kind !== "scheduled");
-  const filteredSessions = trimmedSessionQuery
-    ? treeSessions.filter((session) =>
-        (session.name ?? "").toLowerCase().includes(trimmedSessionQuery)
-        || session.firstMessage.toLowerCase().includes(trimmedSessionQuery))
-    : treeSessions;
   const chatSessions = filteredSessions
     .filter((session) => session.workspaceKind === "chat" || isChatCwd(session.cwd))
     .sort((a, b) => b.modified.localeCompare(a.modified));
-  const projectSessions = filteredSessions.filter(
-    (session) => session.workspaceKind !== "chat" && !isChatCwd(session.cwd),
-  );
   const allChatFamilies = listSessionFamilies(chatSessions);
   // Pinned first, then by recency. Archived chats leave the list unless a search is looking for them.
   const orderedChatFamilies = orderChatFamilies(allChatFamilies, pinnedChats);
@@ -1465,22 +1606,22 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     : orderedChatFamilies.filter((family) => archivedChats.has(family.root.id));
   const sessionFamilies = listSessionFamilies(projectSessions);
   const sessionsById = useMemo(() => new Map(allSessions.map((session) => [session.id, session])), [allSessions]);
-  const allProjects = groupByProject(projectSessions, { runningIds: runningSessionIds, unreadIds: unreadSessionIds });
-  const activeProjects = pinnedFirst(
-    allProjects.filter((group) => !archivedProjectRoots.has(group.projectRoot)),
-    (group) => pinnedProjects.has(group.projectRoot),
-  );
+  const handleProjectSessionDeleted = (id: string) => {
+    const session = sessionsById.get(id);
+    if (session) retainProject(session.projectRoot ?? session.cwd);
+    onSessionDeleted?.(id);
+    void loadSessions();
+  };
   const activeProjectRoots = activeProjects.map((group) => group.projectRoot);
   const projectDisplayNames = getProjectDisplayNames(activeProjectRoots);
   // A search looks inside the archive too, and unfolds it to show the matches.
-  const archivedProjects = allProjects.filter((group) => archivedProjectRoots.has(group.projectRoot));
   const archivedDisplayNames = getProjectDisplayNames(archivedProjects.map((group) => group.projectRoot));
   const archiveShown = archiveExpanded || Boolean(trimmedSessionQuery);
   const canCollapseAllProjects = activeProjects.some((group) => !collapsedProjects.has(group.projectRoot));
   const canExpandAllProjects = activeProjects.some((group) => collapsedProjects.has(group.projectRoot));
   const timelineFamilies = projectViewMode === "timeline"
     ? sessionFamilies.filter((family) => (trimmedSessionQuery || !archivedSessions.has(family.root.id)) && (
-        !archivedProjectRoots.has(family.root.projectRoot ?? family.root.cwd)
+        !matchingProjectRoot(archivedProjectRoots, family.root.projectRoot ?? family.root.cwd)
       )).sort((a, b) => b.root.modified.localeCompare(a.root.modified))
     : [];
   const timelineRootNodes = new Map<string, SessionTreeNode>();
@@ -1488,10 +1629,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const [rootNode] = buildSessionTree([family.root, ...family.subagents]);
     if (rootNode) timelineRootNodes.set(family.root.id, rootNode);
   }
-  useEffect(() => {
-    const projectRoots = activeProjects.map((group) => group.projectRoot);
-    onProjectsChange?.(projectRoots);
-  }, [activeProjects, onProjectsChange]);
   // Sessions of every worktree in the selected project are shown together
   const selectedProjectObject = projectFor(selectedCwd);
   const selectedProjectRoot = selectedProjectObject?.kind === "project"
@@ -1562,11 +1699,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   });
 
   const renderProjectGroup = (group: ReturnType<typeof groupByProject>[number], archived = false) => {
+    const projectKey = normalizeProjectKey(group.projectRoot);
+    const band = isProjectPinned(group.projectRoot) ? "pinned" : "other";
+    const canReorder = dragEnabled && !archived;
+    const totalSessionCount = unfilteredSessionCountByKey.get(projectKey) ?? group.sessions.length;
+    const isEmptyProject = !loading && totalSessionCount === 0;
     // Archived projects open folded and unfold only for this visit.
     const isCollapsed = !trimmedSessionQuery && (archived
       ? !expandedArchivedProjects.has(group.projectRoot)
       : collapsedProjects.has(group.projectRoot));
-    const isActive = group.projectRoot === projectRootFor(selectedCwd);
+    const isActive = selectedProjectRoot !== null && normalizeProjectKey(selectedProjectRoot) === projectKey;
     const runningCount = group.runningIds.size;
     const unreadCount = group.unreadIds.size;
     const fullGroupTree = buildSessionTree(group.sessions);
@@ -1625,11 +1767,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const isMenuOpen = projectMenu?.root === group.projectRoot;
     const rowTitle = branchSubtitle ? `${group.projectRoot} · ${branchSubtitle}` : group.projectRoot;
     const displayName = (archived ? archivedDisplayNames : projectDisplayNames).get(group.projectRoot) ?? group.displayName;
+    const dropPosition = dragState?.targetKey === projectKey ? dragState.position : null;
+    const dragClass = dragState?.draggedKey === projectKey ? " is-dragging" : dropPosition ? ` is-drop-${dropPosition}` : "";
 
     return (
-      <div key={group.projectRoot} className={`sidebar-project-tree-group${isCollapsed ? " is-collapsed" : ""}${isActive ? " is-active" : ""}${archived ? " is-archived" : ""}`}>
+      <div key={projectKey} className={`sidebar-project-tree-group${isCollapsed ? " is-collapsed" : ""}${isActive ? " is-active" : ""}${archived ? " is-archived" : ""}${dragClass}`}>
         <div
           className={`sidebar-project-tree-row${isMenuOpen ? " is-menu-open" : ""}`}
+          data-project-drag-row={archived ? undefined : projectKey}
+          data-project-band={archived ? undefined : band}
+          onPointerDown={canReorder ? (event) => startPointerDrag(event, projectKey, band) : undefined}
           onContextMenu={(e) => openProjectMenu(e, group.projectRoot, archived)}
         >
           <button
@@ -1639,21 +1786,31 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             tabIndex={0}
             role="treeitem"
             aria-selected={isActive}
-            onClick={toggleCollapse}
+            onClick={(e) => {
+              if (e.detail > 0 && consumeSuppressedClick()) return;
+              toggleCollapse();
+            }}
             aria-expanded={!isCollapsed}
             aria-label={`${displayName} · ${rowTitle}`}
             onMouseEnter={(e) => scheduleProjectPathHint(e.currentTarget, group.projectRoot)}
             onMouseLeave={hideProjectPathHint}
             onClickCapture={hideProjectPathHint}
-            onKeyDown={(e) => handleSidebarTreeKeyDown(e, {
-              activate: toggleCollapse,
-              expand: () => {
-                if (isCollapsed) toggleCollapse();
-              },
-              collapse: () => {
-                if (!isCollapsed) toggleCollapse();
-              },
-            })}
+            onKeyDown={(e) => {
+              if (canReorder && e.altKey && !isImeComposing(e) && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                e.preventDefault();
+                e.stopPropagation();
+                const up = e.key === "ArrowUp";
+                const keys = projectBands[band];
+                const target = keys[keys.indexOf(projectKey) + (up ? -1 : 1)];
+                if (target) handleReorderProject(band, projectKey, target, up ? "before" : "after");
+                return;
+              }
+              handleSidebarTreeKeyDown(e, {
+                activate: toggleCollapse,
+                expand: () => { if (isCollapsed) toggleCollapse(); },
+                collapse: () => { if (!isCollapsed) toggleCollapse(); },
+              });
+            }}
           >
             <span className="sidebar-project-tree-folder" aria-hidden="true">
               {/* Closed folder vs. folder with its flap lifted; the closed one
@@ -1732,6 +1889,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         </div>
         {!isCollapsed && (
           <div className="sidebar-project-tree-children">
+            {!archived && !trimmedSessionQuery && visibleGroupTree.length === 0 && archivedGroupTree.length === 0 && isEmptyProject && (
+              <div className="sidebar-project-tree-empty-group">{t("sidebar.noLiveSessions")}</div>
+            )}
             {visibleGroupTree.map((node) => {
               const nodeFamily = sessionFamilies.find(
                 (family) => family.root.id === node.session.id,
@@ -1749,10 +1909,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 onRenamed={loadSessions}
                 archiveActions={sessionArchiveActions(node.session.id)}
                 onFork={forkSession}
-                onSessionDeleted={(id) => {
-                  onSessionDeleted?.(id);
-                  loadSessions();
-                }}
+                onSessionDeleted={handleProjectSessionDeleted}
               />
               );
             })}
@@ -1800,10 +1957,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                       onRenamed={loadSessions}
                       archiveActions={sessionArchiveActions(node.session.id)}
                       onFork={forkSession}
-                      onSessionDeleted={(id) => {
-                        onSessionDeleted?.(id);
-                        loadSessions();
-                      }}
+                      onSessionDeleted={handleProjectSessionDeleted}
                     />
                   </div>
                 );
@@ -1837,27 +1991,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             unreadSessionIds={unreadSessionIds}
             onSelectSession={handleSelectSessionFromList}
             onRenamed={loadSessions}
-            onSessionDeleted={(id) => {
-              onSessionDeleted?.(id);
-              loadSessions();
-            }}
+            onSessionDeleted={handleProjectSessionDeleted}
           />
         );
       })}
     </div>
   );
-
-  const closeProjectViewMenu = () => {
-    setProjectViewMenuOpen(false);
-    setProjectViewMenuPos(null);
-    setProjectViewMenuAnchor(null);
-  };
-
-  const changeProjectViewMode = (mode: ProjectViewMode) => {
-    setProjectViewMode(mode);
-    setPref(APP_PREF_KEYS.projectViewMode, mode);
-    closeProjectViewMenu();
-  };
 
   const collapseAllProjects = () => {
     setCollapsedProjects(new Set(activeProjectRoots));
@@ -2094,7 +2233,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       >
       <div
         ref={listScrollRef}
-        className="sidebar-project-tree"
+        className={`sidebar-project-tree${dragEnabled ? " can-reorder" : ""}${dragState ? " is-reordering" : ""}`}
         role="tree"
         aria-label={`${t("sidebar.chats")} / ${t("sidebar.projects")}`}
         onScroll={handleListScroll}
@@ -2400,13 +2539,15 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           } : undefined}
           onReveal={() => void revealProjectInFileManager(projectMenu.root)}
           archived={projectMenu.archived === true}
+          isEmpty={isEmptyProjectRoot(projectMenu.root)}
+          onRemove={() => void removeEmptyProject(projectMenu.root)}
           onArchive={() => archiveProject(projectMenu.root)}
           onRestore={() => restoreProject(projectMenu.root)}
-          pinned={pinnedProjects.has(projectMenu.root)}
+          pinned={isProjectPinned(projectMenu.root)}
           onTogglePin={() => {
             const root = projectMenu.root;
             closeProjectMenu();
-            setPinnedProjects((current) => toggleId(current, root));
+            toggleProjectPin(root);
           }}
           deleteSessionsCount={projectSessionsToDelete(projectMenu.root).ids.length}
           onDeleteSessions={() => {
@@ -2449,8 +2590,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               selectedCwd={selectedCwdProp && !isChatCwd(selectedCwdProp) ? selectedCwdProp : null}
               selectedProject={selectedProjectRoot}
               homeDir={homeDir}
-              onSelectCwd={(cwd) => {
-                activateProject(cwd);
+              onSelectCwd={(cwd, projectRoot) => {
+                activateProject(cwd, projectRoot);
                 setProjectPickerOpen(false);
               }}
               variant="block"

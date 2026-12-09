@@ -118,12 +118,21 @@ test("the actions page offers branches and worktrees next to the existing entrie
 });
 
 test("an archived project's menu offers only restore and reveal", () => {
-  const html = render({ archived: true });
+  const html = render({ archived: true, isEmpty: true, onRemove: noop });
   assert.ok(html.includes("sidebar.restoreProject"));
   assert.ok(html.includes("Reveal"));
-  for (const key of ["sidebar.switchBranch", "sidebar.worktrees", "sidebar.openTerminalHere", "sidebar.archiveProject"]) {
+  for (const key of ["sidebar.switchBranch", "sidebar.worktrees", "sidebar.openTerminalHere", "sidebar.archiveProject", "sidebar.removeProject"]) {
     assert.ok(!html.includes(key), key);
   }
+});
+
+test("an empty active project offers removal while a project with sessions offers archive", () => {
+  const empty = render({ isEmpty: true, onRemove: noop });
+  assert.match(empty, /role="menuitem">sidebar\.removeProject<\/button>/);
+  assert.doesNotMatch(empty, /sidebar\.archiveProject/);
+  const populated = render({ isEmpty: false, onRemove: noop });
+  assert.match(populated, /role="menuitem">sidebar\.archiveProject<\/button>/);
+  assert.doesNotMatch(populated, /sidebar\.removeProject/);
 });
 
 test("the worktree page switches, removes non-main checkouts and creates new ones", () => {

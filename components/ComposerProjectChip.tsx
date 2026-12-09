@@ -28,7 +28,7 @@ interface ComposerProjectChipProps {
   /** Active project roots a new-session composer can switch between. */
   projectOptions: string[];
   onProjectChange?: (projectRoot: string) => void;
-  /** Opens the project chooser when there is no list to switch within. */
+  /** Opens the folder chooser to add a project. */
   onSelectProject?: () => void;
 }
 
@@ -51,13 +51,16 @@ export function ComposerProjectChip({
             // Desktop shell: the project list as a native popup.
             if (canUseNativeMenu()) {
               void showNativeMenu(
-                projectOptions.map((projectRoot) => ({
+                [...projectOptions.map((projectRoot) => ({
                   label: getProjectLabel(projectRoot, projectOptions) ?? projectRoot,
                   checked: projectRoot === projectPath,
                   onSelect: () => {
                     if (projectRoot !== projectPath) onProjectChange(projectRoot);
                   },
-                })),
+                })), ...(onSelectProject ? [
+                  { kind: "separator" as const },
+                  { label: t("sidebar.addProject"), onSelect: onSelectProject },
+                ] : [])],
                 menuPointBelow(event.currentTarget),
               ).then((shown) => { if (!shown) onOpenChange(true); });
               return;
@@ -131,6 +134,17 @@ export function ComposerProjectChip({
               </button>
             );
           })}
+          {onSelectProject && (
+            <>
+              <div className="dom-context-menu-separator" role="separator" />
+              <button type="button" role="menuitem" onClick={() => {
+                onOpenChange(false);
+                onSelectProject();
+              }}>
+                {t("sidebar.addProject")}
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

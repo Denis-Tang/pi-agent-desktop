@@ -207,13 +207,14 @@ test("nothing reintroduces a literal homedir() into an fs call", async () => {
     "lib/file-access.ts",
     "lib/directory-browser.ts",
     "lib/skill-lock.ts",
-    "app/api/cwd/validate/route.ts",
+    "lib/cwd-validate.ts",
     "lib/default-cwd.ts",
     "lib/enabled-models-runtime.ts",
     "lib/linked-directory.ts",
     "app/api/skills/route.ts",
     "lib/chat-workspace-policy.ts",
     "lib/chat-file-access.ts",
+    "lib/http-dispatcher.ts",
   ];
 
   for (const file of guarded) {

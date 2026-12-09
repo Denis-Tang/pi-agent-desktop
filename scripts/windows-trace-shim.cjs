@@ -10,6 +10,26 @@
    is available, so `import` is not an option here. */
 "use strict";
 const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const rootDir = path.resolve(__dirname, "..").toLowerCase();
+const homeDir = path.resolve(os.homedir()).toLowerCase();
+const rootInsideHome = rootDir === homeDir || rootDir.startsWith(homeDir + path.sep);
+const skippedInRoot = [
+  path.join(rootDir, ".git"),
+  path.join(rootDir, "src-tauri", "target"),
+];
+
+function shouldSkipReaddir(p) {
+  if (typeof p !== "string") return false;
+  const normalized = path.resolve(p).toLowerCase();
+  if (!rootInsideHome && (normalized === homeDir || normalized.startsWith(homeDir + path.sep))) {
+    return true;
+  }
+  return skippedInRoot.some((dir) => normalized === dir || normalized.startsWith(dir + path.sep));
+}
+
 function enoent(p) {
   const e = new Error(`ENOENT: no such file or directory, readlink '${p}'`);
   e.code = "ENOENT";
@@ -37,4 +57,21 @@ fs.readlink = function (p, ...a) {
     if (e && e.code === "EPERM") throw enoent(p);
     throw e;
   });
+};
+const origReaddirSync = fs.readdirSync;
+fs.readdirSync = function (p, ...a) {
+  if (shouldSkipReaddir(p)) return [];
+  return origReaddirSync.call(fs, p, ...a);
+};
+const origReaddir = fs.readdir;
+fs.readdir = function (p, ...a) {
+  if (shouldSkipReaddir(p)) {
+    const cb = a[a.length - 1];
+    if (typeof cb === "function") {
+      process.nextTick(cb, null, []);
+      return;
+    }
+    return Promise.resolve([]);
+  }
+  return origReaddir.call(fs, p, ...a);
 };

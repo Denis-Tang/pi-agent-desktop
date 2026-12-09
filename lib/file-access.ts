@@ -4,6 +4,7 @@ import path from "path";
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
 import { listAllSessions } from "./session-reader";
+import { readRegisteredProjectRoots } from "./sidebar-projects-store";
 export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
 export { isWindowsAbsolutePath } from "./paths";
 
@@ -11,10 +12,6 @@ export { isWindowsAbsolutePath } from "./paths";
 // request re-scans every pi session on disk just to check access. 5s is short
 // enough that newly-created cwds appear promptly; stored on globalThis so it
 // survives Next.js hot-reload.
-declare global {
-  var __piAllowedRootsCache: { roots: Set<string>; expiresAt: number } | undefined;
-}
-
 const ALLOWED_ROOTS_TTL_MS = 5_000;
 
 export async function getAllowedFileRoots(): Promise<Set<string>> {
@@ -54,6 +51,7 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
 
 
   for (const root of getAdditionalAllowedRoots()) roots.add(root);
+  for (const root of readRegisteredProjectRoots()) roots.add(normalizeSlashes(root));
 
   globalThis.__piAllowedRootsCache = { roots, expiresAt: now + ALLOWED_ROOTS_TTL_MS };
   return roots;

@@ -36,6 +36,7 @@ export const APP_PREF_KEYS = {
   pinnedChats: "pi-web:pinned-chats",
   pinnedSessions: "pi-web:pinned-sessions",
   pinnedProjects: "pi-web:pinned-projects",
+  sidebarProjects: "pi-web:sidebar-projects",
   /** "tree" shows the Git changes as folders (F2); anything else is the flat list. */
   changesViewMode: "pi-web:sidebar-changes-view-mode",
   /** Chat session ids hidden from the Chats section until "Show archived". */

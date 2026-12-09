@@ -6,7 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useNativeAppMenu } from "@/hooks/useNativeAppMenu";
-import { selectProjectDirectoryNative } from "./ProjectPicker";
+import { selectProjectDirectoryNative, selectProjectSelectionNative, type ProjectDirectorySelection } from "./ProjectPicker";
+import { addSidebarProject } from "@/lib/sidebar-projects-client";
 import { SessionSidebar } from "./SessionSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { AppNoticeShelf } from "./AppNoticeShelf";
@@ -239,6 +240,7 @@ export function AppShell() {
   const [changesCollapsed, setChangesCollapsed] = useState(true);
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
   const [availableProjectRoots, setAvailableProjectRoots] = useState<string[]>([]);
+  const [projectToReveal, setProjectToReveal] = useState<ProjectDirectorySelection | null>(null);
   const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
     setSessionCatalog(sessions);
     // The sidebar hydrates metadata after the selected session has already
@@ -1271,16 +1273,22 @@ export function AppShell() {
   const handleSelectProjectFromComposer = useCallback(async () => {
     if (!desktopMode || isChatWorkspaceActive) return;
     try {
-      const cwd = await selectProjectDirectoryNative(projectPickerStartCwd, "");
-      if (!cwd) return;
-      // Picking a folder is the explicit "add project" gesture: it restores an archived one.
-      const archivedRoot = archivedProjectRootFor(cwd, sessionCatalog);
-      if (archivedRoot) restoreProjectRoot(archivedRoot);
-      handleNewSession(`project-${Date.now()}`, cwd, "project");
+      const picked = await selectProjectSelectionNative(projectPickerStartCwd, "");
+      if (!picked) return;
+      restoreProjectRoot(picked.projectRoot);
+      void addSidebarProject(picked.cwd, picked.projectRoot).then(({ error, cwd, projectRoot, projectKey }) => {
+        if (error) appNotify.error({ message: translate("sidebar.uiStateFailed", { error }) });
+        if (cwd && projectRoot && projectKey && projectRoot !== picked.projectRoot) {
+          restoreProjectRoot(projectRoot);
+          setProjectToReveal((current) => current === picked ? { cwd, projectRoot, projectKey } : current);
+        }
+      });
+      setProjectToReveal(picked);
+      handleNewSession(`project-${Date.now()}`, picked.cwd, "project");
     } catch (error) {
-      console.error("Failed to switch project:", error);
+      appNotify.error({ message: translate("sidebar.uiStateFailed", { error: error instanceof Error ? error.message : String(error) }) });
     }
-  }, [desktopMode, handleNewSession, isChatWorkspaceActive, projectPickerStartCwd, sessionCatalog]);
+  }, [desktopMode, handleNewSession, isChatWorkspaceActive, projectPickerStartCwd, translate]);
 
   const handleNativeMenuAction = useCallback((payload: string) => {
     if (payload === "new-session") {
@@ -2089,6 +2097,7 @@ export function AppShell() {
         selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
         onCwdChange={handleCwdChange}
         onProjectsChange={handleProjectsChange}
+        projectToReveal={projectToReveal}
         headerControls={sidebarHeaderControls}
         onOpenTerminal={handleOpenTerminal}
         onBackgroundTaskDone={handleBackgroundTaskDone}
