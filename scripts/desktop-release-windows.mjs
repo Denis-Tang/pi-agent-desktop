@@ -101,7 +101,17 @@ const installer = join(nsisDir, `${productName}_${version}_x64-setup.exe`);
 const buildStarted = Date.now();
 
 if (!skipBuild) {
-  run("npm", ["run", "desktop:prepare"]);
+  // Upstream builds in CI. On a Windows desktop the webpack build worker runs
+  // out of its default ~4 GB heap, and @vercel/nft dies with EPERM on files
+  // locked by running OS components; raise the heap and load the EPERM shim
+  // for this step only, without touching upstream's prepare-desktop.mjs.
+  run("npm", ["run", "desktop:prepare"], {
+    NODE_OPTIONS: [
+      process.env.NODE_OPTIONS,
+      "--max-old-space-size=8192",
+      `--require ${JSON.stringify(join(rootDir, "scripts", "windows-trace-shim.cjs"))}`,
+    ].filter(Boolean).join(" "),
+  });
   run("npm", ["run", "desktop:verify"]);
   // The key reaches Rust at compile time (`option_env!` in src-tauri/src/lib.rs
   // registers the updater plugin) and the bundler through the config override;

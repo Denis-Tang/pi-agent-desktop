@@ -19,7 +19,10 @@ follows upstream as it is.
    (`lib/terminal-manager.ts`, `lib/project-command-env.ts`, `app/api/desktop/save/route.ts`).
    Drop it once upstream has an equivalent.
 4. **Release script** (new files only): `npm run desktop:release`
-   (`scripts/desktop-release-windows.mjs`, `scripts/updater-signature.mjs`).
+   (`scripts/desktop-release-windows.mjs`, `scripts/updater-signature.mjs`,
+   `scripts/windows-trace-shim.cjs`). Upstream builds in CI; the script gives the local
+   Windows build a larger Node heap and an EPERM shim through `NODE_OPTIONS`, so
+   upstream's build scripts stay untouched.
 
 Anything else that differs from upstream is a mistake: check with
 `git diff upstream/main -- . ':!FORK.md'`.
