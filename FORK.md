@@ -22,7 +22,9 @@ follows upstream as it is.
    (`scripts/desktop-release-windows.mjs`, `scripts/updater-signature.mjs`,
    `scripts/windows-trace-shim.cjs`). Upstream builds in CI; the script gives the local
    Windows build a larger Node heap and an EPERM shim through `NODE_OPTIONS`, so
-   upstream's build scripts stay untouched.
+   upstream's build scripts stay untouched. It also drops Next's `*.nft.json` build
+   traces from the payload (they list paths under the builder's home directory) and
+   remaps that directory out of the Rust binary, failing if either still names it.
 
 Anything else that differs from upstream is a mistake: check with
 `git diff upstream/main -- . ':!FORK.md'`.

@@ -1,6 +1,6 @@
 // Signed Windows release build for this fork's in-app updater.
 //
-//   npm run desktop:release -- [--key <private key>] [--notes-file <md>] [--skip-build]
+//   npm run desktop:release -- [--key <private key>] [--notes-file <md>] [--skip-prepare | --skip-build]
 //
 // The fork's release path (see FORK.md): upstream releases from GitHub Actions,
 // this fork builds its Windows installer locally. The script embeds the
@@ -17,7 +17,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { validateUpdaterPublicKey } from "./configure-updater-public-key.mjs";
@@ -60,6 +60,8 @@ function run(command, args, env) {
 if (process.platform !== "win32") fail("this script builds the Windows x64 installer and must run on Windows");
 
 const skipBuild = process.argv.includes("--skip-build");
+// Reuse the staged src-tauri/resources from an earlier run; still bundles and signs.
+const skipPrepare = process.argv.includes("--skip-prepare");
 const keyPath = resolve(
   option("--key") ?? process.env.PI_AGENT_DESKTOP_UPDATER_KEY ?? join(homedir(), ".tauri", "pi-agent-desktop.key"),
 );
@@ -100,19 +102,49 @@ const nsisDir = join(rootDir, "src-tauri", "target", "release", "bundle", "nsis"
 const installer = join(nsisDir, `${productName}_${version}_x64-setup.exe`);
 const buildStarted = Date.now();
 
+// Next's `*.nft.json` build traces are not read at runtime (1.0.x shipped
+// none), but they list every file the tracer looked at, which on a desktop
+// includes paths under the builder's home directory. Drop them, then refuse
+// to bundle anything that still names that directory.
+async function scrubStagedPayload() {
+  const resources = join(rootDir, "src-tauri", "resources");
+  const home = homedir();
+  // As written, with forward slashes (traces), and JSON-escaped (`C:\\Users\\x`).
+  const needles = [home, home.replace(/\\/g, "/"), home.replace(/\\/g, "\\\\")]
+    .map((needle) => Buffer.from(needle, "utf8"));
+  let removed = 0;
+  const leaks = [];
+  for (const entry of await readdir(resources, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    if (entry.name.endsWith(".nft.json")) {
+      await rm(path);
+      removed += 1;
+      continue;
+    }
+    const bytes = await readFile(path);
+    if (needles.some((needle) => bytes.includes(needle))) leaks.push(path);
+  }
+  console.log(`\nRemoved ${removed} build trace(s) from the staged payload.`);
+  if (leaks.length) fail(`staged payload names ${home}:\n  ${leaks.slice(0, 20).join("\n  ")}`);
+}
+
 if (!skipBuild) {
   // Upstream builds in CI. On a Windows desktop the webpack build worker runs
   // out of its default ~4 GB heap, and @vercel/nft dies with EPERM on files
   // locked by running OS components; raise the heap and load the EPERM shim
   // for this step only, without touching upstream's prepare-desktop.mjs.
-  run("npm", ["run", "desktop:prepare"], {
-    NODE_OPTIONS: [
-      process.env.NODE_OPTIONS,
-      "--max-old-space-size=8192",
-      `--require ${JSON.stringify(join(rootDir, "scripts", "windows-trace-shim.cjs"))}`,
-    ].filter(Boolean).join(" "),
-  });
-  run("npm", ["run", "desktop:verify"]);
+  if (!skipPrepare) {
+    run("npm", ["run", "desktop:prepare"], {
+      NODE_OPTIONS: [
+        process.env.NODE_OPTIONS,
+        "--max-old-space-size=8192",
+        `--require ${JSON.stringify(join(rootDir, "scripts", "windows-trace-shim.cjs"))}`,
+      ].filter(Boolean).join(" "),
+    });
+    run("npm", ["run", "desktop:verify"]);
+  }
+  await scrubStagedPayload();
   // The key reaches Rust at compile time (`option_env!` in src-tauri/src/lib.rs
   // registers the updater plugin) and the bundler through the config override;
   // the private key only through the environment of this one child process.
@@ -157,9 +189,10 @@ for (const path of [installer, `${installer}.sig`]) {
 // strand everyone who updates to it) is never staged.
 const appExe = join(rootDir, "src-tauri", "target", "release", `${tauriConfig.mainBinaryName ?? "pi-agent-desktop"}.exe`);
 if (!existsSync(appExe)) fail(`build output missing: ${appExe}`);
-if ((await stat(appExe)).mtimeMs > (await stat(installer)).mtimeMs) {
-  fail(`${appExe} is newer than the installer; rebuild instead of using --skip-build`);
-}
+// The bundler patches the exe (bundle type) around makensis, so its mtime is
+// no guide to which installer it went into; a full build only requires both to
+// be from this run.
+if (!skipBuild && (await stat(appExe)).mtimeMs < buildStarted) fail(`stale build output: ${appExe}`);
 const appExeBytes = await readFile(appExe);
 if (!appExeBytes.includes(Buffer.from(publicKey, "utf8"))) {
   fail(`${appExe} does not embed the updater public key from ${keyPath}.pub; the installed app could not update itself`);
