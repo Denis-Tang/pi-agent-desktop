@@ -113,7 +113,20 @@ if (!skipBuild) {
     `${JSON.stringify({ bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: publicKey } } })}\n`,
   );
   try {
+    // rustc writes source paths into the binary (panic locations), which put
+    // the builder's home directory (`C:\Users\<name>\.cargo\registry\...`)
+    // into every released exe. Remap it and the checkout to neutral prefixes.
+    // CARGO_ENCODED_RUSTFLAGS (0x1f-separated) survives paths with spaces and
+    // replaces RUSTFLAGS, so any flags already set there are carried over.
+    const rustflags = [
+      ...(process.env.CARGO_ENCODED_RUSTFLAGS
+        ? process.env.CARGO_ENCODED_RUSTFLAGS.split("\x1f")
+        : (process.env.RUSTFLAGS ?? "").split(/\s+/)).filter(Boolean),
+      `--remap-path-prefix=${homedir()}=~`,
+      `--remap-path-prefix=${rootDir}=.`,
+    ];
     run("npx", ["tauri", "build", "--config", overrideConfig], {
+      CARGO_ENCODED_RUSTFLAGS: rustflags.join("\x1f"),
       PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY: publicKey,
       TAURI_SIGNING_PRIVATE_KEY: (await readFile(keyPath, "utf8")).trim(),
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
@@ -137,8 +150,12 @@ if (!existsSync(appExe)) fail(`build output missing: ${appExe}`);
 if ((await stat(appExe)).mtimeMs > (await stat(installer)).mtimeMs) {
   fail(`${appExe} is newer than the installer; rebuild instead of using --skip-build`);
 }
-if (!(await readFile(appExe)).includes(Buffer.from(publicKey, "utf8"))) {
+const appExeBytes = await readFile(appExe);
+if (!appExeBytes.includes(Buffer.from(publicKey, "utf8"))) {
   fail(`${appExe} does not embed the updater public key from ${keyPath}.pub; the installed app could not update itself`);
+}
+if (appExeBytes.includes(Buffer.from(homedir(), "utf8"))) {
+  fail(`${appExe} still contains the builder's home directory; rebuild without --skip-build`);
 }
 
 const installerBytes = await readFile(installer);
