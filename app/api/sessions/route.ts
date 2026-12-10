@@ -67,8 +67,15 @@ export async function GET(req: Request) {
       completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
       chatWorkspaceCwd,
     };
-    const response = jsonResponse(payload, { headers: { "Cache-Control": "no-store" } });
-    return perf?.attach(response) ?? response;
+    return perf?.attach(jsonResponse(
+      req,
+      payload,
+      { headers: { "Cache-Control": "no-store" } },
+    )) ?? jsonResponse(
+      req,
+      payload,
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     return NextResponse.json(
       { error: String(error) },

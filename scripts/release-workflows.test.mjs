@@ -193,6 +193,10 @@ test("release workflow publishes Apple Silicon, Intel Mac, Linux x64, and Window
   // The Homebrew cask needs both DMGs.
   assert.match(workflow, /endswith\("_aarch64\.dmg"\)/);
   assert.match(workflow, /endswith\("_x64\.dmg"\)/);
+  // Both Mac builds share a "macOS_" name segment so GitHub's by-name asset
+  // list keeps them together; the Homebrew cask url follows the same names.
+  assert.equal(workflow.match(/asset_name_pattern: "\[name\]_\[version\]_macOS_\[arch\]\[ext\]"/g)?.length, 2);
+  assert.match(workflow, /releaseAssetNamePattern: \$\{\{ matrix\.asset_name_pattern \}\}/);
   assert.match(workflow, /update-homebrew-cask\.mjs "\$version" "\$arm_digest" "\$intel_digest"/);
   assert.doesNotMatch(workflow, /macos-15/);
   assert.match(workflow, /uploadUpdaterJson: true/);
@@ -207,14 +211,13 @@ test("nothing reintroduces a literal homedir() into an fs call", async () => {
     "lib/file-access.ts",
     "lib/directory-browser.ts",
     "lib/skill-lock.ts",
-    "lib/cwd-validate.ts",
+    "app/api/cwd/validate/route.ts",
     "lib/default-cwd.ts",
     "lib/enabled-models-runtime.ts",
     "lib/linked-directory.ts",
     "app/api/skills/route.ts",
     "lib/chat-workspace-policy.ts",
     "lib/chat-file-access.ts",
-    "lib/http-dispatcher.ts",
   ];
 
   for (const file of guarded) {
@@ -251,7 +254,6 @@ test("desktop staging ships node-pty native prebuilds with executable helpers", 
   // staging must copy the tree and fix the macOS spawn-helper bits for both
   // darwin variants (a staged build may run on either architecture).
   assert.match(prepareSource, /node_modules", "node-pty"\)/);
-  assert.match(prepareSource, /cp\(join\(ptySource, "lib"\), join\(ptyDestination, "lib"\), \{ recursive: true, force: true \}\)/);
   assert.match(prepareSource, /\["darwin-arm64", "darwin-x64"\]/);
   assert.match(prepareSource, /chmod\(join\(ptyDestination, "prebuilds", variant, "spawn-helper"\), 0o755\)/);
 });

@@ -2,7 +2,7 @@ import { access, chmod, copyFile, cp, mkdir, readdir, rm, writeFile } from "node
 import { constants, existsSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { desktopTargetTriple } from "./desktop-platform.mjs";
 import { assertPayloadClean, findLocalConfigDirs, pruneLocalConfig } from "./packaged-payload.mjs";
@@ -83,18 +83,6 @@ async function runNextBuild() {
   const buildEnv = { ...process.env };
   delete buildEnv.__NEXT_PRIVATE_STANDALONE_CONFIG;
   delete buildEnv.__NEXT_PRIVATE_ORIGIN;
-
-  // On a Windows dev machine, @vercel/nft readlinks every traced file and dies
-  // with EPERM on files locked by running OS components (ApplicationInsights
-  // .trn, UWP caches); the shim turns that EPERM into a skip. The webpack build
-  // worker also exceeds its default heap cap on this tree.
-  if (process.platform === "win32") {
-    buildEnv.NODE_OPTIONS = [
-      buildEnv.NODE_OPTIONS,
-      "--max-old-space-size=8192",
-      `--require ${JSON.stringify(join(rootDir, "scripts", "windows-trace-shim.cjs"))}`,
-    ].filter(Boolean).join(" ");
-  }
 
   await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [nextBin, "build", "--webpack"], {
@@ -186,13 +174,7 @@ async function assembleServer() {
   await access(join(standaloneDir, "server.js"), constants.R_OK);
   await rm(serverResourcesDir, { recursive: true, force: true });
   await mkdir(dirname(serverResourcesDir), { recursive: true });
-  // Next already used these file lists to assemble standalone. Ship the
-  // resolved files and runtime manifests, leaving the build traces behind.
-  const nextOutput = join(standaloneDir, ".next-desktop") + sep;
-  await cp(standaloneDir, serverResourcesDir, {
-    recursive: true,
-    filter: (source) => !(source.startsWith(nextOutput) && source.endsWith(".nft.json")),
-  });
+  await cp(standaloneDir, serverResourcesDir, { recursive: true });
 
   // Next's file tracer follows normal imports but intentionally omits files
   // reached through dynamic provider/export/plugin paths. These packages are

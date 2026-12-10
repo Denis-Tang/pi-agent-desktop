@@ -4,9 +4,9 @@ import type {
   AppUpdateInfo,
   AppUpdateProjectId,
 } from "@/lib/app-update-types";
-import { APP_DISTRIBUTION_NAME, APP_REPOSITORY, APP_VERSION } from "./branding";
+import { APP_DISTRIBUTION_NAME, APP_VERSION } from "./branding";
 
-export const APP_UPDATE_CHECK_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+export const APP_UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const APP_UPDATE_RETRY_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export interface AppUpdateProject {
@@ -36,12 +36,14 @@ export const APP_UPDATE_PROJECTS: readonly AppUpdateProject[] = [
   {
     id: "pi-agent-desktop",
     name: APP_DISTRIBUTION_NAME,
-    repository: APP_REPOSITORY,
+    // Fork: installers come from Denis-Tang/pi-agent-desktop (see FORK.md).
+    repository: "Denis-Tang/pi-agent-desktop",
     currentVersion: APP_VERSION,
   },
 ];
 
 function parseVersion(value: string): ParsedVersion | null {
+  // Fork: release tags are `desktop-v<version>` (see FORK.md).
   const display = value.trim().replace(/^(?:desktop-)?v/i, "");
   const match = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(display);
   if (!match) return null;

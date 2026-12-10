@@ -14,8 +14,6 @@ export interface ProjectGroup {
   sessions: SessionInfo[];
   /** Most recent `modified` timestamp across the group's sessions, ISO. */
   latestModified: string;
-  /** First session creation time, falling back to modification for older records. */
-  earliestCreated: string;
   /** Unread session ids within this group. */
   unreadIds: Set<string>;
   /** Session ids currently running within this group. */
@@ -24,7 +22,7 @@ export interface ProjectGroup {
   branches: string[];
 }
 
-export function projectBasename(path: string): string {
+function basenameOf(path: string): string {
   const normalized = path.replace(/\\/g, "/");
   const trimmed = normalized.replace(/\/+$/, "");
   if (!trimmed) return path;
@@ -55,15 +53,13 @@ export function groupByProject(
   for (const session of sessions) {
     if (session.workspaceKind === "chat") continue;
     const key = session.projectRoot || session.cwd;
-    const created = session.created || session.modified;
     let group = groups.get(key);
     if (!group) {
       group = {
         projectRoot: key,
-        displayName: projectBasename(key),
+        displayName: basenameOf(key),
         sessions: [],
         latestModified: session.modified,
-        earliestCreated: created,
         unreadIds: new Set<string>(),
         runningIds: new Set<string>(),
         branches: [],
@@ -71,7 +67,6 @@ export function groupByProject(
       groups.set(key, group);
     }
     group.sessions.push(session);
-    if (created < group.earliestCreated) group.earliestCreated = created;
     if (session.modified > group.latestModified) {
       group.latestModified = session.modified;
     }
@@ -88,18 +83,4 @@ export function groupByProject(
   }
 
   return [...groups.values()].sort((a, b) => b.latestModified.localeCompare(a.latestModified));
-}
-
-/**
- * Convenience: which project group owns `sessionId`? Returns null if the
- * id is not in the groups (e.g. live run that has not been flushed yet).
- */
-export function findProjectForSession(
-  groups: ProjectGroup[],
-  sessionId: string,
-): ProjectGroup | null {
-  for (const group of groups) {
-    if (group.sessions.some((s) => s.id === sessionId)) return group;
-  }
-  return null;
 }

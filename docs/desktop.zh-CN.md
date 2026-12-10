@@ -6,7 +6,7 @@ Pi Agent 使用 Tauri 封装本地 Web UI 与 Agent 服务，支持 Mac（Apple 
 
 - macOS 11 或更新版本（Apple Silicon 或 Intel）、Windows 10/11 x64，或安装了 WebKitGTK 4.1 与 GTK 3 的 Linux x64 发行版
 - 构建时使用 Node.js 22.19 或更新的 22.x 版本，与项目 CI 保持一致
-- Rust 1.90 或更新版本
+- Rust 1.85 或更新版本
 - macOS 使用 Xcode Command Line Tools；Windows 使用 Microsoft C++ Build Tools；Linux 使用 GTK/WebKitGTK 开发包
 
 ## 开发模式

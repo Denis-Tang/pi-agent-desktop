@@ -5,13 +5,13 @@ import { fileURLToPath } from "node:url";
 export const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export const componentRepositories = {
-  "pi-agent-desktop": "Denis-Tang/pi-agent-desktop",
+  "pi-agent-desktop": "abcwyc/pi-agent-desktop",
   pi: "earendil-works/pi",
   "pi-web": "agegr/pi-web",
 };
 
 export function normalizeVersion(value) {
-  const normalized = String(value).trim().replace(/^(?:desktop-)?v/i, "");
+  const normalized = String(value).trim().replace(/^v/i, "");
   if (!/^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(normalized)) {
     throw new Error(`Invalid release version: ${value}`);
   }

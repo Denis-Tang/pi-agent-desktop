@@ -45,15 +45,14 @@ test("streams running sessions and reconnects after visibility or network change
 });
 
 test("re-adding an archived project restores it to the list", () => {
-  assert.match(source, /const root = projectRoot \?\? projectRootFor\(cwd\) \?\? cwd;\s*restoreProjectRoot\(root\);\s*void addSidebarProject\(cwd, root\)/);
-  assert.match(source, /if \(picked\) activateProject\(picked\.cwd, picked\.projectRoot\)/);
-  assert.match(source, /onSelectCwd=\{\(cwd, projectRoot\) => \{\s+activateProject\(cwd, projectRoot\);/);
-  assert.match(source, /revealProject\(root\);[\s\S]*?setSelectedCwd\(cwd\)/);
+  assert.match(source, /const activateProject = useCallback\(\(cwd: string\) => \{\s*restoreProjectRoot\(projectRootFor\(cwd\) \?\? cwd\);/);
+  // The add-project dialog is the only picker left in the sidebar.
+  assert.match(source, /onSelectCwd=\{\(cwd\) => \{\s+activateProject\(cwd\);/);
 });
 
 test("archived projects sit in a folded Archive group and need a restore before a new session", () => {
   // New session in an archived project is refused, never a silent restore.
-  assert.match(source, /if \(matchingProjectRoot\(archivedProjectRoots, projectRoot\)\) \{\s*appNotify\.info\([^;]*sidebar\.projectArchivedNewSession[\s\S]*?return;/);
+  assert.match(source, /if \(archivedProjectRoots\.has\(projectRoot\)\) \{\s*appNotify\.info\([^;]*sidebar\.projectArchivedNewSession[\s\S]*?return;/);
   // The archived row has no "+" and opens the restore menu, from "…" or a right-click.
   assert.match(source, /\{!archived && \(\s*<button[\s\S]*?handleNewSession\(group\.projectRoot\)/);
   assert.match(source, /onContextMenu=\{\(e\) => openProjectMenu\(e, group\.projectRoot, archived\)\}/);
@@ -147,13 +146,14 @@ test("hides subagent rows and aggregates their state into the main session row",
 });
 
 test("Chats sit beside Projects and never enter project grouping", () => {
-  assert.match(source, /const chatSessions = filteredSessions\s*\.filter\(\(session\) => session\.workspaceKind === "chat" \|\| isChatCwd\(session\.cwd\)\)/);
-  assert.match(source, /const unfilteredProjectSessions = useMemo\(\(\) => treeSessions\.filter\(\s*\(session\) => session\.workspaceKind !== "chat" && !isChatCwd\(session\.cwd\)/);
-  assert.match(source, /const projectSessions = trimmedSessionQuery \? filteredSessions\.filter\(\s*\(session\) => session\.workspaceKind !== "chat" && !isChatCwd\(session\.cwd\)/);
+  assert.match(
+    source,
+    /const chatSessions = filteredSessions[\s\S]*?session\.workspaceKind === "chat" \|\| isChatCwd\(session\.cwd\)[\s\S]*?const projectSessions = filteredSessions\.filter\(/,
+  );
   assert.match(source, /const allChatFamilies = listSessionFamilies\(chatSessions\)/);
   assert.match(source, /const sessionFamilies = listSessionFamilies\(projectSessions\)/);
   assert.match(source, /groupByProject\(projectSessions,/);
-  assert.match(source, /buildRecentProjectRoots\(allProjectGroups\.activeProjects,\s*getRecentProjects\(unfilteredProjectSessions\)/);
+  assert.match(source, /getRecentProjects\(allSessions\)/);
   assert.match(source, /sidebar-project-tree-header sidebar-chats-header/);
   assert.match(source, /handleNewSession\(chatWorkspaceCwd \?\? undefined, "chat"\)/);
 });
@@ -231,8 +231,10 @@ test("chats can be pinned and archived, ordered by recency with no date groups",
   assert.match(source, /: chatFamilies\.slice\(0, MAX_VISIBLE_CHAT_SESSIONS \* \(chatSessionPages \+ 1\)\)/);
   // Archived chats stay reachable and recoverable.
   assert.match(source, /sidebar\.showArchivedChats/);
-  assert.match(source, /APP_PREF_KEYS\.pinnedChats/);
-  assert.match(source, /APP_PREF_KEYS\.archivedChats/);
+  // Kept in the server's session UI state with project sessions (#272).
+  assert.match(source, /const pinnedChats = uiFlags\.pinned;/);
+  assert.match(source, /const archivedChats = uiFlags\.archived;/);
+  assert.match(source, /onTogglePin: \(\) => toggleSessionPin\(id\),\s*onToggleArchive: \(\) => toggleSessionArchive\(id\),/);
   // Row menu: only chat rows (depth 0) get the actions, in both the native and DOM menus.
   assert.match(source, /chatActions=\{depth === 0 \? chatActions : undefined\}/);
   // The pin is generic: chats always pass one, project sessions too (S2).
@@ -243,7 +245,8 @@ test("chats can be pinned and archived, ordered by recency with no date groups",
 });
 
 test("project sessions can be archived one by one (#200)", () => {
-  assert.match(source, /APP_PREF_KEYS\.archivedSessions/);
+  assert.match(source, /const archivedSessions = uiFlags\.archived;/);
+  assert.match(source, /onToggleArchive: \(\) => toggleSessionArchive\(id\),/);
   // Only top-level rows get the action, in the project tree and the chronological view.
   assert.match(source, /archiveActions=\{depth === 0 \? archiveActions : undefined\}/);
   assert.match(source, /archiveActions=\{sessionArchiveActions\(node\.session\.id\)\}/);
@@ -252,6 +255,22 @@ test("project sessions can be archived one by one (#200)", () => {
   assert.match(source, /const archivedGroupTree = trimmedSessionQuery\s*\? \[\]\s*: fullGroupTree\.filter\(\(node\) => archivedSessions\.has\(node\.session\.id\)\)/);
   assert.match(source, /trimmedSessionQuery \|\| !archivedSessions\.has\(family\.root\.id\)/);
   assert.match(source, /setProjectsShowingArchived\(\(current\) => toggleId\(current, group\.projectRoot\)\)/);
+});
+
+test("pins and archive live in the server's session UI state, never in localStorage (#272)", () => {
+  // The desktop webview's localStorage belongs to one 127.0.0.1:<port> origin;
+  // a new port after an upgrade lost every pin.
+  assert.match(source, /const sessionUi = useSessionUiState\(\);/);
+  for (const key of ["pinnedSessions", "pinnedChats", "archivedSessions", "archivedChats", "pinnedProjects"]) {
+    assert.doesNotMatch(source, new RegExp(`setPrefJson\\(APP_PREF_KEYS\\.${key}\\b`));
+  }
+  // An older build's flags are migrated once the server state is synced, and cleared only when every write landed.
+  assert.match(source, /legacySessionUiRequests\(flags\)\.map\(\(request\) => applySessionUi\(request\)\)/);
+  assert.match(source, /if \(!results\.every\(Boolean\)\) return;\s*clearLegacySessionUiFlags\(\);/);
+  // The archived-project store (read by AppShell too) follows the server state.
+  assert.match(source, /bindArchivedProjects\(sessionUiSynced \? uiFlags\.archivedProjects : null, applySessionUi\)/);
+  // Changes from another window arrive through the running stream's revision.
+  assert.match(source, /sessionUiRef\.current\.noteRevision\(data\.sessionUiStateRevision\)/);
 });
 
 test("a chat's row menu can continue it in a project", () => {
@@ -396,10 +415,9 @@ test("the row menu shows the compaction count only when the session was compacte
   );
 });
 
-test("a project's sessions can be pinned to the top of it, kept per browser (S2)", () => {
-  assert.match(source, /readIdSetPref\(APP_PREF_KEYS\.pinnedSessions\)/);
-  assert.match(source, /setPrefJson\(APP_PREF_KEYS\.pinnedSessions, \[\.\.\.pinnedSessions\]\)/);
-  assert.match(source, /pinned: pinnedSessions\.has\(id\),\s*onTogglePin: \(\) => setPinnedSessions\(\(current\) => toggleId\(current, id\)\),/);
+test("a project's sessions can be pinned to the top of it, kept by the server (S2, #272)", () => {
+  assert.match(source, /const pinnedSessions = uiFlags\.pinned;/);
+  assert.match(source, /pinned: pinnedSessions\.has\(id\),\s*onTogglePin: \(\) => toggleSessionPin\(id\),/);
   assert.match(source, /const groupTree = pinnedFirst\(unarchivedGroupTree, \(node\) => pinnedSessions\.has\(node\.session\.id\)\);/);
   // The native menu and the DOM menu both offer it, and the row shows the pin.
   assert.match(source, /\.\.\.\(pin\s*\? \[\{ label: t\(pin\.pinned \? "sidebar\.unpinChat" : "sidebar\.pinChat"\), onSelect: pin\.onTogglePin \}\]/);
@@ -407,30 +425,14 @@ test("a project's sessions can be pinned to the top of it, kept per browser (S2)
 });
 
 test("projects can be pinned above the others from both project menus (S2)", async () => {
-  assert.match(source, /readIdSetPref\(APP_PREF_KEYS\.pinnedProjects\)/);
-  assert.match(source, /setPrefJson\(APP_PREF_KEYS\.pinnedProjects, \[\.\.\.pinnedProjects\]\)/);
-  assert.match(source, /mergeAndOrderProjects\(\{\s*filteredGroups: unfilteredGroups, unfilteredGroups, registeredProjects, archivedProjectRoots, pinnedProjects, customOrder/);
+  assert.match(source, /const pinnedProjects = uiFlags\.projects;/);
+  assert.match(source, /action: "pin-project", projectKey: key, root, pinned: !uiFlags\.projects\.has\(root\)/);
+  assert.match(source, /const activeProjects = pinnedFirst\(\s*allProjects\.filter\(\(group\) => !archivedProjectRoots\.has\(group\.projectRoot\)\),\s*\(group\) => pinnedProjects\.has\(group\.projectRoot\),\s*\);/);
   const nativeMenu = source.slice(source.indexOf("const showNativeProjectMenu = useCallback"));
   assert.match(nativeMenu.slice(0, 4000), /sidebar\.unpinProject" : "sidebar\.pinProject"/);
-  assert.match(source, /pinned=\{isProjectPinned\(projectMenu\.root\)\}/);
+  assert.match(source, /pinned=\{pinnedProjects\.has\(projectMenu\.root\)\}/);
   const menu = (await readFile(new URL("./ProjectContextMenu.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   assert.match(menu, /t\(pinned \? "sidebar\.unpinProject" : "sidebar\.pinProject"\)/);
-});
-
-test("empty project actions use the unfiltered catalogue and recover when removal conflicts", () => {
-  assert.match(source, /const totalSessionCount = unfilteredSessionCountByKey\.get\(projectKey\) \?\? group\.sessions\.length;/);
-  assert.match(source, /const isEmptyProject = !loading && totalSessionCount === 0;/);
-  assert.match(source, /!archived && !trimmedSessionQuery && visibleGroupTree\.length === 0 && archivedGroupTree\.length === 0 && isEmptyProject/);
-  assert.match(source, /isEmpty=\{isEmptyProjectRoot\(projectMenu\.root\)\}/);
-  assert.match(source, /isEmptyProjectRoot\(projectRoot\)\s*\? \{ label: t\("sidebar\.removeProject"\)/);
-  assert.match(source, /if \(result\.hasSessions\) \{\s*void loadSessions\(false, true\);\s*return;/);
-});
-
-test("project row keyboard moves and pointer drops use the same band reorder", () => {
-  assert.match(source, /onReorder: handleReorderProject/);
-  assert.match(source, /if \(target\) handleReorderProject\(band, projectKey, target, up \? "before" : "after"\)/);
-  assert.match(source, /if \(e\.detail > 0 && consumeSuppressedClick\(\)\) return;/);
-  assert.doesNotMatch(source, /\bdraggable=/);
 });
 
 test("a project's sessions can all be deleted, keeping the running ones (S6)", async () => {
@@ -439,7 +441,6 @@ test("a project's sessions can all be deleted, keeping the running ones (S6)", a
   assert.match(helper, /session\.relation\?\.kind === "subagent" \|\| session\.relation\?\.kind === "scheduled"/);
   assert.match(helper, /if \(runningSessionIds\.has\(session\.id\)\) kept \+= 1;\s*else ids\.push\(session\.id\);/);
   // One by one through the session delete route, then the list reloads.
-  assert.match(helper, /retainProject\(target\.root\)[\s\S]*?for \(const id of target\.ids\)/);
   assert.match(helper, /for \(const id of target\.ids\)[\s\S]*?fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(id\)\}`, \{ method: "DELETE" \}\)/);
   assert.match(helper, /void loadSessions\(\);/);
   // A confirmation first, naming the running sessions it keeps.

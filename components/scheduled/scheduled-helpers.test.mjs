@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
-import { fileURLToPath } from "node:url";
 
-const jiti = createJiti(import.meta.url, { alias: { "@": fileURLToPath(new URL("../..", import.meta.url)) } });
+const jiti = createJiti(import.meta.url, { alias: { "@": new URL("../..", import.meta.url).pathname.replace(/\/$/, "") } });
 const h = await jiti.import("./scheduled-helpers.ts");
 
 // A translator that exposes the key and parameters so the choice of wording is visible.

@@ -14,7 +14,6 @@
       "resources/component-versions.json"
     ],
     "windows": {
-      "allowDowngrades": false,
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       },

@@ -6,8 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useNativeAppMenu } from "@/hooks/useNativeAppMenu";
-import { selectProjectDirectoryNative, selectProjectSelectionNative, type ProjectDirectorySelection } from "./ProjectPicker";
-import { addSidebarProject } from "@/lib/sidebar-projects-client";
+import { selectProjectDirectoryNative } from "./ProjectPicker";
 import { SessionSidebar } from "./SessionSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { AppNoticeShelf } from "./AppNoticeShelf";
@@ -34,6 +33,8 @@ import { keepDocumentTitle } from "@/lib/document-title";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
 import { UpdateReminder } from "./UpdateReminder";
+import { StarPrompt } from "./StarPrompt";
+import { loadStarPromptState, shouldShowStarPrompt } from "@/lib/star-prompt";
 import { useTheme } from "@/hooks/useTheme";
 import { useFonts } from "@/hooks/useFonts";
 import { useI18n } from "@/hooks/useI18n";
@@ -109,6 +110,7 @@ import type { FileExplorerHandle } from "./FileExplorer";
 import type { AgentEndInfo } from "@/hooks/useAgentSession";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { FileViewerState } from "@/lib/file-viewer-state";
+import type { FileLinkTarget } from "@/lib/file-links";
 import type { ToolEntry } from "@/lib/tool-presets";
 import { getSessionFamily, isHiddenRelation, sideChatTitle } from "@/lib/session-family";
 import { createSideChat, deleteSideChat } from "@/lib/side-chat-client";
@@ -240,7 +242,6 @@ export function AppShell() {
   const [changesCollapsed, setChangesCollapsed] = useState(true);
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
   const [availableProjectRoots, setAvailableProjectRoots] = useState<string[]>([]);
-  const [projectToReveal, setProjectToReveal] = useState<ProjectDirectorySelection | null>(null);
   const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
     setSessionCatalog(sessions);
     // The sidebar hydrates metadata after the selected session has already
@@ -1273,22 +1274,16 @@ export function AppShell() {
   const handleSelectProjectFromComposer = useCallback(async () => {
     if (!desktopMode || isChatWorkspaceActive) return;
     try {
-      const picked = await selectProjectSelectionNative(projectPickerStartCwd, "");
-      if (!picked) return;
-      restoreProjectRoot(picked.projectRoot);
-      void addSidebarProject(picked.cwd, picked.projectRoot).then(({ error, cwd, projectRoot, projectKey }) => {
-        if (error) appNotify.error({ message: translate("sidebar.uiStateFailed", { error }) });
-        if (cwd && projectRoot && projectKey && projectRoot !== picked.projectRoot) {
-          restoreProjectRoot(projectRoot);
-          setProjectToReveal((current) => current === picked ? { cwd, projectRoot, projectKey } : current);
-        }
-      });
-      setProjectToReveal(picked);
-      handleNewSession(`project-${Date.now()}`, picked.cwd, "project");
+      const cwd = await selectProjectDirectoryNative(projectPickerStartCwd, "");
+      if (!cwd) return;
+      // Picking a folder is the explicit "add project" gesture: it restores an archived one.
+      const archivedRoot = archivedProjectRootFor(cwd, sessionCatalog);
+      if (archivedRoot) restoreProjectRoot(archivedRoot);
+      handleNewSession(`project-${Date.now()}`, cwd, "project");
     } catch (error) {
-      appNotify.error({ message: translate("sidebar.uiStateFailed", { error: error instanceof Error ? error.message : String(error) }) });
+      console.error("Failed to switch project:", error);
     }
-  }, [desktopMode, handleNewSession, isChatWorkspaceActive, projectPickerStartCwd, translate]);
+  }, [desktopMode, handleNewSession, isChatWorkspaceActive, projectPickerStartCwd, sessionCatalog]);
 
   const handleNativeMenuAction = useCallback((payload: string) => {
     if (payload === "new-session") {
@@ -1503,9 +1498,23 @@ export function AppShell() {
     }
   }, [handleSelectSession, locale]);
 
+  const [starPromptOpen, setStarPromptOpen] = useState(false);
+  // Record the first-seen time on the first launch so the 7-day clock starts.
+  useEffect(() => { loadStarPromptState(); }, []);
+
   const handleAgentEnd = useCallback((end?: AgentEndInfo) => {
     setRefreshKey((k) => k + 1);
     setExplorerRefreshKey((k) => k + 1);
+    // Ask for a GitHub star once: after 7 days of use, right after a run that did real work.
+    // An open update reminder holds the same corner; the next complex run tries again.
+    if (
+      end
+      && !isHiddenRelation(selectedSession?.relation)
+      && !document.querySelector(".native-update-reminder")
+      && shouldShowStarPrompt(loadStarPromptState(), end, Date.now())
+    ) {
+      setStarPromptOpen(true);
+    }
     if (selectedSession) hydrateSelectedSession(selectedSession.id);
 
     // A stopped run did not finish a task: refresh, but announce nothing.
@@ -1689,18 +1698,18 @@ export function AppShell() {
   const handleOpenFile = useCallback((
     filePath: string,
     fileName: string,
-    options?: { sourceSessionId?: string | null; modeHint?: "diff"; page?: number },
+    options?: { sourceSessionId?: string | null; modeHint?: "diff"; target?: FileLinkTarget },
   ) => {
     if (isChatWorkspaceActive && !(chatFolderCwd && isPathInside(filePath, chatFolderCwd))) return;
     const sourceSessionId = options?.sourceSessionId;
     const modeHint = options?.modeHint;
-    const page = options?.page;
     const tabId = `file:${filePath}`;
     setFileTabs((prev) => openFileTab(prev, {
       fileName,
       filePath,
       modeHint,
-      page,
+      page: options?.target?.page,
+      lines: options?.target?.lines,
       sourceSessionId,
       tabId,
     }));
@@ -1717,11 +1726,11 @@ export function AppShell() {
       if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
       setCopiedSessionField(field);
       sessionCopyTimerRef.current = setTimeout(() => setCopiedSessionField(null), 1400);
-    }, () => {});
+    });
   }, []);
 
-  const handleOpenLinkedFile = useCallback((filePath: string, page?: number) => {
-    handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, page });
+  const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
+    handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, target });
   }, [handleOpenFile, selectedSession?.id]);
 
   const handleOpenTerminal = useCallback((cwd: string) => {
@@ -1799,6 +1808,13 @@ export function AppShell() {
       return remaining.at(-1)?.id ?? terminalTabs.at(-1)?.id ?? artifactTabs.at(-1)?.id ?? null;
     });
   }, [fileTabs, terminalTabs, artifactTabs, visibleSideTabs]);
+
+  // An extension's ctx.shutdown() ended the session's runtime, as pi quits: leave it the
+  // way a deleted session is left (the refreshed list shows whether its file remains).
+  const handleSessionEnded = useCallback((sessionId: string) => {
+    handleSessionDeleted(sessionId);
+    handleCloseFileTab(`agent:${sessionId}`);
+  }, [handleSessionDeleted, handleCloseFileTab]);
 
   // --- C1: side chats in right-panel tabs ---
   // Restored once from this browser tab, then written back on every change.
@@ -2097,7 +2113,6 @@ export function AppShell() {
         selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
         onCwdChange={handleCwdChange}
         onProjectsChange={handleProjectsChange}
-        projectToReveal={projectToReveal}
         headerControls={sidebarHeaderControls}
         onOpenTerminal={handleOpenTerminal}
         onBackgroundTaskDone={handleBackgroundTaskDone}
@@ -3017,6 +3032,7 @@ export function AppShell() {
               newSessionCwd={effectiveNewSessionCwd}
               newSessionDraftKey={newSessionDraftKey}
               onAgentEnd={handleAgentEnd}
+              onSessionEnded={handleSessionEnded}
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
               onSessionForked={handleSessionForked}
@@ -3353,6 +3369,7 @@ export function AppShell() {
             <div className="session-chat-panel" key={activeSideTab.sessionId}>
               <SessionChatPanel
                 sessionId={activeSideTab.sessionId}
+                onSessionEnded={handleSessionEnded}
                 running={runningSessionIds.has(activeSideTab.sessionId)}
                 modelsRefreshKey={modelsRefreshKey}
                 onAgentEnd={() => setRefreshKey((key) => key + 1)}
@@ -3389,6 +3406,7 @@ export function AppShell() {
               gitRefreshKey={explorerRefreshKey}
               initialDisplayMode={activeFileTab.initialDisplayMode}
               initialPage={activeFileTab.page}
+              initialLines={activeFileTab.lines}
               initialState={activeFileTab.viewerState}
               watchEnabled={rightPanelOpen}
               onStateChange={(viewerState) => handleFileViewerStateChange(
@@ -3398,10 +3416,10 @@ export function AppShell() {
               )}
               onMentionLines={rightPanelOpen && !isChatWorkspaceActive ? handleFileLineMention : undefined}
               onAtMention={isChatWorkspaceActive ? undefined : handleAtMention}
-              onOpenFile={(filePath, page) => handleOpenFile(
+              onOpenFile={(filePath, target) => handleOpenFile(
                 filePath,
                 getFileName(filePath),
-                { sourceSessionId: activeFileTab.sourceSessionId, page },
+                { sourceSessionId: activeFileTab.sourceSessionId, target },
               )}
             />
           ) : !terminalTabs.some((tab) => tab.id === activeFileTabId) ? (
@@ -3552,6 +3570,7 @@ export function AppShell() {
       />
     )}
     <UpdateReminder onOpenSettings={() => setSettingsSection("general")} />
+    {starPromptOpen && <StarPrompt onClose={() => setStarPromptOpen(false)} />}
     <DomContextMenuHost />
     <AppNoticeShelf />
     </div>

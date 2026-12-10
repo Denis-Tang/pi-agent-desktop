@@ -4,15 +4,20 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import type { UnavailableWorkspaceNotice } from "@/lib/workspace-availability";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, ExtensionUiRequest, LeafChangeOptions, SessionInfo, SessionTreeNode, SessionWorkspaceKind, ToolResultMessage } from "@/lib/types";
+import type { FileLinkTarget } from "@/lib/file-links";
 import { normalizeCustomPanelLines } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { isHiddenRelation, SIDE_BOUNDARY_MESSAGE_TYPE } from "@/lib/session-family";
 import { EXTENSION_DIALOG_BASE_WIDTH, fitExtensionDialogWidth } from "@/lib/extension-dialog-fit";
-import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasAssistantAnswer, isAssistantTruncated, isMessageGroupAnchor, splitFinalAssistantBlocks } from "@/lib/message-display";
+import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasAssistantAnswer, getTurnAnchors, hasTurnRef, isAssistantTruncated, splitFinalAssistantBlocks } from "@/lib/message-display";
+import { buildComposerHistory } from "@/lib/composer-history";
 import { ConversationFind } from "./ConversationFind";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
+import { ToolStepGroup } from "./ToolStepGroup";
+import { useProcessThinking } from "@/hooks/useProcessThinking";
+import { groupToolSteps, stepKind, summarizeToolSteps } from "@/lib/tool-step-groups";
 import { useReportDesktopReady } from "./desktop";
 import { MarkdownBody } from "./MarkdownBody";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
@@ -32,7 +37,7 @@ import type { SessionStatsInfo } from "@/lib/pi-types";
 import { importDroppedProjectFiles, partitionChatDroppedFiles } from "@/lib/chat-file-drop";
 import { formatAttachmentSize } from "@/lib/chat-attachments";
 import type { ToolEntry } from "@/lib/tool-presets";
-import type { SettingsSection } from "@/lib/settings-navigation";
+import { rememberModelSettingsFocus, type SettingsSection } from "@/lib/settings-navigation";
 import { findChatScrollAnchor, type ChatScrollPosition } from "@/lib/chat-scroll-position";
 import {
   captureScrollDistance,
@@ -48,6 +53,7 @@ import { useChatAccess } from "@/hooks/useChatAccess";
 import { ChatShellPrompt } from "./ChatShellPrompt";
 import { lastTurnHitChatShellBlock } from "@/lib/chat-shell-block";
 import { assignMessageKeys, createMessageKeyTracker } from "@/lib/message-keys";
+import { visibleExtensionWidgets } from "@/lib/extension-widgets";
 
 interface Props {
   session: SessionInfo | null;
@@ -61,6 +67,7 @@ interface Props {
   newSessionDraftKey: string | null;
   /** A run ended; `aborted` when it was stopped rather than finished. */
   onAgentEnd?: (end: AgentEndInfo) => void;
+  onSessionEnded?: (sessionId: string) => void;
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
   onSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
   onSessionForked?: (newSessionId: string) => void;
@@ -83,7 +90,7 @@ interface Props {
   onSelectProject?: () => void;
   projectOptions?: string[];
   onProjectChange?: (projectRoot: string) => void;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   /** Fired after non-image drops are copied into the session cwd (so the explorer can refresh). */
   onProjectFilesImported?: () => void;
   /** Open the provider/auth configuration modal (offered by the scope-warning banner). */
@@ -225,6 +232,22 @@ export function getTurnWrittenFiles(finalAssistant: AssistantMessage, turnMessag
   return files;
 }
 
+/** Shows or hides the thinking rows of every turn's working steps (`useProcessThinking`). */
+function ProcessThinkingToggle({ t }: { t: (key: string, params?: Record<string, string | number>) => string }) {
+  const { show, setShow } = useProcessThinking();
+  return (
+    <button
+      type="button"
+      className="process-thinking-toggle"
+      aria-pressed={show}
+      title={t("chat.processThinkingHint")}
+      onClick={() => setShow(!show)}
+    >
+      {show ? t("chat.hideProcessThinking") : t("chat.showProcessThinking")}
+    </button>
+  );
+}
+
 function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = false, reveal = false, children, t }: { messageCount: number; toolCallCount: number; defaultExpanded?: boolean; reveal?: boolean; children: ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   useLayoutEffect(() => {
@@ -235,6 +258,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
 
   return (
     <div className="process-details" style={{ marginBottom: 14 }}>
+      <div className="process-details-header">
       <button
         className="process-details-trigger"
         type="button"
@@ -263,6 +287,8 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
           {parts.join(" · ")}
         </span>
       </button>
+      {(expanded || reveal) && <ProcessThinkingToggle t={t} />}
+      </div>
       {(expanded || reveal) && (
         <div style={{ marginTop: 8 }}>
           {children}
@@ -272,7 +298,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
   );
 }
 
-export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props) {
+export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const chatOnly = workspaceKind === "chat" || session?.workspaceKind === "chat";
@@ -319,7 +345,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     isNew,
     editEntryId,
     showScrollToBottom,
-    sessionIdRef, scrollContainerRef,
+    sessionIdRef, scrollContainerRef, messageContentRef,
     lastUserMsgRef, promptAnchorActive,
     branchSummaryPending, handleAbortBranchSummary, routedModel,
     handleSend, handleAbort, handleAbortRetry, startSideChat, handleFork, handleEditContent, cancelEdit, handleModelChange,
@@ -331,7 +357,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     handleToolPresetChange, handleChatAccessRebuilt, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadSlashCommands, scrollUserMsgToTop,
     loadContext, activeLeafId, scrollToBottom, scrollToMessage,
   } = useAgentSession({
-    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
+    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
     chatWorkspace: chatOnly,
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
     onOpenSettings,
@@ -339,6 +365,15 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     onScrollPositionChange,
   });
   const sessionBusy = agentRunning || bashRunning;
+  // An extension's dialog or panel waits on the person. In pi's TUI it holds the
+  // keys meanwhile, so Esc is its own (cancel, or a long-lived component's own use) and never
+  // reaches the editor's interrupt. Esc outside it here stops nothing; Stop still does.
+  const extensionUiWaiting = Boolean(extensionDialog || extensionCustomUi);
+  // A refused thinking level's error opens Settings › Models on that model.
+  const openModelSettings = useCallback((provider: string, modelId: string) => {
+    rememberModelSettingsFocus(provider, modelId);
+    onOpenSettings?.("models");
+  }, [onOpenSettings]);
   // A chat's folder and whether it may use the computer; the server owns both.
   const chatAccess = useChatAccess(session?.id, chatOnly && Boolean(session) && !isNew, handleChatAccessRebuilt);
   const handleToggleChatUnlocked = useCallback((nextUnlocked: boolean) => {
@@ -409,7 +444,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       left: Math.max(64, Math.min(window.innerWidth - 64, rect.left + rect.width / 2)),
       sourceEntryId,
     });
-  }, [quoteSelectionEnabled, quoteInputOpen]);
+  }, [messageContentRef, quoteSelectionEnabled, quoteInputOpen]);
 
   useEffect(() => {
     if (!quoteInputOpen || !quotedSelection) return;
@@ -550,8 +585,8 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   // Register the abort handler for the global Esc shortcut
   // A side chat's tab leaves it to the main chat (C1).
   useEffect(() => {
-    if (!panel) registerAbortHandler(sessionBusy ? handleAbort : null);
-  }, [panel, sessionBusy, handleAbort]);
+    if (!panel) registerAbortHandler(sessionBusy && !extensionUiWaiting ? handleAbort : null);
+  }, [panel, sessionBusy, extensionUiWaiting, handleAbort]);
 
   // --- Lazy-load historical messages ---
   // Only render the last N messages initially. When the user scrolls to the
@@ -562,7 +597,6 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   );
   const [appliedLazyLoadSessionKey, setAppliedLazyLoadSessionKey] = useState(lazyLoadSessionKey);
   const sentinelRef = useRef<HTMLDivElement>(null);
-  const messageContentRef = useRef<HTMLDivElement | null>(null);
   const prevScrollDistanceRef = useRef<number | null>(null);
   const loadingOlderRef = useRef(false);
   const restoreStartedRef = useRef(false);
@@ -630,7 +664,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
         oldestEntryId: searchHistoryRef.current.historyCursor,
       });
     };
-  }, [scrollContainerRef]);
+  }, [messageContentRef, scrollContainerRef]);
 
   useEffect(() => {
     if (searchTarget) setPendingScrollRestore(null);
@@ -705,7 +739,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       scrollToBottom("instant");
       setPendingScrollRestore(null);
     }
-  }, [entryIds, pendingScrollRestore, restoreAnchorReady, scrollToBottom, scrollToMessage, searchTarget, visibleCount]);
+  }, [entryIds, messageContentRef, pendingScrollRestore, restoreAnchorReady, scrollToBottom, scrollToMessage, searchTarget, visibleCount]);
 
   useEffect(() => {
     if (!searchTarget || loading) return;
@@ -927,6 +961,9 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
 
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
+  // While a run goes, an extension message that opened it anchors its turn before the reply lands.
+  const openTail = agentRunning || streamState.isStreaming;
+  const turnAnchors = useMemo(() => getTurnAnchors(messages, { openTail }), [messages, openTail]);
   // Stable Map identity: `messages` doesn't change during streaming updates
   // (the streaming message lives in streamState), so memoized MessageViews
   // skip re-rendering on every message_update event. An inline `new Map()`
@@ -940,18 +977,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     }
     return map;
   }, [activeToolResults, messages]);
-  const inputHistory = useMemo(() => {
-    const seen = new Set<string>();
-    const history: string[] = [];
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const text = getUserInputText(messages[i]);
-      if (!text || seen.has(text)) continue;
-      seen.add(text);
-      history.push(text);
-      if (history.length >= 50) break;
-    }
-    return history.reverse();
-  }, [messages]);
+  const inputHistory = useMemo(() => buildComposerHistory(messages), [messages]);
 
   const isEmptyNew = isNew && !loading && !error && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
   useScrollbarVisibility(scrollContainerRef, Boolean(session?.id) || !isEmptyNew);
@@ -1128,6 +1154,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   }, [
     agentRunning,
     lastUserMsgRef,
+    messageContentRef,
     messages.length,
     promptAnchorActive,
     scrollContainerRef,
@@ -1233,6 +1260,8 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       slashCommands={slashCommands}
       slashCommandsLoading={slashCommandsLoading}
       onLoadSlashCommands={loadSlashCommands}
+      extensionUiOpen={Boolean(extensionDialog || extensionCustomUi)}
+      extensionUiWaiting={extensionUiWaiting}
       onBuiltinCommand={handleBuiltinSlashCommand}
       onAudioUnlock={unlockAudio}
       autoFocus={isNew}
@@ -1267,8 +1296,9 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     );
   }
 
-  const aboveEditorWidgets = extensionWidgets.filter((widget) => widget.placement !== "belowEditor");
-  const belowEditorWidgets = extensionWidgets.filter((widget) => widget.placement === "belowEditor");
+  const shownExtensionWidgets = visibleExtensionWidgets(extensionWidgets);
+  const aboveEditorWidgets = shownExtensionWidgets.filter((widget) => widget.placement !== "belowEditor");
+  const belowEditorWidgets = shownExtensionWidgets.filter((widget) => widget.placement === "belowEditor");
   const hasExtensionStatus = formatExtensionStatusLine(extensionStatuses).length > 0;
 
   return (
@@ -1408,13 +1438,13 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
               // still-streaming segment. lastUserIdx stays the scroll target.
               let lastAnchorIdx = -1;
               for (let i = messages.length - 1; i >= 0; i--) {
-                if (isMessageGroupAnchor(messages[i])) { lastAnchorIdx = i; break; }
+                if (turnAnchors[i]) { lastAnchorIdx = i; break; }
               }
 
               const visibleRefIndexByMessage = new Map<number, number>();
               let refIdx = 0;
               messages.forEach((msg, idx) => {
-                if (isMessageGroupAnchor(msg) || msg.role === "assistant") {
+                if (hasTurnRef(msg, turnAnchors[idx])) {
                   visibleRefIndexByMessage.set(idx, refIdx++);
                 }
               });
@@ -1432,11 +1462,11 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 if (idx === lastUserIdx) { (lastUserMsgRef as { current: HTMLDivElement | null }).current = el; }
               };
 
-              const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; recoverTruncation?: boolean } = {}): ReactNode => {
+              const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; recoverTruncation?: boolean; keepModel?: boolean } = {}): ReactNode => {
                 const msg = options.messageOverride ?? messages[idx];
                 // C1: a side chat's hidden boundary message is drawn as the line where it starts.
                 if (msg.role === "custom" && msg.customType === SIDE_BOUNDARY_MESSAGE_TYPE) return <SideChatDivider key="side-chat-divider" />;
-                const isVisible = isMessageGroupAnchor(msg) || msg.role === "assistant";
+                const isVisible = hasTurnRef(msg, turnAnchors[idx]);
                 const currentRefIdx = visibleRefIndexByMessage.get(idx);
                 const keyPrefix = options.keyPrefix ?? "message";
                 const messageKey = messageKeys[idx] ?? idx;
@@ -1444,9 +1474,8 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 if (msg.role === "assistant") {
                   showTimestamp = true;
                   for (let j = idx + 1; j < messages.length; j++) {
-                    const r = messages[j].role;
-                    if (r === "user") break;
-                    if (r === "assistant") { showTimestamp = false; break; }
+                    if (turnAnchors[j]) break;
+                    if (messages[j].role === "assistant") { showTimestamp = false; break; }
                   }
                   // Hide on the currently-streaming tail (the streaming bubble owns the live timestamp)
                   if (showTimestamp && streamState.isStreaming && idx === messages.length - 1) {
@@ -1454,10 +1483,23 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                   }
                 }
                 if (options.showTimestamp !== undefined) showTimestamp = options.showTimestamp;
+                // The model name once per run of steps from one model: a 47-step turn
+                // repeated it 47 times (13% of the open turn). The answer keeps it.
+                let hideModel = false;
+                if (msg.role === "assistant" && !options.keepModel) {
+                  const current = messages[idx] as AssistantMessage;
+                  for (let j = idx - 1; j >= 0 && !turnAnchors[j]; j--) {
+                    if (messages[j].role !== "assistant") continue;
+                    const previous = messages[j] as AssistantMessage;
+                    hideModel = previous.provider === current.provider && previous.model === current.model;
+                    break;
+                  }
+                }
                 const view = (
                   <MessageView
                     key={`${keyPrefix}-view-${messageKey}`}
                     message={msg}
+                    toolsPending={agentRunning && idx > lastUserIdx}
                     toolResults={toolResultsMap}
                     modelNames={modelNames}
                     cwd={messageCwd}
@@ -1472,12 +1514,14 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                     onCancelEdit={cancelEdit}
                     isEditing={editEntryId === entryIds[idx]}
                     showTimestamp={showTimestamp}
+                    hideModel={hideModel}
                     prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
                     sessionId={session?.id ?? sessionIdRef.current ?? undefined}
                     writtenFiles={options.writtenFiles}
                     onCompact={options.recoverTruncation ? handleCompact : undefined}
                     isCompacting={options.recoverTruncation ? isCompacting : undefined}
                     compactError={options.recoverTruncation ? compactError : undefined}
+                    onOpenModelSettings={onOpenSettings ? openModelSettings : undefined}
                   />
                 );
                 if (!isVisible || currentRefIdx === undefined) return view;
@@ -1492,10 +1536,39 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 );
               };
 
+              // Runs of tool-only steps fold into one row (lib/tool-step-groups.ts).
+              // A folded row also takes the refs of the steps inside, so the
+              // conversation navigator and search still land somewhere visible.
+              const pushToolSteps = (target: ReactNode[], items: Array<{ idx: number; message: AgentMessage; node: () => ReactNode }>, live: boolean) => {
+                for (const segment of groupToolSteps(items, (item) => stepKind(item.message), { keepLastVisible: live })) {
+                  if (segment.kind === "single") {
+                    target.push(segment.item.node());
+                    continue;
+                  }
+                  const first = segment.items[0];
+                  const refIndices = segment.items.map((item) => visibleRefIndexByMessage.get(item.idx)).filter((value): value is number => value !== undefined);
+                  target.push(
+                    <ToolStepGroup
+                      key={`tool-steps-${messageKeys[first.idx] ?? first.idx}`}
+                      summary={summarizeToolSteps(segment.items.map((item) => item.message), toolResultsMap)}
+                      running={live}
+                      reveal={Boolean(pendingSearchScroll && segment.items.some((item) => entryIds[item.idx] === pendingSearchScroll.entryId))}
+                      registerRef={refIndices.length > 0 ? (element) => { for (const refIndex of refIndices) messageRefs.current[refIndex] = element as HTMLDivElement | null; } : undefined}
+                    >
+                      {segment.items.map((item) => item.node())}
+                    </ToolStepGroup>,
+                  );
+                }
+              };
+              const turnItems = (from: number, to: number) => {
+                const items: Array<{ idx: number; message: AgentMessage; node: () => ReactNode }> = [];
+                for (let renderIdx = from; renderIdx < to; renderIdx++) items.push({ idx: renderIdx, message: messages[renderIdx], node: () => renderMessage(renderIdx) });
+                return items;
+              };
+
               const rendered: ReactNode[] = [];
               for (let idx = 0; idx < messages.length;) {
-                const msg = messages[idx];
-                const hasAnchor = isMessageGroupAnchor(msg);
+                const hasAnchor = turnAnchors[idx];
                 if (!hasAnchor && idx !== 0) {
                   rendered.push(renderMessage(idx));
                   idx += 1;
@@ -1508,23 +1581,13 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 const userIdx = hasAnchor ? idx : -1;
                 const groupStartIdx = hasAnchor ? idx : 0;
                 let endIdx = idx + 1;
-                while (endIdx < messages.length && !isMessageGroupAnchor(messages[endIdx])) endIdx += 1;
+                while (endIdx < messages.length && !turnAnchors[endIdx]) endIdx += 1;
 
                 const finalAssistantIdx = findFinalAssistantIndex(messages, userIdx, endIdx);
 
-                if (finalAssistantIdx === -1) {
-                  for (let renderIdx = groupStartIdx; renderIdx < endIdx; renderIdx++) {
-                    rendered.push(renderMessage(renderIdx));
-                  }
-                  idx = endIdx;
-                  continue;
-                }
-
                 const isLiveTail = (sessionBusy || streamState.isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
-                if (isLiveTail) {
-                  for (let renderIdx = groupStartIdx; renderIdx < endIdx; renderIdx++) {
-                    rendered.push(renderMessage(renderIdx));
-                  }
+                if (finalAssistantIdx === -1 || isLiveTail) {
+                  pushToolSteps(rendered, turnItems(groupStartIdx, endIdx), isLiveTail);
                   idx = endIdx;
                   continue;
                 }
@@ -1534,7 +1597,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 const finalAssistant = messages[finalAssistantIdx] as AssistantMessage;
                 const { answerMessage: finalAnswerMessage, processMessage: finalProcessMessage } = getFinalSplit(finalAssistant);
 
-                const processViews: ReactNode[] = [];
+                const processItems: Array<{ idx: number; message: AgentMessage; node: () => ReactNode }> = [];
                 let processToolCount = 0;
                 let processRefIdx: number | undefined;
                 let revealProcess = false;
@@ -1543,7 +1606,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                   const processMessage = messages[processIdx];
                   if (processMessage.role === "custom") {
                     revealProcess ||= Boolean(pendingSearchScroll && pendingSearchScroll.entryId === entryIds[processIdx]);
-                    processViews.push(renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }));
+                    processItems.push({ idx: processIdx, message: processMessage, node: () => renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }) });
                     continue;
                   }
                   if (processMessage.role !== "assistant") continue;
@@ -1553,13 +1616,15 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                   processRefIdx ??= visibleRefIndexByMessage.get(processIdx);
                   processToolCount += countToolCallBlocks(blocks);
                   revealProcess ||= Boolean(pendingSearchScroll && entryIds[processIdx] === pendingSearchScroll.entryId && (!searchBlock || blocks.includes(searchBlock)));
-                  processViews.push(renderMessage(processIdx, {
+                  processItems.push({ idx: processIdx, message, node: () => renderMessage(processIdx, {
                     attachRef: false,
                     keyPrefix: "process",
                     messageOverride: message,
                     showTimestamp: false,
-                  }));
+                  }) });
                 }
+                const processViews: ReactNode[] = [];
+                pushToolSteps(processViews, processItems, false);
 
                 if (processViews.length > 0) {
                   rendered.push(
@@ -1572,7 +1637,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                           would otherwise stay open once its answer shows up, e.g. when
                           switching between an answered and an unanswered leaf of the same
                           turn. Manual toggles survive every other re-render. */}
-                      <ProcessDetailsGroup key={finalAnswerMessage ? "answered" : "unanswered"} messageCount={processViews.length} toolCallCount={processToolCount} defaultExpanded={!finalAnswerMessage} reveal={revealProcess} t={t}>
+                      <ProcessDetailsGroup key={finalAnswerMessage ? "answered" : "unanswered"} messageCount={processItems.length} toolCallCount={processToolCount} defaultExpanded={!finalAnswerMessage} reveal={revealProcess} t={t}>
                         {processViews}
                       </ProcessDetailsGroup>
                     </div>,
@@ -1587,6 +1652,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                   const writtenFiles = getTurnWrittenFiles(finalAssistant, messages.slice(userIdx + 1, finalAssistantIdx + 1), toolResultsMap, messageCwd);
                   rendered.push(renderMessage(finalAssistantIdx, {
                     messageOverride: finalAnswerMessage,
+                    keepModel: true,
                     writtenFiles,
                     recoverTruncation: endIdx === messages.length && !streamState.isStreaming && !hasAssistantAnswer(finalAnswerMessage),
                   }));

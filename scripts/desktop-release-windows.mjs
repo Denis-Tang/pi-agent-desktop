@@ -1,0 +1,182 @@
+// Signed Windows release build for this fork's in-app updater.
+//
+//   npm run desktop:release -- [--key <private key>] [--notes-file <md>] [--skip-build]
+//
+// The fork's release path (see FORK.md): upstream releases from GitHub Actions,
+// this fork builds its Windows installer locally. The script embeds the
+// updater public key, signs the NSIS installer with the matching private key,
+// checks that signature against the public key exactly as the app will, and
+// stages the three files a GitHub Release needs (installer, `.sig`,
+// `latest.json`) in `src-tauri/target/release-upload/desktop-v<version>/`.
+// It never uploads anything; the `gh release create` line it prints does that.
+//
+// Key: `--key`, else PI_AGENT_DESKTOP_UPDATER_KEY, else
+// ~/.tauri/pi-agent-desktop.key, with its public key next to it as `<key>.pub`.
+// A password, if the key has one, comes from TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { validateUpdaterPublicKey } from "./configure-updater-public-key.mjs";
+import { rootDir } from "./release-components.mjs";
+import {
+  buildWindowsUpdaterManifest,
+  repositoryFromUpdaterEndpoint,
+  verifyUpdaterSignature,
+  windowsInstallerAssetName,
+} from "./updater-signature.mjs";
+
+function fail(message) {
+  console.error(`desktop:release: ${message}`);
+  process.exit(1);
+}
+
+function option(name) {
+  const index = process.argv.indexOf(name);
+  if (index === -1) return undefined;
+  const value = process.argv[index + 1];
+  if (!value || value.startsWith("--")) fail(`${name} needs a value`);
+  return value;
+}
+
+function run(command, args, env) {
+  console.log(`\n> ${command} ${args.join(" ")}`);
+  // npm/npx are .cmd shims on Windows, which spawn only runs through a shell.
+  // cmd.exe joins the arguments and parses them again; quote any argument it
+  // would split or treat as an operator (`D:\R&D\pi` is a valid checkout).
+  const shellArgs = args.map((arg) => (/[\s"&|<>^()%!]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg));
+  const result = spawnSync(command, process.platform === "win32" ? shellArgs : args, {
+    cwd: rootDir,
+    stdio: "inherit",
+    shell: process.platform === "win32",
+    env: { ...process.env, ...env },
+  });
+  if (result.status !== 0) fail(`${command} ${args[0] ?? ""} exited with ${result.status ?? result.signal}`);
+}
+
+if (process.platform !== "win32") fail("this script builds the Windows x64 installer and must run on Windows");
+
+const skipBuild = process.argv.includes("--skip-build");
+const keyPath = resolve(
+  option("--key") ?? process.env.PI_AGENT_DESKTOP_UPDATER_KEY ?? join(homedir(), ".tauri", "pi-agent-desktop.key"),
+);
+const notesFile = option("--notes-file");
+
+const tauriConfig = JSON.parse(await readFile(join(rootDir, "src-tauri", "tauri.conf.json"), "utf8"));
+const version = JSON.parse(
+  await readFile(join(rootDir, "src-tauri", "pi-agent-desktop-package.json"), "utf8"),
+).version;
+const cargoVersion = /^version\s*=\s*"([^"]+)"/m.exec(
+  await readFile(join(rootDir, "src-tauri", "Cargo.toml"), "utf8"),
+)?.[1];
+if (cargoVersion !== version) {
+  fail(`src-tauri/Cargo.toml is ${cargoVersion} but pi-agent-desktop-package.json is ${version}`);
+}
+const repository = repositoryFromUpdaterEndpoint(tauriConfig.plugins?.updater?.endpoints?.[0]);
+const productName = tauriConfig.productName;
+const tag = `desktop-v${version}`;
+
+// Each release needs a version no installed copy has: the app only offers a
+// strictly newer one, and `gh release create` cannot move an existing tag.
+const existingTag = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`], { cwd: rootDir });
+if (existingTag.status === 0) {
+  fail(`tag ${tag} already exists; merge a newer upstream release (its version is ours) first`);
+}
+
+if (!existsSync(keyPath)) fail(`updater private key not found: ${keyPath}`);
+if (!existsSync(`${keyPath}.pub`)) fail(`updater public key not found: ${keyPath}.pub`);
+let publicKey;
+try {
+  publicKey = validateUpdaterPublicKey(await readFile(`${keyPath}.pub`, "utf8"));
+} catch (error) {
+  fail(`${keyPath}.pub: ${error.message}`);
+}
+const notes = notesFile ? (await readFile(resolve(notesFile), "utf8")).trim() : "";
+
+const nsisDir = join(rootDir, "src-tauri", "target", "release", "bundle", "nsis");
+const installer = join(nsisDir, `${productName}_${version}_x64-setup.exe`);
+const buildStarted = Date.now();
+
+if (!skipBuild) {
+  run("npm", ["run", "desktop:prepare"]);
+  run("npm", ["run", "desktop:verify"]);
+  // The key reaches Rust at compile time (`option_env!` in src-tauri/src/lib.rs
+  // registers the updater plugin) and the bundler through the config override;
+  // the private key only through the environment of this one child process.
+  const overrideConfig = join(rootDir, "src-tauri", "target", "release-signing.conf.json");
+  await mkdir(join(rootDir, "src-tauri", "target"), { recursive: true });
+  await writeFile(
+    overrideConfig,
+    `${JSON.stringify({ bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: publicKey } } })}\n`,
+  );
+  try {
+    run("npx", ["tauri", "build", "--config", overrideConfig], {
+      PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY: publicKey,
+      TAURI_SIGNING_PRIVATE_KEY: (await readFile(keyPath, "utf8")).trim(),
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
+    });
+  } finally {
+    await rm(overrideConfig, { force: true });
+  }
+}
+
+for (const path of [installer, `${installer}.sig`]) {
+  if (!existsSync(path)) fail(`build output missing: ${path}`);
+  if (!skipBuild && (await stat(path)).mtimeMs < buildStarted) fail(`stale build output: ${path}`);
+}
+
+// A valid signature only proves who released the installer, not that the app
+// inside can update itself: the key reaches the app at compile time. Check the
+// executable the installer was bundled from, so a keyless build (which would
+// strand everyone who updates to it) is never staged.
+const appExe = join(rootDir, "src-tauri", "target", "release", `${tauriConfig.mainBinaryName ?? "pi-agent-desktop"}.exe`);
+if (!existsSync(appExe)) fail(`build output missing: ${appExe}`);
+if ((await stat(appExe)).mtimeMs > (await stat(installer)).mtimeMs) {
+  fail(`${appExe} is newer than the installer; rebuild instead of using --skip-build`);
+}
+if (!(await readFile(appExe)).includes(Buffer.from(publicKey, "utf8"))) {
+  fail(`${appExe} does not embed the updater public key from ${keyPath}.pub; the installed app could not update itself`);
+}
+
+const installerBytes = await readFile(installer);
+const signature = (await readFile(`${installer}.sig`, "utf8")).trim();
+try {
+  verifyUpdaterSignature({
+    file: installerBytes,
+    signatureText: signature,
+    publicKeyText: publicKey,
+    expectedVersion: version,
+  });
+} catch (error) {
+  fail(`${installer}.sig: ${error.message}`);
+}
+
+const assetName = windowsInstallerAssetName(productName, version);
+const manifest = buildWindowsUpdaterManifest({
+  version,
+  notes,
+  pubDate: Date.now(),
+  url: `https://github.com/${repository}/releases/download/${tag}/${assetName}`,
+  signature,
+});
+
+const outDir = join(rootDir, "src-tauri", "target", "release-upload", tag);
+await rm(outDir, { recursive: true, force: true });
+await mkdir(outDir, { recursive: true });
+await copyFile(installer, join(outDir, assetName));
+await writeFile(join(outDir, `${assetName}.sig`), `${signature}\n`);
+await writeFile(join(outDir, "latest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+
+const sha256 = createHash("sha256").update(installerBytes).digest("hex");
+console.log(`
+Signed ${productName} ${version} for ${repository}; the signature verifies against ${keyPath}.pub.
+Staged in ${outDir}:
+  ${assetName}  ${installerBytes.length} bytes  sha256 ${sha256}
+  ${assetName}.sig
+  latest.json
+
+Publish (makes it the Latest release, which the in-app updater reads; one line, any shell):
+  gh release create ${tag} -R ${repository} --target <commit> --title "${productName} Desktop ${version}" --notes-file <notes.md> --latest "${join(outDir, assetName)}" "${join(outDir, `${assetName}.sig`)}" "${join(outDir, "latest.json")}"`);

@@ -11,7 +11,6 @@ import {
 
 test("normalizes GitHub release tags", () => {
   assert.equal(normalizeVersion("v0.81.1"), "0.81.1");
-  assert.equal(normalizeVersion("desktop-v1.0.1"), "1.0.1");
   assert.equal(normalizeVersion("0.7.17"), "0.7.17");
   assert.throws(() => normalizeVersion("latest"), /Invalid release version/);
 });
@@ -49,7 +48,7 @@ test("writes an auditable three-component manifest", () => {
       schemaVersion: 1,
       appVersion: "0.1.0",
       components: [
-        { id: "pi-agent-desktop", repository: "Denis-Tang/pi-agent-desktop", version: "0.1.0" },
+        { id: "pi-agent-desktop", repository: "abcwyc/pi-agent-desktop", version: "0.1.0" },
         { id: "pi", repository: "earendil-works/pi", version: "0.81.1" },
         { id: "pi-web", repository: "agegr/pi-web", version: "0.7.17" },
       ],

@@ -15,6 +15,7 @@ import {
   setDraft,
   type ChatDraftImage,
 } from "@/lib/draft-store";
+import type { ComposerHistoryEntry } from "@/lib/composer-history";
 import {
   MAX_ATTACHED_IMAGE_BYTES,
   MAX_ATTACHED_IMAGES,
@@ -45,6 +46,8 @@ import { SelectorRow } from "./SelectorRow";
 import { ModelSelector } from "./ModelSelector";
 import {
   composeMessageWithAttachedFiles,
+  createPastedTextAttachment,
+  LONG_PASTE_MIN_CHARACTERS,
   extractDocxText,
   formatAttachmentSize,
   readChatTextAttachments,
@@ -59,6 +62,7 @@ import type { ChatAccessControls } from "@/hooks/useChatAccess";
 import { ComposerProjectChip, getProjectLabel } from "./ComposerProjectChip";
 import { ComposerOutbox, type ComposerQueueAction } from "./ComposerOutbox";
 import { useSessionMentionPalette } from "@/hooks/useSessionMentionPalette";
+import { isTauriDesktop, readClipboardImageFileNative } from "@/lib/desktop-native";
 
 
 export interface AttachedImage {
@@ -141,10 +145,23 @@ interface Props {
   }) => void;
   queuedMessages?: QueuedMessages | null;
   onQueuedMessageAction?: (id: string, action: ComposerQueueAction) => Promise<void>;
-  inputHistory?: string[];
+  /** Previous prompts (text only) — the composer restores their images too. */
+  inputHistory?: ComposerHistoryEntry[];
   onRecallQueue?: () => void;
   slashCommands?: SlashCommandInfo[];
   slashCommandsLoading?: boolean;
+  /**
+   * An extension's dialog or panel is open over the chat. Its layer sits under the composer's
+   * menus, so the history, `/` and `@` menus hide meanwhile and come back once it closes: typing
+   * `/` in a fresh composer is what shows a dialog session_start asks (#1678).
+   */
+  extensionUiOpen?: boolean;
+  /**
+   * An extension's dialog, panel or claimed web card waits on the person. Esc does not stop the
+   * run meanwhile: as in pi's TUI, where the extension's UI holds the keys, Esc is that UI's. A
+   * waiting card sits in the transcript, so unlike `extensionUiOpen` it leaves the menus alone.
+   */
+  extensionUiWaiting?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
   onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
   onAudioUnlock?: () => void;
@@ -177,6 +194,10 @@ interface Props {
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;
+  /** An extension's `setEditorText()`: the draft becomes `text`, as pi's editor `setText()` does. */
+  setText: (text: string) => void;
+  /** An extension's `pasteToEditor()`: `text` at the caret as typed, like a paste. */
+  pasteText: (text: string) => void;
   /** C3: a quote at the caret, starting a paragraph of its own. */
   insertQuote: (text: string) => void;
   insertIfEmpty: (text: string) => void;
@@ -825,6 +846,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   savedDefaultThinkingLevel, onSetDefaultThinkingLevel,
   retryInfo, onAbortRetry, routedModel, branchSummaryPending = false, onAbortBranchSummary, automation, onSetAutomation, queuedMessages, onQueuedMessageAction, inputHistory = [], onRecallQueue,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
+  extensionUiOpen = false, extensionUiWaiting = false,
   onBuiltinCommand,
   onAudioUnlock,
   onPromptWithStreamingBehavior,
@@ -893,11 +915,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [attachedFiles, setAttachedFiles] = useState<ChatTextAttachment[]>(() => (
     draftKey ? getDraft(draftKey)?.files ?? [] : []
   ));
+  const [pasteNotice, setPasteNotice] = useState<{ draftKey: string | undefined; message: string } | null>(null);
+  const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const attachedFilesRef = useRef(attachedFiles);
   attachedFilesRef.current = attachedFiles;
   const projectLabel = getProjectLabel(projectPath, projectOptions);
   const trimmedValue = value.trimStart();
-  const bashMode = !chatOnly && attachedImages.length === 0 && trimmedValue.startsWith("!");
+  const bashMode = !chatOnly && attachedImages.length === 0 && attachedFiles.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
@@ -961,6 +985,51 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   attachedImagesRef.current = attachedImages;
 
   useImperativeHandle(ref, () => ({
+    setText(text: string) {
+      // An extension's setEditorText(): pi's editor setText() replaces the draft (empty clears it).
+      // The DOM moves at once, not at the next render: a paste right after reads it.
+      const ta = textareaRef.current;
+      valueRef.current = text;
+      if (ta) {
+        ta.value = text;
+        ta.setSelectionRange(text.length, text.length);
+      }
+      setValue(text);
+      setAtQuery(null);
+      setHashQuery(null);
+      requestAnimationFrame(() => {
+        if (!ta) return;
+        ta.focus();
+        ta.style.height = "auto";
+        ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+      });
+    },
+    pasteText(text: string) {
+      // An extension's pasteToEditor(): text at the caret, as pi's TUI pastes it. An empty
+      // paste inserts nothing; over a selection it would delete it.
+      if (!text) return;
+      const ta = textareaRef.current;
+      if (!ta) {
+        setValue((v) => v + text);
+        return;
+      }
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      const next = ta.value.slice(0, start) + text + ta.value.slice(end);
+      const pos = start + text.length;
+      // Into the DOM at once: two pastes in a row arrive before React renders the first.
+      valueRef.current = next;
+      ta.value = next;
+      ta.setSelectionRange(pos, pos);
+      setValue(next);
+      setAtQuery(null);
+      setHashQuery(null);
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.style.height = "auto";
+        ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+      });
+    },
     insertIfEmpty(text: string) {
       const ta = textareaRef.current;
       const current = ta ? ta.value : value;
@@ -1272,6 +1341,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const clearAttachedFiles = useCallback(() => {
     attachedFilesRef.current = [];
     setAttachedFiles([]);
+    setPasteNotice(null);
+    setPreviewFileId(null);
   }, []);
 
   const removeAttachedFile = useCallback((id: string) => {
@@ -1645,25 +1716,41 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [inputHistory.length]);
 
   useEffect(() => {
-    if (!historyMenuOpen) return;
+    if (!historyMenuOpen || extensionUiOpen) return;
     historyItemRefs.current[historyActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [historyActiveIndex, historyMenuOpen]);
+  }, [historyActiveIndex, historyMenuOpen, extensionUiOpen]);
 
-  const applyHistoryInput = useCallback((text: string) => {
-    setValue(text);
+  const applyHistoryInput = useCallback((entry: ComposerHistoryEntry) => {
+    // Same admission as editing history: a restored prompt must not append to
+    // a draft the user is still writing. Their text stays untouched if refused.
+    const ta = textareaRef.current;
+    const current = ta ? ta.value : value;
+    if (!canRestoreUserMessage(current, attachedImagesRef.current.length + attachedFilesRef.current.length, pendingImageCountRef.current)) return;
+    const { text: restoredText, files: restoredFiles } = splitMessageForComposer(entry.text);
+    const restoredImages = draftImagesToAttachedImages(entry.images);
+    attachmentClearVersionRef.current += 1;
+    valueRef.current = restoredText;
+    attachedImagesRef.current = restoredImages;
+    attachedFilesRef.current = restoredFiles;
+    setAttachedFiles(restoredFiles);
+    setValue(restoredText);
+    setAttachedImages((previous) => {
+      previous.forEach(revokeImagePreview);
+      return restoredImages;
+    });
     setHistoryMenuOpen(false);
     setHistoryActiveIndex(0);
     setAtQuery(null);
     setHashQuery(null);
     requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (!ta) return;
-      ta.focus();
-      ta.setSelectionRange(text.length, text.length);
-      ta.style.height = "auto";
-      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+      const area = textareaRef.current;
+      if (!area) return;
+      area.focus();
+      area.setSelectionRange(restoredText.length, restoredText.length);
+      area.style.height = "auto";
+      area.style.height = `${Math.min(area.scrollHeight, 200)}px`;
     });
-  }, [setHashQuery]);
+  }, [setHashQuery, value]);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
     const nextValue = `/${command.name} `;
@@ -1782,7 +1869,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         return;
       }
 
-      if (historyMenuOpen && !isComposing) {
+      if (historyMenuOpen && !extensionUiOpen && !isComposing) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setHistoryActiveIndex((i) => Math.min(Math.max(0, inputHistory.length - 1), i + 1));
@@ -1805,7 +1892,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
 
-      if (slashMenuOpen && slashQuery !== null && !isComposing) {
+      if (slashMenuOpen && slashQuery !== null && !extensionUiOpen && !isComposing) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setSlashActiveIndex(getNextSlashIndex("down"));
@@ -1851,7 +1938,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
       // @ file menu — skip while composing so IME candidate navigation
       // (arrows/Enter/Tab) is never intercepted.
-      if (hashMenuOpen && hashQuery !== null && !isComposing) {
+      if (hashMenuOpen && hashQuery !== null && !extensionUiOpen && !isComposing) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setHashActiveIndex((i) => Math.min(Math.max(0, hashMatches.length - 1), i + 1));
@@ -1874,7 +1961,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
 
-      if (atMenuOpen && atQuery !== null && !isComposing) {
+      if (atMenuOpen && atQuery !== null && !extensionUiOpen && !isComposing) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setAtActiveIndex((i) => cycleListIndex(i, atMatches.length, 1));
@@ -1907,8 +1994,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         return;
       }
 
-      // Esc stops the agent when no slash/@/history menu or IME composition is active.
-      if (e.key === "Escape" && !isComposing && isStreaming && onAbort) {
+      // Esc stops the agent when no slash/@/history menu or IME composition is active and no
+      // extension UI waits on the person.
+      if (e.key === "Escape" && !isComposing && isStreaming && onAbort && !extensionUiWaiting) {
         e.preventDefault();
         onAbort();
         return;
@@ -1923,7 +2011,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
     },
-    [isMobile, enterSendMode, isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, hashMenuOpen, hashQuery, hashMatches, hashActiveIndex, applyHashCompletion, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, setHashActiveIndex, setHashMenuOpen]
+    [isMobile, enterSendMode, isStreaming, onSteer, onFollowUp, onAbort, extensionUiOpen, extensionUiWaiting, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, hashMenuOpen, hashQuery, hashMatches, hashActiveIndex, applyHashCompletion, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, setHashActiveIndex, setHashMenuOpen]
   );
 
   const handleInput = useCallback(() => {
@@ -1942,9 +2030,46 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       processImageFiles(files);
       return;
     }
+    // WebKitGTK (Linux) delivers an empty clipboardData.items list on paste
+    // even when the clipboard holds an image (WebKit bug 320303). Fall back to
+    // the Tauri clipboard-manager readImage() only in the desktop shell, and
+    // only when the browser gave us nothing, so plain-text paste is untouched.
+    if (!compact && items.length === 0 && isTauriDesktop()) {
+      e.preventDefault();
+      void readClipboardImageFileNative()
+        .then((file) => {
+          if (file) processImageFiles([file]);
+        })
+        .catch(() => {
+          /* nothing to paste */
+        });
+      return;
+    }
 
     const html = e.clipboardData.getData("text/html");
     const text = e.clipboardData.getData("text/plain");
+    if (!compact && text.length >= LONG_PASTE_MIN_CHARACTERS) {
+      e.preventDefault();
+      const result = createPastedTextAttachment(text, attachedFilesRef.current, t("chat.pastedTextName"));
+      if (result.rejection) {
+        const rejection = result.rejection;
+        const limit = rejection.reason === "too-many" ? String(rejection.limit)
+          : "limit" in rejection ? formatAttachmentSize(rejection.limit) : "";
+        setPasteNotice({ draftKey, message: t("chat.attachRejected", {
+          detail: `${rejection.name}: ${t(`chat.attachReason.${rejection.reason}`, { limit })}`,
+        }) });
+      } else {
+        const next = [...attachedFilesRef.current, result.file];
+        attachedFilesRef.current = next;
+        setAttachedFiles(next);
+        setPasteNotice({ draftKey, message: t("chat.longPasteAttached") });
+        setHistoryMenuOpen(false);
+        setSlashMenuOpen(false);
+        setAtMenuOpen(false);
+        setHashMenuOpen(false);
+      }
+      return;
+    }
     if (!html || !text) return;
     const document = new DOMParser().parseFromString(html, "text/html");
     const links = Array.from(document.querySelectorAll("a[href]"), (link) => {
@@ -1973,7 +2098,26 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ta.focus();
       ta.setSelectionRange(start + markdown.length, start + markdown.length);
     });
-  }, [compact, processImageFiles, updateAtQuery]);
+  }, [compact, processImageFiles, updateAtQuery, draftKey, t, setHashMenuOpen]);
+
+  const restoreAttachmentAsText = useCallback((file: ChatTextAttachment) => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const start = ta.selectionStart;
+    const nextValue = ta.value.slice(0, start) + file.text + ta.value.slice(ta.selectionEnd);
+    valueRef.current = nextValue;
+    setValue(nextValue);
+    removeAttachedFile(file.id);
+    setPreviewFileId(null);
+    setPasteNotice(null);
+    setHistoryMenuOpen(false);
+    updateAtQuery(nextValue, start + file.text.length);
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(start + file.text.length, start + file.text.length);
+      handleInput();
+    });
+  }, [removeAttachedFile, updateAtQuery, handleInput]);
 
   useEffect(() => {
     if (slashQuery === null) {
@@ -2030,9 +2174,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [displayedSlashCommands.length]);
 
   useEffect(() => {
-    if (!slashMenuOpen) return;
+    if (!slashMenuOpen || extensionUiOpen) return;
     slashItemRefs.current[slashActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [slashActiveIndex, slashMenuOpen]);
+  }, [slashActiveIndex, slashMenuOpen, extensionUiOpen]);
 
   // Build model options: prefer modelList (has provider info), fallback to modelNames.
   // Memoized: the composer re-renders on every streaming delta.
@@ -2053,8 +2197,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ?? routedModel.id
     : null;
 
+  // extensionUiOpen too: the menu mounts again once an extension's dialog closes.
   useLayoutEffect(() => {
-    if (!slashMenuOpen || slashQuery === null) {
+    if (!slashMenuOpen || slashQuery === null || extensionUiOpen) {
       setSlashMenuMaxHeight(null);
       return;
     }
@@ -2063,10 +2208,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     return subscribeUpwardMenuMaxHeight(menu, (nextHeight) => {
       setSlashMenuMaxHeight((current) => current === nextHeight ? current : nextHeight);
     });
-  }, [slashMenuOpen, slashQuery]);
+  }, [slashMenuOpen, slashQuery, extensionUiOpen]);
 
   useLayoutEffect(() => {
-    if (!atMenuOpen || atQuery === null) {
+    if (!atMenuOpen || atQuery === null || extensionUiOpen) {
       setAtMenuMaxHeight(null);
       return;
     }
@@ -2075,7 +2220,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     return subscribeUpwardMenuMaxHeight(menu, (nextHeight) => {
       setAtMenuMaxHeight((current) => current === nextHeight ? current : nextHeight);
     });
-  }, [atMenuOpen, atQuery]);
+  }, [atMenuOpen, atQuery, extensionUiOpen]);
 
 
   const compactSavedTokens = compactResult
@@ -2396,8 +2541,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           <div className="composer-file-chips" style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
             {attachedFiles.map((file) => (
               <span key={file.id} className="composer-file-chip" title={`${file.name} · ${formatAttachmentSize(file.size)}`}>
-                <span className="composer-file-chip-name">{file.name}</span>
+                <button type="button" className="composer-file-chip-name composer-file-action"
+                  onClick={() => setPreviewFileId(previewFileId === file.id ? null : file.id)}
+                  aria-expanded={previewFileId === file.id}>
+                  {file.name}
+                </button>
                 <span className="composer-file-chip-size">{formatAttachmentSize(file.size)}</span>
+                <button type="button" className="composer-file-action" onClick={() => restoreAttachmentAsText(file)}>
+                  {t("chat.attachmentAsText")}
+                </button>
                 <button
                   type="button"
                   className="composer-file-chip-remove"
@@ -2413,9 +2565,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
 
+        {attachedFiles.filter((file) => file.id === previewFileId).map((file) => (
+          <pre key={file.id} className="message-attached-file-body composer-file-preview" aria-label={file.name}>{file.text}</pre>
+        ))}
+        {pasteNotice?.draftKey === draftKey && pasteNotice && (
+          <div className="composer-paste-notice" role="status">
+            {pasteNotice.message}
+            <button type="button" className="composer-file-action" onClick={() => setPasteNotice(null)} aria-label={t("i18n.close")}>
+              ×
+            </button>
+          </div>
+        )}
+
         {/* Main input */}
         <div style={{ position: "relative", minWidth: 0 }}>
-          {historyMenuOpen && inputHistory.length > 0 && (
+          {historyMenuOpen && !extensionUiOpen && inputHistory.length > 0 && (
             <div
               ref={historyMenuRef}
               className="native-popover app-menu app-suggestion-menu"
@@ -2465,7 +2629,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   const active = index === historyActiveIndex;
                   return (
                     <button
-                      key={`${index}:${item}`}
+                      key={`${index}:${item.text}:${item.images.length}`}
                       ref={(node) => {
                         historyItemRefs.current[index] = node;
                       }}
@@ -2495,7 +2659,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                         {index + 1}
                       </span>
                       <span style={{ minWidth: 0, display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden", overflowWrap: "anywhere" }}>
-                        {item}
+                        {item.text || t("chat.historyImageOnly", { count: item.images.length })}
                       </span>
                     </button>
                   );
@@ -2503,7 +2667,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               </div>
             </div>
           )}
-          {slashMenuOpen && slashQuery !== null && (
+          {slashMenuOpen && slashQuery !== null && !extensionUiOpen && (
             <div
               className="native-popover app-menu app-suggestion-menu"
               ref={slashMenuRef}
@@ -2656,7 +2820,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               </div>
             </div>
           )}
-          {hashMenuOpen && hashQuery !== null && (
+          {hashMenuOpen && hashQuery !== null && !extensionUiOpen && (
             <SessionMentionMenu
               loaded={sessionIndex !== null}
               matches={hashMatches}
@@ -2666,7 +2830,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               onHover={setHashActiveIndex}
             />
           )}
-          {atMenuOpen && atQuery !== null && (() => {
+          {atMenuOpen && atQuery !== null && !extensionUiOpen && (() => {
             const indexLoading = fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd);
              const matchCountLabel = atMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: atMatches.length });
             // With a truncated index, local results are provisional — the
@@ -2812,6 +2976,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           <textarea
             ref={textareaRef}
             className="chat-input-textarea"
+            dir="auto"
             aria-label={compact ? t("chat.quoteQuestion") : undefined}
             value={value}
             onChange={(e) => {

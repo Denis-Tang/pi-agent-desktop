@@ -10,9 +10,10 @@ import desktopPackage from "../src-tauri/pi-agent-desktop-package.json";
 
 /** Name and version of this packaged desktop distribution. */
 export const APP_DISTRIBUTION_NAME = "pi-agent-desktop" as const;
-export const APP_REPOSITORY = "Denis-Tang/pi-agent-desktop" as const;
+export const APP_REPOSITORY = "abcwyc/pi-agent-desktop" as const;
 export const APP_REPOSITORY_URL = `https://github.com/${APP_REPOSITORY}` as const;
-export const APP_RELEASES_URL = `${APP_REPOSITORY_URL}/releases` as const;
+// Fork: updates are published at Denis-Tang/pi-agent-desktop (see FORK.md).
+export const APP_RELEASES_URL = "https://github.com/Denis-Tang/pi-agent-desktop/releases" as const;
 export const APP_VERSION = desktopPackage.version;
 export const APP_VERSION_DISPLAY = APP_VERSION.endsWith(".0")
   ? APP_VERSION.slice(0, -2)

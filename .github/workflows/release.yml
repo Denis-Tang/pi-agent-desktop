@@ -22,6 +22,10 @@ jobs:
             args: --target aarch64-apple-darwin
             apple_signing_identity: "-"
             mac_arch: arm64
+            # GitHub lists release assets by name. A shared "macOS_" segment
+            # keeps the Apple Silicon and Intel downloads next to each other
+            # instead of split by the Linux amd64 and Windows x64 files.
+            asset_name_pattern: "[name]_[version]_macOS_[arch][ext]"
           # Intel Macs: cross-compiled on the Apple Silicon runner (the only
           # one with the macOS 26 SDK). The bundled server runs the Node that
           # built it (prepare-desktop copies process.execPath), so this job
@@ -34,6 +38,7 @@ jobs:
             apple_signing_identity: "-"
             node_arch: x64
             mac_arch: x86_64
+            asset_name_pattern: "[name]_[version]_macOS_[arch][ext]"
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             args: --target x86_64-unknown-linux-gnu --bundles deb
@@ -143,50 +148,41 @@ jobs:
           tagName: v__VERSION__
           releaseName: pi-agent-desktop v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.8.6
-
-            ### New
-
-            - **Task calendar.** The Tasks page can switch between the list and a week or month calendar. Each day shows one entry per session, titled by its name or that day's first prompt, with scheduled runs and planned slots alongside. Click an entry for a preview with a way into the session or task; right-click opens the same actions. Narrow windows show a per-day agenda.
-            - **Themed previews.** HTML and SVG previews pick up the app's colours through `--color-*` variables and ready-made SVG classes, follow light/dark changes without reloading, and keep their colours in saved SVGs. A page is now drawn while it streams, and a button in a preview can call `sendPrompt(text)` to fill the composer (it never sends).
+            ## Pi Agent Desktop 0.9.1
 
             ### Improved
 
-            - A closed sidebar or right panel no longer keeps its controls in the Tab order or the accessibility tree.
-            - On touch screens, session and project rows are 44px tall and the sidebar and toolbar buttons are 44x44.
-            - The file viewer's "open / reveal" buttons name your system's file manager (Finder, Explorer) and are translated; the project picker, model name field and a few other leftover English strings are translated too.
+            - **Resumed event stream.** When a session's event stream drops, the page reconnects and receives the events it missed in order instead of reloading the whole session.
+            - **Accurate run state.** A page that reconnects during a retry back-off or a manual `/compact` shows the session as running or compacting exactly when pi is, and a `!command` waits for a retry to finish instead of landing between a failed turn and its retry.
 
             ### Fixed
 
-            - Switching projects while Skills or Plugins is loading no longer lets a slower, older response overwrite the current list or error.
-            - Sending or queueing a message that mentions other sessions while the mentions are still resolving can no longer submit it twice or clear a newer draft.
+            - Security: the bundled `ws` library is updated to 8.23.1 (memory exhaustion through automatic pong replies, GHSA-37g9-w4hg-h9qr), and pi's `minimatch` to 11.0.10 (GHSA-3924-r96c-gp9w).
+            - Tools that run in parallel show as running while they work, not as cancelled.
+            - Extension widgets that draw nothing, or only blank lines, no longer leave an empty trigger above the composer.
 
-            Bundled components: pi 1.5.2, pi-web 0.15.0.
+            Bundled components: pi 1.8.0, pi-web 0.15.0 with upstream fixes through 0.21.0.
 
             ---
 
-            ## Pi Agent Desktop 0.8.6
-
-            ### 新增
-
-            - **任务日历。** 任务页可在列表与周/月日历之间切换。每天按会话显示一条，标题为会话名称或当天的第一条提示，计划任务的运行和待运行时段一并显示。点击条目可预览并进入对应会话或任务，右键打开同样的操作；窄窗口改为按天的日程列表。
-            - **预览主题。** HTML 和 SVG 预览可通过 `--color-*` 变量和现成的 SVG 样式类使用应用的配色，随浅色/深色切换即时更新而不刷新，保存的 SVG 也保留颜色。页面在生成过程中就会逐步绘出，预览里的按钮可调用 `sendPrompt(text)` 把文字填入输入框（不会自动发送）。
+            ## Pi Agent Desktop 0.9.1
 
             ### 改进
 
-            - 关闭的侧栏和右侧面板不再让其中的控件留在 Tab 顺序和无障碍树里。
-            - 触屏设备上，会话行和项目行高 44px，侧栏与工具栏按钮为 44x44。
-            - 文件查看器的“打开 / 在文件夹中显示”按钮会按系统显示为 Finder、资源管理器等，并已翻译；项目选择器、模型名称输入框等处遗漏的英文也已翻译。
+            - **事件流续传。** 会话的事件流断开后，页面重连时会按顺序补收漏掉的事件，不再重新加载整个会话。
+            - **运行状态准确。** 在重试等待或手动 `/compact` 期间重连的页面，显示的运行中、压缩中状态与 pi 一致；`!` 命令会等重试结束再执行，不再插到失败的一轮和它的重试之间。
 
             ### 修复
 
-            - 加载技能或插件时切换项目，较慢的旧响应不会再覆盖当前的列表或错误提示。
-            - 发送或排队一条引用了其他会话的消息时，若引用仍在解析，不会再重复提交，也不会清掉之后新写的草稿。
+            - 安全：内置的 `ws` 库升级到 8.23.1（自动 pong 回复可导致内存耗尽，GHSA-37g9-w4hg-h9qr），pi 使用的 `minimatch` 升级到 11.0.10（GHSA-3924-r96c-gp9w）。
+            - 并行执行的工具在运行期间显示为运行中，不再显示为已取消。
+            - 不绘制任何内容或只有空行的扩展小组件，不会再在输入框上方留下空白的展开按钮。
 
-            内置组件版本：pi 1.5.2、pi-web 0.15.0。
+            内置组件版本：pi 1.8.0、pi-web 0.15.0（含上游至 0.21.0 的修复）。
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
+          releaseAssetNamePattern: ${{ matrix.asset_name_pattern }}
           args: ${{ matrix.args }}
 
   manifest:
@@ -272,8 +268,8 @@ jobs:
           This issue is reused for subsequent failures; close it once a release is green."
           fi
 
-  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap denis-tang/pi-agent-desktop
-  # https://github.com/Denis-Tang/pi-agent-desktop`) on the release that was just
+  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap abcwyc/pi-agent-desktop
+  # https://github.com/abcwyc/pi-agent-desktop`) on the release that was just
   # published. Runs only after `manifest` has published it, so a draft or partly
   # failed release never reaches Homebrew users. Placed after `notify` because
   # release-workflows.test.mjs slices the manifest job up to `notify:`.

@@ -1,11 +1,11 @@
 [package]
 name = "pi-agent-desktop"
-version = "1.0.2"
+version = "0.9.1"
 description = "Desktop shell for Pi Agent"
 authors = ["pi-agent-desktop contributors"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.90.0"
+rust-version = "1.85.0"
 
 [lib]
 name = "pi_agent_desktop_lib"

@@ -20,8 +20,8 @@ Fork-owned notes moved out of `AGENTS.md` to keep it short. The upstream doc on 
 - A branch already checked out in another worktree cannot be checked out again (git refuses); picking it under Switch branch jumps to that worktree instead.
 
 ## File access allow-list
-- `/api/files` allows session cwds, their resolved project roots, registered sidebar project roots, `~/pi-cwd-*`, and roots explicitly added with `allowFileRoot()`. Sidebar order entries only affect display.
-- The shared `lib/cwd-validate.ts` validator grants access to browsable folders for `/api/cwd/validate` and `/api/sidebar-projects`. The sidebar registry persists resolved project roots so empty projects remain browsable after a restart. `/api/default-cwd` and `/api/worktrees` also grant access when they make a location browsable.
+- `/api/files` is intentionally not a general filesystem browser. Allowed roots come from session cwds, their resolved project roots, `~/pi-cwd-*`, and roots explicitly added with `allowFileRoot()`.
+- `/api/cwd/validate`, `/api/default-cwd`, and `/api/worktrees` call `allowFileRoot()` when they make a new location browsable.
 - Inside the roots, `lib/credential-paths.ts` still refuses credential stores under the home directory (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pi/agent/auth.json`, …) for every GET type and as an upload target. The check covers a link pointing into one of them and, on macOS and Windows, any case variant. It applies even when a session's cwd is `~` or a transcript mentions the file: on a network-exposed server a password alone would otherwise download private keys without a prompt or a transcript. Project files such as `.env` are deliberately not on the list.
 
 ## Web password throttling

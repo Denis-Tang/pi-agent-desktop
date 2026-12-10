@@ -56,6 +56,17 @@ optimistic/delivered/history updates, real ChatInput text/attachment admission,
 cancel, edit drafts and resend without a model call.
 This is a MessageView integration replay, not a full authenticated SSE round trip.
 
+## Composer input history (↑)
+
+`lib/composer-history.ts` builds the ↑ menu from the transcript. Each entry keeps
+the prompt text **and** its images, so selecting an earlier image question
+restores the attachments instead of dropping them. It reuses the same image-note
+projection as the message bubble, so an SDK resize note never returns as typed
+text, and image-only prompts appear (labelled by image count). Selection follows
+the same admission rule as history editing: a non-empty draft or pending
+attachment is left untouched. Chat file chips come back through
+`splitMessageForComposer`. Tests: `node --test lib/composer-history.test.mjs`.
+
 ## Composer clearing and history-edit admission
 
 `ChatInput.replaceMessage()` returns whether it actually restored history. A
@@ -157,14 +168,17 @@ let the button fold for the session. Searching temporarily reveals the section
 and its archived matches without changing the stored preference. The add/menu controls
 remain available while folded and reuse the existing header styling.
 
-## Project registry, ordering and archive
+## Project archive
+A project row's menu (its `…` or a right-click on the row) offers "Move to archive"; the project leaves the list for the Archive group at the bottom of the Projects pane (`components/ArchivedProjectsSection.tsx`), folded by default (`APP_PREF_KEYS.archiveExpanded`). The archive is the old "Remove project" set, keyed by project root (so all worktrees go together), held by the `lib/archived-projects.ts` store that both `SessionSidebar` and `AppShell` read; it persists as `archivedProjects` in the server's session UI state (see "Where pins and archive live" below). Archived projects unfold to show their sessions, which stay readable and can be continued, but there is no new session in one: the row has no `+`, and every new-session entry point (sidebar "New session", the row `+`, Ctrl+Alt+N, the native app menu) refuses with a notice instead of silently restoring. Restoring is explicit: the archived row's menu ("Restore to projects") or picking the folder again through "Add project" / the composer's folder picker. Archiving the selected project moves the selection to the most recent listed project. Unfolding an archived project never selects it, since selecting a project opens a new-session composer there. A search looks inside the archive and unfolds it.
 
-Adding a folder from the sidebar or composer reveals its group immediately, even before its first session. `lib/sidebar-projects-client.ts` mirrors the last server state locally and queues writes to `/api/sidebar-projects`. The server stores validated project roots, creation dates and custom order in `<agentDir>/pi-web/sidebar-projects.json`. A project keeps its group after its last session is deleted. An empty group shows “No sessions yet” and offers “Remove project,” which checks the current session catalogue before removing the registry entry. A project with sessions offers “Move to archive.”
+Single project sessions archive the same way chats do (#200): the session row's menu offers "Archive" / "Unarchive" on top-level sessions, ids are kept in the server's session UI state like every pin and archive flag (below), and an archived session leaves its project's list and the chronological view for a "Show archived (n)" fold at the end of that project. The open session stays listed where it was until the user moves away, a search lists archived sessions in place, and sending to an archived session does not restore it.
 
-Grouped view puts pinned projects first and sorts each band by creation date until the user reorders it. Pointer drag or Alt+Up/Down reorders within the same band. New projects appear before saved positions in their band. Grouped order is shared across windows through the server, while pin and archive choices live in browser storage. Timeline still sorts session families by activity.
-Archived projects move to the Archive group at the bottom of Projects (`components/ArchivedProjectsSection.tsx`), folded by default (`APP_PREF_KEYS.archiveExpanded`). Both `SessionSidebar` and `AppShell` read the project-root archive in `lib/archived-projects.ts`. An archived project's sessions can still be opened and continued. Starting a new session requires “Restore to projects” or picking the folder again. Archiving the selected project selects the first remaining active project. Unfolding an archived project leaves the current workspace selection in place. A search looks inside the archive and unfolds it.
-
-Single project sessions archive the same way chats do (#200): the session row's menu offers "Archive" / "Unarchive" on top-level sessions, ids are kept in `APP_PREF_KEYS.archivedSessions` (localStorage, so per browser like the project archive), and an archived session leaves its project's list and the chronological view for a "Show archived (n)" fold at the end of that project. The open session stays listed where it was until the user moves away, a search lists archived sessions in place, and sending to an archived session does not restore it.
+## Where pins and archive live (#272)
+Pinned and archived sessions and chats, pinned projects and archived projects are kept in `<agentDir>/pi-web-session-state.json` through upstream's `POST /api/sessions/ui-state` and `hooks/useSessionUiState.ts`, never in localStorage. The desktop webview's localStorage belongs to one `127.0.0.1:<port>` origin: `choose_port()` moves to another port whenever the last one is held (an old server still running across an upgrade), and every pin used to vanish with it. Keep it that way; `SessionSidebar.test.mjs` fails on a `setPrefJson(APP_PREF_KEYS.pinned…/archived…)`.
+- The fork sidebar keeps its own semantics on top of upstream's state: chats and project sessions share the `sessions` map (keyed by the row's session id), projects are keyed by their root (`pin-project` with `projectKey: root`; an entry another pi-web build keyed differently is matched by its `root`), and an archived session stays archived until unarchived (upstream's "returns on new activity" rule in `lib/session-tree.ts` is not used). Pin and archive exclude each other, as the shared reducer applies them.
+- Archived projects are a fork field: `archivedProjects: { <root>: { archivedAt, root } }` and the `archive-project` request in `lib/session-ui-state-shared.ts` (at most 1000 entries / 512 KiB, a project that does not fit is not stored). `lib/archived-projects.ts` is fed by the sidebar through `bindArchivedProjects()` and writes through the sidebar's queue, or posts directly while no sidebar is mounted.
+- Migration (`lib/session-ui-legacy.ts`): the sidebar reads an older build's keys (`pi-web:pinned-sessions`, `pinned-chats`, `archived-sessions`, `archived-chats`, `pinned-projects`, `archived-projects`) at mount and shows them merged with the server state, so nothing flashes. Once the hook is `synced` it sends them (pins first, then archives, so a row that was both stays archived) and removes the keys only when every write landed; a failure leaves them for the next launch. Another origin's leftover keys migrate again when that origin is used, which can bring back a pin removed elsewhere; losing pins was the worse failure.
+- Other windows: the `/api/agent/running/events` frames carry `sessionUiStateRevision` for `noteRevision()`, and a window refetches when it becomes visible.
 
 ## Plugins and skills
 - `/api/plugins` uses pi's `SettingsManager` + `DefaultPackageManager` for global/project package install, remove, update, enable, and disable. Disabling writes empty `extensions/skills/prompts/themes` arrays for that package entry.

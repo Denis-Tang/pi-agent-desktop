@@ -16,6 +16,8 @@ import { checkSidebarBreakpoint } from "./sidebar-breakpoint.mjs";
 import { checkMcpManager } from "./mcp-manager.mjs";
 import { checkMissingWorkspace, MISSING_WORKSPACE, missingWorkspaceReply } from "./missing-workspace.mjs";
 import { checkCodeBackground } from "./code-background.mjs";
+import { checkSendReply } from "./send-reply.mjs";
+import { checkThemes } from "./themes.mjs";
 import { createE2EServerEnv } from "../scripts/e2e-server-env.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -43,20 +45,7 @@ const text = (i) => `E2E message ${String(i).padStart(4, "0")}`;
 const ids = (start, end) => Array.from({ length: end - start }, (_, i) => `e${start + i}`);
 
 function message(id, parentId, role, content) {
-  return {
-    type: "message", id, parentId, timestamp,
-    message: {
-      role,
-      content,
-      ...(role === "assistant" ? {
-        stopReason: "stop",
-        usage: {
-          input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-      } : {}),
-    },
-  };
+  return { type: "message", id, parentId, timestamp, message: { role, content } };
 }
 
 const missingProject = join(agentDir, "missing-project");
@@ -218,16 +207,6 @@ try {
   assert.equal(detail.context.messages.length, 50);
   assert.equal(detail.context.hasMore, true);
   assert.ok(JSON.stringify(detail).length < 100_000, "Detail transferred unbounded history");
-  if (mode === "start") {
-    for (const [accepted, expected] of [["gzip", "gzip"], ["gzip;q=0, identity", null]]) {
-      const response = await fetch(`${base}/api/sessions/${LONG}?deferThinking=1&deferMedia=1`, {
-        headers: { "Accept-Encoding": accepted }, signal: AbortSignal.timeout(30_000),
-      });
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get("Content-Encoding"), expected);
-      assert.deepEqual((await response.json()).context.entryIds, detail.context.entryIds);
-    }
-  }
   const tail = await api(`/api/sessions/${LONG}/context?tail=50`);
   assert.deepEqual(tail.context.entryIds, ids(4950, 5000));
   assert.equal(tail.context.messages.length, 50);
@@ -409,6 +388,8 @@ try {
     page.on("request", (request) => {
       if (new URL(request.url()).pathname.endsWith("/thinking")) thinkingRequests.push(request.url());
     });
+    // Every viewport starts from the default: thinking hidden in tool steps.
+    await page.evaluate(() => localStorage.removeItem("pi-web:process-thinking"));
     await page.goto(`${base}/?session=${RICH}`, { waitUntil: "domcontentloaded" });
     await page.locator("strong").filter({ hasText: "E2E markdown" }).waitFor();
     await page.locator("pre").filter({ hasText: "console.log('E2E code');" }).waitFor();
@@ -422,6 +403,10 @@ try {
     assert.equal(await finalMessage.getByText("test/E2E Model", { exact: true }).count(), 1);
     assert.equal(thinkingRequests.length, 0);
     await processDetails.click();
+    // The step that calls bash hides its thinking until asked; the answer's two stay.
+    assert.equal(await thinking.count(), 2, "A tool step's thinking is hidden by default");
+    assert.equal(await page.getByText("E2E intermediate reasoning", { exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Show thinking", exact: true }).click();
     assert.equal(await thinking.count(), 3);
     assert.equal(await thinking.last().innerText(), "E2E final reasoning");
     assert.equal(thinkingRequests.length, 0);
@@ -430,7 +415,8 @@ try {
       await page.getByText(text, { exact: false }).waitFor();
     }
     assert.equal(thinkingRequests.length, 3);
-    const processText = await processDetails.locator("..").innerText();
+    // The whole Process details block (its header row now also holds the thinking switch).
+    const processText = await page.locator(".process-details").filter({ has: processDetails }).innerText();
     assert.ok(processText.indexOf("E2E intermediate reasoning") < processText.indexOf("echo E2E tool output"));
     assert.ok(processText.indexOf("echo E2E tool output") < processText.indexOf("E2E follow-up reasoning"));
     assert.ok(processText.indexOf("E2E follow-up reasoning") < processText.indexOf("E2E process note"));
@@ -566,6 +552,8 @@ try {
     page = undefined;
   }
   await checkMissingWorkspace(browser, base, missingProject);
+  await checkThemes({ browser, base });
+  await checkSendReply(browser, base, { agentDir, cwd: project });
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

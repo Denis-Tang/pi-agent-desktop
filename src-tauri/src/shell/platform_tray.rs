@@ -98,8 +98,8 @@ fn quit_application_on_main_thread(app: &AppHandle) {
 #[cfg(target_os = "linux")]
 fn linux_tray_icon(icon: &tauri::image::Image<'_>) -> ksni::Icon {
     let mut data = Vec::with_capacity(icon.rgba().len());
-    for [r, g, b, a] in icon.rgba().as_chunks::<4>().0 {
-        data.extend_from_slice(&[*a, *r, *g, *b]);
+    for rgba in icon.rgba().chunks_exact(4) {
+        data.extend_from_slice(&[rgba[3], rgba[0], rgba[1], rgba[2]]);
     }
 
     ksni::Icon {

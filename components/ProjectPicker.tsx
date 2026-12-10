@@ -13,7 +13,7 @@ interface ProjectPickerProps {
   selectedCwd: string | null;
   selectedProject: string | null;
   homeDir: string;
-  onSelectCwd: (cwd: string, projectRoot?: string) => void;
+  onSelectCwd: (cwd: string) => void;
   /** "block" fills its container (sidebar empty state); "inline" is a compact toolbar trigger. */
   variant?: "block" | "inline";
   disabled?: boolean;
@@ -59,27 +59,6 @@ export function shouldShowProjectFilter(recentProjects: string[]): boolean {
 
 /** Open the desktop folder dialog and return the server-validated project path. */
 export async function selectProjectDirectoryNative(selectedCwd: string | null, homeDir: string): Promise<string | null> {
-  const selection = await validateNativeSelection(selectedCwd, homeDir);
-  return selection?.cwd ?? null;
-}
-
-export interface ProjectDirectorySelection {
-  cwd: string;
-  projectRoot: string;
-  projectKey: string;
-}
-
-type ValidatedCwd = { cwd?: string; projectRoot?: string | null; projectKey?: string | null; error?: string };
-
-export async function selectProjectSelectionNative(selectedCwd: string | null, homeDir: string): Promise<ProjectDirectorySelection | null> {
-  const selection = await validateNativeSelection(selectedCwd, homeDir);
-  if (!selection) return null;
-  const { cwd, projectRoot, projectKey } = selection;
-  if (!projectRoot || !projectKey) throw new Error("Choose a project folder outside the chat workspace");
-  return { cwd, projectRoot, projectKey };
-}
-
-async function validateNativeSelection(selectedCwd: string | null, homeDir: string) {
   const path = await selectDirectoryNative(selectedCwd ?? (homeDir || undefined));
   if (path === null) return null;
 
@@ -88,11 +67,11 @@ async function validateNativeSelection(selectedCwd: string | null, homeDir: stri
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ cwd: path }),
   });
-  const data = await res.json().catch(() => ({})) as ValidatedCwd;
+  const data = await res.json().catch(() => ({})) as { cwd?: string; error?: string };
   if (!res.ok || data.error) {
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }
-  return { ...data, cwd: data.cwd ?? path };
+  return data.cwd ?? path;
 }
 
 export function ProjectPicker({ recentProjects, selectedCwd, selectedProject, homeDir, onSelectCwd, variant = "block", disabled }: ProjectPickerProps) {
@@ -135,16 +114,12 @@ export function ProjectPicker({ recentProjects, selectedCwd, selectedProject, ho
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cwd: path }),
       });
-      const data = await res.json().catch(() => ({})) as ValidatedCwd;
+      const data = await res.json().catch(() => ({})) as { cwd?: string; error?: string };
       if (!res.ok || data.error) {
         setCustomPathError(data.error ?? `HTTP ${res.status}`);
         return false;
       }
-      if (data.projectRoot === null) {
-        setCustomPathError(t("sidebar.projectFolderRequired"));
-        return false;
-      }
-      onSelectCwd(data.cwd ?? path, data.projectRoot ?? data.cwd ?? path);
+      onSelectCwd(data.cwd ?? path);
       closeDropdown();
       return true;
     } catch (e) {
@@ -153,7 +128,7 @@ export function ProjectPicker({ recentProjects, selectedCwd, selectedProject, ho
     } finally {
       setCustomPathValidating(false);
     }
-  }, [customPathValidating, onSelectCwd, closeDropdown, t]);
+  }, [customPathValidating, onSelectCwd, closeDropdown]);
 
   const handleCustomPathClick = useCallback(async () => {
     if (!isTauriDesktop()) {
@@ -168,9 +143,9 @@ export function ProjectPicker({ recentProjects, selectedCwd, selectedProject, ho
     // path browser (users should retry the native picker or see the error).
     try {
       setCustomPathError(null);
-      const selection = await selectProjectSelectionNative(selectedCwd, homeDir);
-      if (!selection) return;
-      onSelectCwd(selection.cwd, selection.projectRoot);
+      const path = await selectProjectDirectoryNative(selectedCwd, homeDir);
+      if (path === null) return;
+      onSelectCwd(path);
       closeDropdown();
     } catch (e) {
       setCustomPathError(e instanceof Error ? e.message : String(e));

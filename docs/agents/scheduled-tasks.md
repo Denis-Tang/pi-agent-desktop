@@ -26,11 +26,15 @@ Design record: [ADR 0007](../adr/0007-scheduled-tasks.md). Full spec and impleme
   row, `runNow()`. `runner.ts` runs one task: starts a session, tags it, names it, sends the
   prompt and waits for `prompt_done`; a model error in the last reply fails the run, a manual Stop
   does not count against the task, and a run past its time limit is aborted.
-- The time limit starts before session creation and includes naming and prompt preflight.
-  A session created after the deadline is aborted without submitting its prompt.
 - `cron.ts` wraps croner. croner works in whole seconds and leaves out a slot equal to the
   reference time, so `previousCronRun()` looks one second ahead. Only five-field expressions
   are accepted, and runs must be at least 5 minutes apart.
+- DST: a local time skipped by spring-forward runs once at the shifted instant (merged with a
+  slot already there), and a repeated local time runs once. croner 10.0.1's `nextRuns()` lists
+  the merged instant twice, its `nextRun()` from inside a repeated hour can go back before
+  `from`, and its backward search can land after the reference, so every helper in `cron.ts`
+  goes through `nextSlot()` and treats `previousRuns()` as a hint checked against it. Do not
+  call croner's `nextRuns()` / `previousRuns()` directly.
 - Errors in the reader's language: a validation error carries `key` and `params` (`scheduled.error.*`)
   and the API returns them; a run's own errors carry `errorCode` / `errorParams` (`RunErrorCode`:
   `time-limit`, `interrupted`, `stopped`, `cwd-missing`), turned into text by `describeRunError()`

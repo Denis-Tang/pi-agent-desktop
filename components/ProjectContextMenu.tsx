@@ -245,8 +245,6 @@ interface ProjectContextMenuProps {
   onReveal: () => void;
   /** The project sits in the Archive group: the menu is Restore + Reveal. */
   archived?: boolean;
-  isEmpty?: boolean;
-  onRemove?: () => void;
   onArchive: () => void;
   onRestore: () => void;
   /** S2: the project sits above the others while pinned. */
@@ -272,7 +270,7 @@ export function ProjectContextMenuPanel({
   fetching, worktreeBusy, worktreeError, confirmRemove, newBranch,
   canReveal, revealLabel, projectRevealError, t,
   onShowBranches, onShowWorktrees, onShowNewWorktree, onBackToActions, onOpenTerminal, onReveal, archived = false, onArchive, onRestore,
-  pinned = false, onTogglePin, isEmpty = false, onRemove, deleteSessionsCount = 0, onDeleteSessions,
+  pinned = false, onTogglePin, deleteSessionsCount = 0, onDeleteSessions,
   onSwitchBranch, onFetch, onSelectWorktree, onRequestRemove, onConfirmRemove, onCancelRemove,
   onNewBranchChange, onCreateWorktree,
   onClose = () => {},
@@ -347,8 +345,8 @@ export function ProjectContextMenuPanel({
             {t(pinned ? "sidebar.unpinProject" : "sidebar.pinProject")}
           </button>
         )}
-        <button type="button" role="menuitem" onClick={isEmpty ? onRemove : onArchive}>
-          {t(isEmpty ? "sidebar.removeProject" : "sidebar.archiveProject")}
+        <button type="button" role="menuitem" onClick={onArchive}>
+          {t("sidebar.archiveProject")}
         </button>
         {onDeleteSessions && deleteSessionsCount > 0 && (
           <button type="button" role="menuitem" className="is-danger" onClick={onDeleteSessions}>

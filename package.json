@@ -44,7 +44,8 @@
     "start:lan": "node scripts/lan-server.mjs start",
     "desktop:dev": "node scripts/desktop-dev.mjs --config src-tauri/tauri.dev.conf.json",
     "desktop:prepare": "node scripts/prepare-desktop.mjs",
-    "desktop:build": "npm run desktop:prepare && tauri build --config src-tauri/tauri.local.conf.json",
+    "desktop:build": "npm run desktop:prepare && tauri build",
+    "desktop:release": "node scripts/desktop-release-windows.mjs",
     "release:manifest": "node scripts/write-component-versions.mjs",
     "release:verify": "node scripts/verify-release-components.mjs",
     "drift": "node scripts/measure-fork-drift.mjs",
@@ -53,9 +54,7 @@
     "desktop:verify": "node scripts/verify-packaged-codemode.mjs && node scripts/verify-packaged-terminal.mjs",
     "test:release-tools": "node --test scripts/*.test.mjs",
     "check:deps": "node scripts/check-installed-deps.mjs",
-    "check:contracts": "node scripts/check-api-contracts.mjs",
-    "agent:doctor": "node scripts/agent-doctor.mjs",
-    "verify:copy": "node e2e/verify-copy.mjs",
+    "sync": "node scripts/sync-main.mjs",
     "relay:shell": "node scripts/build-relay-shell.mjs",
     "pretest": "npm run check:deps",
     "test": "node --experimental-strip-types --test --test-concurrency=4 \"app/**/*.test.mjs\" \"lib/**/*.test.mjs\" \"scripts/**/*.test.mjs\" \"components/**/*.test.mjs\" \"hooks/**/*.test.mjs\" \"relay/**/*.test.mjs\" \"relay-shell/**/*.test.mjs\" \"public/**/*.test.mjs\"",
@@ -64,17 +63,17 @@
     "release": "npm version patch --no-git-tag-version && npm run build && npm publish --access public",
     "postinstall": "node bin/prepare-terminal.js",
     "test:terminal": "node e2e/terminal.mjs",
-    "test:e2e": "node e2e/conversation-navigator.mjs && node e2e/chat-prompt-anchor.mjs && node e2e/composer-outbox.mjs && node e2e/option-controls.mjs && node e2e/appearance.mjs && node e2e/settings-controls.mjs && node e2e/fonts.mjs && node e2e/terminal-theme.mjs && node e2e/terminal-settings.mjs && node e2e/session-delete.mjs && node e2e/sidebar-menu-placement.mjs && node e2e/streaming-markdown.mjs && node e2e/stream-preview.mjs && node e2e/title-feedback.mjs && node e2e/run.mjs"
+    "test:e2e": "node e2e/conversation-navigator.mjs && node e2e/chat-prompt-anchor.mjs && node e2e/chat-scroll-tail.mjs && node e2e/composer-outbox.mjs && node e2e/option-controls.mjs && node e2e/appearance.mjs && node e2e/settings-controls.mjs && node e2e/plugin-discovery.mjs && node e2e/fonts.mjs && node e2e/terminal-theme.mjs && node e2e/terminal-settings.mjs && node e2e/session-delete.mjs && node e2e/sidebar-menu-placement.mjs && node e2e/streaming-markdown.mjs && node e2e/stream-preview.mjs && node e2e/title-feedback.mjs && node e2e/conversation-find.mjs && node e2e/long-paste.mjs && node e2e/user-image-display.mjs && node e2e/pdf-page-fragment.mjs && node e2e/run.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "1.5.2",
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-codemode": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
-    "@earendil-works/pi-mcp": "1.5.2",
-    "@earendil-works/pi-schema": "1.5.2",
-    "@earendil-works/pi-telemetry": "1.5.2",
-    "@earendil-works/pi-tui": "1.5.2",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
+    "@earendil-works/pi-telemetry": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@radix-ui/react-select": "^2.3.8",
     "@tauri-apps/api": "^2.12.1",
     "@tauri-apps/plugin-autostart": "^2.7.0",
@@ -86,6 +85,7 @@
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "croner": "^10.0.1",
+    "diagrammatic": "0.0.4",
     "js-yaml": "^5.4.2",
     "mammoth": "^1.12.0",
     "next": "16.4.6",
@@ -117,6 +117,7 @@
     "esbuild": "0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "fast-check": "4.11.0",
     "jiti": "^2.7.0",
     "katex": "^0.19.0",
     "mermaid": "^11.16.1",
@@ -134,12 +135,15 @@
     "sucrase": "3.35.1",
     "tailwindcss": "^4.2.2",
     "typescript": "^5",
-    "ws": "8.22.0"
+    "ws": "8.23.1"
   },
   "overrides": {
     "katex": "$katex",
     "mammoth": {
       "argparse": "^2.0.1"
+    },
+    "@earendil-works/pi-coding-agent": {
+      "minimatch": "11.0.10"
     }
   }
 }
