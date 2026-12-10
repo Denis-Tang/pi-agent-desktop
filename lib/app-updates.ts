@@ -36,13 +36,15 @@ export const APP_UPDATE_PROJECTS: readonly AppUpdateProject[] = [
   {
     id: "pi-agent-desktop",
     name: APP_DISTRIBUTION_NAME,
-    repository: "abcwyc/pi-agent-desktop",
+    // Fork: installers come from Denis-Tang/pi-agent-desktop (see FORK.md).
+    repository: "Denis-Tang/pi-agent-desktop",
     currentVersion: APP_VERSION,
   },
 ];
 
 function parseVersion(value: string): ParsedVersion | null {
-  const display = value.trim().replace(/^v/i, "");
+  // Fork: release tags are `desktop-v<version>` (see FORK.md).
+  const display = value.trim().replace(/^(?:desktop-)?v/i, "");
   const match = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(display);
   if (!match) return null;
 
