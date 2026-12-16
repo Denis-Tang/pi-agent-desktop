@@ -74,6 +74,7 @@ import { providerBadgeLabel } from "./enabled-models-helpers";
 import { OAuthPastePanel } from "./OAuthPastePanel";
 import { ProviderIcon } from "./ProviderIcon";
 import { ProviderUsageSummary } from "./ProviderUsageSummary";
+import { AtelierIcon } from "./AtelierIcon";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -316,19 +317,7 @@ function SecretTextInput({
           justifyContent: "center",
         }}
       >
-        {visible ? (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20C7 20 2.73 16.89 1 12a18.45 18.45 0 0 1 5.06-6.94" />
-            <path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c5 0 9.27 3.11 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-            <path d="M14.12 14.12A3 3 0 0 1 9.88 9.88" />
-            <path d="M1 1l22 22" />
-          </svg>
-        ) : (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12Z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-        )}
+        <AtelierIcon kind={visible ? "eyeOff" : "eye"} size={14} />
       </button>
     </div>
   );
@@ -655,7 +644,7 @@ type ThinkingLevel = typeof THINKING_LEVELS[number];
 const LEVEL_COLORS: Record<ThinkingLevel, string> = {
   off:     "var(--text-dim)",
   minimal: "#6b7280",
-  low:     "#60a5fa",
+  low:     "var(--text-muted)",
   medium:  "#a78bfa",
   high:    "#f472b6",
   xhigh:   "#fb923c",
@@ -855,7 +844,9 @@ function HeaderListEditor({ headers, onChange }: {
             aria-label={t("models.headerName")} placeholder="Header-Name" style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
           <input value={row.value} onChange={(e) => setEntry(row.id, { value: e.target.value })}
             aria-label={t("models.headerValue")} placeholder="value" style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
-          <button aria-label={t("models.removeHeader")} onClick={() => removeEntry(row.id)} style={rowBtnStyle}>✕</button>
+          <button aria-label={t("models.removeHeader")} onClick={() => removeEntry(row.id)} style={rowBtnStyle}>
+            <AtelierIcon kind="close" size={11} style={{ verticalAlign: "middle" }} />
+          </button>
         </div>
       ))}
       <button onClick={() => setRows((current) => [
@@ -1205,11 +1196,7 @@ function ModelDetail({
             title={t("i18n.testConnection")}
             className={testState.phase === "success" ? "is-success" : undefined}
           >
-            {testState.phase === "success" && (
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
+            {testState.phase === "success" && <AtelierIcon kind="check" size={12} />}
              {testState.phase === "testing" ? t("i18n.checking") : testState.phase === "success" ? t("common.ok") : t("i18n.test")}
           </ConfigButton>
           <ConfigButton variant="danger" size="small" onClick={onDelete}>{t("i18n.remove")}</ConfigButton>
@@ -1365,20 +1352,11 @@ function ModelDetail({
               {advancedSummary}
             </span>
           </span>
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+          <AtelierIcon
+            kind="down"
+            size={16}
             style={{ color: "var(--text-dim)", transform: advancedOpen ? "rotate(180deg)" : "none", transition: "transform var(--dur-base) var(--ease-native)" }}
-          >
-            <polyline points="6 9 12 15 18 9" />
-          </svg>
+          />
         </button>
 
         {advancedOpen && (
@@ -1846,11 +1824,7 @@ function ApiKeyDetail({ provider, onRefresh, enabledModels, contextSettings }: {
             display: "flex", alignItems: "center", gap: 5,
           }}
         >
-          {savedOk && (
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-          )}
+          {savedOk && <AtelierIcon kind="check" size={12} />}
            {savedOk ? t("i18n.saved") : saving ? t("i18n.saving") : t("i18n.save")}
         </button>
       </div>
@@ -1933,9 +1907,7 @@ function AddProviderPicker({
       <div style={{ width: 820, maxWidth: "calc(100% - 48px)", maxHeight: "calc(100% - 48px)", minHeight: 0, background: "var(--bg)", border: "var(--hairline) solid var(--border)", borderRadius: "var(--radius-lg)", display: "flex", flexDirection: "column", boxShadow: "var(--shadow-dialog)", overflow: "hidden" }}>
         {/* Search */}
         <div style={{ padding: "10px 14px", borderBottom: "var(--hairline) solid var(--border)", flexShrink: 0, display: "flex", alignItems: "center", gap: 8 }}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-dim)", flexShrink: 0 }}>
-            <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
+          <AtelierIcon kind="search" size={14} style={{ color: "var(--text-dim)", flexShrink: 0 }} />
           <input
             ref={inputRef}
             value={search}
@@ -1966,9 +1938,7 @@ function AddProviderPicker({
                      <div style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)", marginTop: 2 }}>{t("i18n.customEndpoint")}</div>
                   </div>
                   <span style={{ width: 26, height: 26, borderRadius: "var(--radius-sm)", background: "var(--bg-hover)", border: "1px dashed var(--border)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-dim)" }}>
-                      <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-                    </svg>
+                    <AtelierIcon kind="plus" size={14} style={{ color: "var(--text-dim)" }} />
                   </span>
                 </button>
               )}
@@ -2517,13 +2487,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onOpenMcp 
                       onClick={() => setSelection({ type: "provider", name: pName })}
                       active={isProviderSelected}
                     >
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-dim)", flexShrink: 0 }}>
-                        <rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" />
-                        <line x1="9" y1="1" x2="9" y2="4" /><line x1="15" y1="1" x2="15" y2="4" />
-                        <line x1="9" y1="20" x2="9" y2="23" /><line x1="15" y1="20" x2="15" y2="23" />
-                        <line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" />
-                        <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
-                      </svg>
+                      <AtelierIcon kind="model" size={12} style={{ color: "var(--text-dim)", flexShrink: 0 }} />
                       <ConfigSidebarText className="is-grow">
                         {customProviderLabel(pName, pData)}
                       </ConfigSidebarText>
@@ -2560,7 +2524,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onOpenMcp 
                              {m.id || t("i18n.newModel")}
                           </ConfigSidebarText>
                           {m.reasoning && (
-                            <span style={{ fontSize: "var(--fs-micro)", padding: "1px 4px", background: "rgba(99,102,241,0.12)", color: "rgba(99,102,241,0.8)", borderRadius: "var(--radius-xs)", flexShrink: 0 }}>T</span>
+                            <span style={{ fontSize: "var(--fs-micro)", padding: "1px 4px", background: "var(--accent-soft)", color: "var(--text-muted)", borderRadius: "var(--radius-xs)", flexShrink: 0 }}>T</span>
                           )}
                           {overriddenIds.has(m.id.trim()) && (
                             <span className="models-sidebar-override-badge" title={t("models.overrideBadgeTitle")}>{t("models.overrideBadge")}</span>
@@ -2599,9 +2563,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onOpenMcp 
                     active={selection?.type === "nonchat"}
                     onClick={() => setSelection({ type: "nonchat" })}
                   >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-dim)", flexShrink: 0 }}>
-                      <rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21" />
-                    </svg>
+                    <AtelierIcon kind="picture" size={12} style={{ color: "var(--text-dim)", flexShrink: 0 }} />
                     <ConfigSidebarText className="is-grow">{t("models.nonChatTitle")}</ConfigSidebarText>
                   </ConfigSidebarItem>
                 </>
@@ -2635,12 +2597,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onOpenMcp 
             disabled={saving || savedOk || loadError !== null}
             className={savedOk ? "is-success" : undefined}
           >
-            {savedOk && (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-                className="config-button-success-icon">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
+            {savedOk && <AtelierIcon kind="check" size={14} className="config-button-success-icon" />}
              <span>{savedOk ? t("i18n.saved") : saving ? t("i18n.saving") : t("i18n.save")}</span>
           </ConfigButton>
         </ConfigFooter>

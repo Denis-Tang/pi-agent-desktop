@@ -1,6 +1,7 @@
 "use client";
 
 import { useI18n } from "@/hooks/useI18n";
+import { AtelierIcon } from "./AtelierIcon";
 
 /** Formats reported errors for a fix request: one per line, fenced so markup in them stays literal. */
 export function formatPreviewErrors(errors: readonly string[]): string {
@@ -29,10 +30,7 @@ export function HtmlPreviewErrorBar({
   const more = errors.length - 1;
   return (
     <div className="html-preview-error-bar" role="alert">
-      <svg className="html-preview-error-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
-        <path d="M12 9v4M12 17h.01" />
-      </svg>
+      <AtelierIcon kind="warning" size={14} className="html-preview-error-icon" />
       <span className="html-preview-error-text">
         <span className="html-preview-error-title">{t("preview.errorTitle")}</span>
         <span className="html-preview-error-detail" title={errors.join("\n")}>
@@ -52,9 +50,7 @@ export function HtmlPreviewErrorBar({
         title={t("preview.dismissError")}
         aria-label={t("preview.dismissError")}
       >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-          <path d="M6 6l12 12M18 6 6 18" />
-        </svg>
+        <AtelierIcon kind="close" size={12} />
       </button>
     </div>
   );

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
+import { AtelierIcon } from "./AtelierIcon";
 import { useI18n } from "@/hooks/useI18n";
 import type {
   SkillContentResponse,
@@ -251,7 +252,7 @@ function SkillDetail({
             className="skill-source-link"
           >
             <span className="skill-source-link-text">
-              {skill.install.skillsShUrl.replace(/^https?:\/\//, "")} ↗
+              {skill.install.skillsShUrl.replace(/^https?:\/\//, "")} <AtelierIcon kind="external" size={12} />
             </span>
           </a>
         </ConfigField>
@@ -589,7 +590,7 @@ function AddSkillPanel({
                           textDecoration: "none",
                         }}
                       >
-                        skills.sh ↗
+                        skills.sh <AtelierIcon kind="external" size={12} />
                       </a>
                     )}
                   </div>
@@ -611,7 +612,7 @@ function AddSkillPanel({
                   }}
                 >
                   {isInstalled
-                     ? `✓ ${t("i18n.installed")}`
+                    ? <><AtelierIcon kind="check" size={12} /> {t("i18n.installed")}</>
                     : isInstalling
                        ? t("i18n.installing")
                        : t("i18n.install")}
@@ -968,7 +969,7 @@ export function SkillsConfig({
                           if (status?.state !== "update-available") return null;
                           return (
                             <span title={t("i18n.updateAvailable")} className="skill-update-indicator">
-                              ↑
+                              <AtelierIcon kind="up" size={12} />
                             </span>
                           );
                         })()}

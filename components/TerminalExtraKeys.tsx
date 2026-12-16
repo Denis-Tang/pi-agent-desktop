@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useSyncExternalStore, type PointerEvent } from "react";
+import { AtelierIcon } from "./AtelierIcon";
 import { useI18n } from "@/hooks/useI18n";
 import {
   TERMINAL_EXTRA_KEY_ROWS,
@@ -10,9 +11,11 @@ import {
   type TerminalModifiers,
 } from "@/lib/terminal-extra-keys";
 
-const KEY_LABELS: Record<TerminalExtraKey | TerminalModifier, string> = {
-  Escape: "ESC", "/": "/", "-": "-", Home: "HOME", ArrowUp: "↑", End: "END", PageUp: "PGUP",
-  Tab: "TAB", ctrl: "CTRL", alt: "ALT", ArrowLeft: "↓", ArrowDown: "↓", ArrowRight: "↑", PageDown: "PGDN",
+const KEY_LABELS: Record<TerminalExtraKey | TerminalModifier, React.ReactNode> = {
+  Escape: "ESC", "/": "/", "-": "-", Home: "HOME", End: "END", PageUp: "PGUP",
+  Tab: "TAB", ctrl: "CTRL", alt: "ALT", PageDown: "PGDN",
+  ArrowLeft: <AtelierIcon kind="back" />, ArrowRight: <AtelierIcon kind="forward" />,
+  ArrowUp: <AtelierIcon kind="send" />, ArrowDown: <AtelierIcon kind="send" style={{ transform: "rotate(180deg)" }} />,
 };
 
 const KEY_NAMES: Partial<Record<TerminalExtraKey, string>> = {
@@ -102,7 +105,7 @@ export function TerminalExtraKeys({ modifiers, onKey, onToggleModifier }: Props)
             onMouseDown={(event) => event.preventDefault()}
             onContextMenu={(event) => event.preventDefault()}
           >
-            {key === "ArrowLeft" || key === "ArrowRight" ? <span className="is-rotated">{KEY_LABELS[key]}</span> : KEY_LABELS[key]}
+            {KEY_LABELS[key]}
           </button>
         );
       })}

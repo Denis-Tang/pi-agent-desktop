@@ -61,7 +61,7 @@ test("Settings › MCP works without a project, and only project sections fall b
   assert.doesNotMatch(panelSource, /section !== "skills" && section !== "agents"/);
   assert.doesNotMatch(shellSource, /section !== "models"/);
   // Its own glyph, not the Plugins fallback.
-  assert.match(panelSource, /if \(section === "mcp"\) return <svg \{\.\.\.common\}>/);
+  assert.match(panelSource, /mcp: "mcp"/);
   for (const messages of [enMessages, zhMessages]) {
     assert.equal(messages["settings.mcp"], "MCP");
   }
@@ -232,15 +232,13 @@ test("labels agent profiles as sub-agents", () => {
 });
 
 test("uses the child-session robot glyph for the sub-agents tab", () => {
-  const robotGlyph = /<rect x="5" y="7" width="14" height="11" rx="2" \/>\s*<path d="M9 11h\.01M15 11h\.01M9 15h6M12 7V4M10 4h4" \/>/;
-  assert.match(panelSource, robotGlyph);
-  assert.match(sidebarSource, robotGlyph);
-  assert.match(panelSource, /section === "agents"[\s\S]*?className="settings-section-icon is-agent"/);
-  assert.match(cssSource, /\.settings-section-icon\.is-agent \{[\s\S]*?transform: scale\(1\.25\)/);
+  assert.match(panelSource, /agents: "agent"/);
+  assert.match(sidebarSource, /isSubagentChild \? \(\s*<AtelierIcon\s+kind="agent"/);
+  assert.match(panelSource, /<AtelierIcon\s+kind=\{SETTINGS_SECTION_ICONS\[section\]\}\s+size=\{size\}/);
 });
 
 test("uses the compact controls glyph for General", () => {
-  assert.match(panelSource, /section === "general"[\s\S]*?<path d="M20 7h-9M14 17H5" \/>[\s\S]*?<circle cx="7" cy="7" r="3" \/>[\s\S]*?<circle cx="17" cy="17" r="3" \/>/);
+  assert.match(panelSource, /general: "sliders"/);
 });
 
 test("keeps password authentication to one login field and one settings action", () => {
@@ -274,4 +272,15 @@ test("lists the sections in a left pane on every desktop platform, icons only in
   // One tab stop; arrow keys, Home and End move within the list.
   assert.match(panelSource, /tabIndex=\{selected \? 0 : -1\}/);
   assert.match(panelSource, /onKeyDown=\{moveSectionFocus\}/);
+});
+
+test("no way out of Settings dismisses it while a desktop update installs", () => {
+  // The update relaunches the app; closing Settings mid-install left the user with
+  // no progress and no error. The guard sits in onClose itself, so the × button,
+  // Escape, the backdrop and every embedded panel's Close all go through it.
+  const panel = panelSource.slice(panelSource.indexOf("export function SettingsPanel("));
+  assert.match(panel, /const onClose = useCallback\(\(\) => \{\s*if \(busy\) return;\s*dropHistory\(\);\s*closeSettings\(\);\s*\}, \[busy, closeSettings, dropHistory\]\);/);
+  assert.equal(panel.match(/closeSettings\(/g).length, 1, "close Settings only through onClose");
+  assert.match(panel, /onBusyChange=\{setBusy\}/);
+  assert.match(panelSource, /<AppUpdatesSection onBusyChange=\{onBusyChange\} \/>/);
 });

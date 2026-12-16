@@ -97,6 +97,21 @@ try {
         };
         return {expected:getComputedStyle(main).backgroundColor,actual:[...el.querySelectorAll('.settings-general,.config-panel-surface,.config-sidebar,.config-detail,.config-footer')].map(effective)};
       });
+      const paints = await host.evaluate(el => {
+        const probe = document.createElement('span');
+        el.append(probe);
+        const colors = ['--menu-selection-color', '--focus-ring', '--selection', '--info', '--settings-control-on', '--settings-control-knob-on'].map(token => {
+          probe.style.color = `var(${token})`;
+          return [token, getComputedStyle(probe).color];
+        });
+        probe.remove();
+        return colors;
+      });
+      for (const [token, color] of paints) {
+        const rgb = color.match(/\d+/g).slice(0, 3).map(Number);
+        assert.ok(Math.max(...rgb) - Math.min(...rgb) <= 3, `${theme}/${section} ${token}: ${color} must be neutral`);
+      }
+      assert.notEqual(paints[4][1], paints[5][1], 'checked switch must keep a contrasting knob');
       assert.ok(surfaces.actual.length>0);
       for(const color of surfaces.actual)assert.equal(color,surfaces.expected,`${section} content, sidebar and footer must share General/Appearance's surface`);
       if(theme==='light')assert.equal(surfaces.expected,'rgb(255, 255, 255)');

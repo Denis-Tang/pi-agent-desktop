@@ -1,29 +1,37 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  fetchRecentReleases,
-  nextDesktopVersion,
-  normalizeVersion,
+  cargoVersionPattern,
+  compareVersions,
+  createComponentManifest,
+  desktopLockVersionPattern,
+  desktopReleaseTag,
+  desktopVersionPaths,
+  readLocalDesktopVersionFiles,
+  readLocalUpstreamVersions,
   rootDir,
 } from "./release-components.mjs";
 
-const packagePath = join(rootDir, "src-tauri", "pi-agent-desktop-package.json");
-const cargoPath = join(rootDir, "src-tauri", "Cargo.toml");
-const lockPath = join(rootDir, "src-tauri", "Cargo.lock");
-const desktopPackage = JSON.parse(await readFile(packagePath, "utf8"));
-const current = normalizeVersion(desktopPackage.version);
-const released = await fetchRecentReleases("abcwyc/pi-agent-desktop", { allowMissing: true });
-const next = nextDesktopVersion(current, released.map((release) => release.version));
+const [next, ...extra] = process.argv.slice(2);
+if (extra.length) throw new Error("Usage: node scripts/bump-pi-agent-desktop-version.mjs [new-version]");
+const { desktopPackage, cargo, lock } = await readLocalDesktopVersionFiles();
+const current = desktopPackage.version;
 
-desktopPackage.version = next;
-await writeFile(packagePath, `${JSON.stringify(desktopPackage, null, 2)}\n`);
+// Component sync calls this without arguments: it can refresh pi and pi-web,
+// but only an explicit version can advance the desktop release.
+if (next === undefined) {
+  console.log(`Pi Agent ${current} unchanged; pass an explicit version to bump it.`);
+} else {
+  const tag = desktopReleaseTag(next);
+  if (compareVersions(next, current) <= 0) throw new Error(`Pi Agent ${next} must be newer than ${current}.`);
 
-const cargo = await readFile(cargoPath, "utf8");
-await writeFile(cargoPath, cargo.replace(/^(version\s*=\s*")[^"]+("\s*)$/m, `$1${next}$2`));
-
-const lock = await readFile(lockPath, "utf8");
-await writeFile(
-  lockPath,
-  lock.replace(/(name = "pi-agent-desktop"\nversion = ")[^"]+("\n)/, `$1${next}$2`),
-);
-console.log(`pi-agent-desktop ${current} -> ${next}`);
+  const upstream = await readLocalUpstreamVersions();
+  const manifest = createComponentManifest({ "pi-agent-desktop": next, ...upstream });
+  const setVersion = (_match, prefix, _previous, suffix) => `${prefix}${next}${suffix}`;
+  const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+  await writeFile(desktopVersionPaths.package, json({ ...desktopPackage, version: next }));
+  await writeFile(desktopVersionPaths.cargo, cargo.replace(cargoVersionPattern, setVersion));
+  await writeFile(desktopVersionPaths.lock, lock.replace(desktopLockVersionPattern, setVersion));
+  await writeFile(join(rootDir, "src-tauri", "resources", "component-versions.json"), json(manifest));
+  console.log(`Pi Agent ${current} -> ${next} (${tag})`);
+}

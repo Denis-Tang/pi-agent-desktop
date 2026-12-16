@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "appVersion": "0.9.1",
+  "appVersion": "1.0.3",
   "components": [
     {
       "id": "pi-agent-desktop",
-      "repository": "abcwyc/pi-agent-desktop",
-      "version": "0.9.1"
+      "repository": "Denis-Tang/pi-agent-desktop",
+      "version": "1.0.3"
     },
     {
       "id": "pi",

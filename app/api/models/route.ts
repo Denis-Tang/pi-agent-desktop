@@ -18,39 +18,47 @@ import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { providerDisplayNames, rememberProviderModels, withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { inferRemovedWorktree } from "@/lib/worktree";
 import { cwdMissingBody } from "@/lib/missing-cwd";
+import { cloudCwdIdentity, isCloudCwd } from "@/lib/cloud-cwd";
+import { createCloudModelServices } from "@/lib/cloud-models";
 
 export const dynamic = "force-dynamic";
 
-async function loadModels(cwd: string): Promise<ModelsData> {
-  const nameMap = new Map<string, string>();
-  let modelList: { id: string; name: string; provider: string; providerName: string }[] = [];
-  let defaultModel: { provider: string; modelId: string } | null = null;
-  const thinkingLevels: Record<string, string[]> = {};
-  const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
-
-  const agentDir = getAgentDir();
+function loadLocalModelServices(cwd: string, agentDir: string) {
   // Gate untrusted project extensions: enumerating models still imports and
   // runs a repository's .pi/extensions factories, so honor project trust here
   // too (see lib/project-trust.ts, #236).
   const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
-  const services = await createAgentSessionServices({
+  return createAgentSessionServices({
     cwd,
     agentDir,
     resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
     ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
   });
-  const modelError = services.modelRuntime.getError();
+}
+
+async function loadModels(cwd: string | null, agentDir: string): Promise<ModelsData> {
+  const nameMap = new Map<string, string>();
+  let defaultModel: { provider: string; modelId: string } | null = null;
+  const thinkingLevels: Record<string, string[]> = {};
+  const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
+
+  const cloud = cwd === null;
+  const services = cloud ? await createCloudModelServices(agentDir) : await loadLocalModelServices(cwd, agentDir);
+  const { modelRuntime } = services;
+  const modelError = modelRuntime.getError();
   const settings: SettingsManager = services.settingsManager;
-  await rememberProviderModels(services.modelRuntime);
+  if (!cloud) await rememberProviderModels(modelRuntime);
   // `enabledModels` supports globs and fuzzy patterns, so resolve it the same
   // way the CLI does instead of comparing pattern strings literally (#307).
   const scope = await resolveVisibleModels(
-    withDeferredProviderModels(services.modelRuntime),
+    cloud ? modelRuntime : withDeferredProviderModels(modelRuntime),
     settings.getEnabledModels(),
   );
   const { visible, thinkingLevelPins, warnings } = scope;
-  const providerNames = providerDisplayNames(services.modelRuntime);
-  modelList = orderSelectorModels(scope).map((m) => ({
+  const providerNames = cloud
+    ? new Map(modelRuntime.getProviders().map(({ id, name }) => [id, name.trim() || id]))
+    : providerDisplayNames(modelRuntime);
+  const modelList = orderSelectorModels(scope).map((m) => ({
     id: m.id,
     name: m.name,
     provider: m.provider,
@@ -115,8 +123,29 @@ const EMPTY_MODELS: ModelsData = {
   thinkingLevelPins: {},
 };
 
+async function modelsResponse(cwd: string | null) {
+  const agentDir = getAgentDir();
+  // Cloud sessions share the global-only list. Chat folders share their chat root's
+  // list. Neither needs a cold load for each session opened.
+  const cacheKey = cwd === null ? `cloud:${agentDir}` : isChatFolderPath(cwd) ? chatWorkspaceDir() : cwd;
+  try {
+    return Response.json(await loadModelsWithCache(cacheKey, () => loadModels(cwd, agentDir)));
+  } catch {
+    return Response.json(withSafeModelLoadFailure(EMPTY_MODELS));
+  }
+}
+
 export async function GET(req: Request) {
-  const requestedCwd = resolve(new URL(req.url).searchParams.get("cwd") || process.cwd());
+  const { searchParams } = new URL(req.url);
+  if (searchParams.get("cloud") === "1" && !searchParams.has("cwd")) return modelsResponse(null);
+  const rawCwd = searchParams.get("cwd") || process.cwd();
+  try {
+    // A persisted cloud cwd selects the same global catalog, not a file grant.
+    if (cloudCwdIdentity(rawCwd)) return modelsResponse(null);
+  } catch {
+    return Response.json({ error: "Invalid reserved cloud workspace path" }, { status: 400 });
+  }
+  const requestedCwd = resolve(rawCwd);
   // A subagent run isolated in a worktree has that worktree removed when the run
   // finishes, yet its session file still records the worktree as its cwd. Fall back
   // to the main repo it branched from, so opening a finished subagent resolves the
@@ -138,16 +167,8 @@ export async function GET(req: Request) {
     return Response.json({ error: `Not a directory: ${cwd}` }, { status: 400 });
   }
   const allowedRoots = await getAllowedFileRoots();
-  if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
+  if (!isExistingFilePathAllowed(cwd, allowedRoots) || (cwd !== requestedCwd && isCloudCwd(cwd))) {
     return Response.json({ error: "Access denied" }, { status: 403 });
   }
-
-  try {
-    // Every chat folder gets the same list (same chat policy, no project config), so they
-    // share the chat root's entry instead of a cold load for each chat opened.
-    const cacheKey = isChatFolderPath(cwd) ? chatWorkspaceDir() : cwd;
-    return Response.json(await loadModelsWithCache(cacheKey, () => loadModels(cwd)));
-  } catch {
-    return Response.json(withSafeModelLoadFailure(EMPTY_MODELS));
-  }
+  return modelsResponse(cwd);
 }

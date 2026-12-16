@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { AtelierIcon } from "./AtelierIcon";
 import { sendAgentCommand } from "@/lib/agent-client";
 import type {
   PluginPackageInfo,
@@ -942,11 +943,9 @@ export function PluginsConfig({
           <ConfigSidebar>
             <ConfigSidebarList>
               <ConfigSidebarItem className="plugin-marketplace-entry" active={discovering} onClick={() => { setDiscovering(true); setAddMode(false); }}>
-                <svg className="plugin-marketplace-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3 10 5 4h14l2 6M3 10a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M5 13v7h14v-7M10 20v-6h4v6M9 10l1-6M15 10l-1-6" />
-                </svg>
+                <AtelierIcon kind="store" size={18} className="plugin-marketplace-icon" />
                 <ConfigSidebarText>{t("plugins.discover")}</ConfigSidebarText>
-                <svg className="plugin-marketplace-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+                <AtelierIcon kind="right" size={14} className="plugin-marketplace-arrow" />
               </ConfigSidebarItem>
               {loading ? (
                 <div className="config-sidebar-message">
@@ -1033,7 +1032,7 @@ export function PluginsConfig({
                               </ConfigSidebarText>
                               {updateStatuses[packageKey(pkg)]?.state === "update-available" && (
                                 <span title={t("i18n.updateAvailable")} className="skill-update-indicator">
-                                  ↑
+                                  <AtelierIcon kind="up" size={13} role="img" aria-label={t("i18n.updateAvailable")} />
                                 </span>
                               )}
                             </ConfigSidebarItem>

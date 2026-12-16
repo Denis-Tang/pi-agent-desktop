@@ -51,5 +51,5 @@ test("keeps the preview and Pi-style close button inside mobile safe areas", () 
     /\.image-preview-close \{[\s\S]*?top: max\(12px, env\(safe-area-inset-top\)\)[\s\S]*?right: max\(12px, env\(safe-area-inset-right\)\)[\s\S]*?border-radius: 6px[\s\S]*?background: var\(--bg-panel\)/,
   );
   assert.match(cssSource, /@media \(pointer: coarse\) \{[\s\S]*?\.image-preview-close \{[\s\S]*?width: 44px;[\s\S]*?height: 44px;/);
-  assert.match(source, /<path d="M6 6l12 12M18 6 6 18" \/>/);
+  assert.match(source, /image-preview-close[\s\S]*?<AtelierIcon kind="close" size=\{16\}/);
 });

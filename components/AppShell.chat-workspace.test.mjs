@@ -13,12 +13,12 @@ test("chat workspace classification comes from the server, never a derived path"
 });
 
 test("project-only chrome never receives the hidden chat cwd", () => {
-  assert.match(source, /const visibleProjectCwd = isChatWorkspaceActive \? null : activeCwd/);
-  assert.match(source, /const projectTrustCwd = isChatWorkspaceActive\s*\? null\s*:\s*selectedSession\?\.cwd \?\? effectiveNewSessionCwd;/);
-  assert.match(source, /cwd: isChatWorkspaceActive \? null : selectedSession\?\.cwd \?\? newSessionCwd \?\? activeCwd/);
-  assert.match(source, /defaultCwd=\{isChatWorkspaceActive \? null : selectedSession\?\.cwd \?\? newSessionCwd \?\? activeCwd\}/);
+  assert.match(source, /const visibleProjectCwd = isChatWorkspaceActive \|\| isRemoteTask \? null : activeCwd/);
+  assert.match(source, /const projectTrustCwd = isChatWorkspaceActive \|\| isRemoteTask\s*\? null\s*:\s*selectedSession\?\.cwd \?\? effectiveNewSessionCwd;/);
+  assert.match(source, /cwd: isChatWorkspaceActive \|\| isRemoteTask \? null : selectedSession\?\.cwd \?\? newSessionCwd \?\? activeCwd/);
+  assert.match(source, /defaultCwd=\{isChatWorkspaceActive \|\| isRemoteTask \? null : selectedSession\?\.cwd \?\? newSessionCwd \?\? activeCwd\}/);
   assert.match(source, /const windowTitle = isChatWorkspaceActive\s*\?\s*`\$\{topBarTitle\} - \$\{PRODUCT_NAME\}`/);
-  assert.match(source, /const showFilePanelToggle = \(!isChatWorkspaceActive \|\| Boolean\(chatFolderCwd\)\) &&/);
+  assert.match(source, /const showFilePanelToggle = !isRemoteTask && \(!isChatWorkspaceActive \|\| Boolean\(chatFolderCwd\)\) &&/);
   // A chat is titled by its first message; the title guard must compare what document.title reads back.
   assert.match(source, /useEffect\(\(\) => keepDocumentTitle\(document, windowTitle\), \[windowTitle\]\)/);
   assert.doesNotMatch(source, /document\.title !== windowTitle/);
@@ -36,7 +36,7 @@ test("an unresolved initial cwd cannot leak the hidden chat path in an error", (
 test("opening a chat closes and guards every project workbench entry point", () => {
   assert.match(
     source,
-    /if \(!isChatWorkspaceActive\) return;\s*const resetPanel = \(\) => \{\s*setRightPanelOpen\(false\);\s*setRightPanelExpanded\(false\);\s*setFileTreeOpen\(false\);\s*setFileTabs\(\[\]\);\s*setActiveFileTabId\(null\);\s*\};\s*resetPanel\(\);\s*[\s\S]*?return resetPanel;\s*\}, \[isChatWorkspaceActive, selectedChatSessionId\]\);/,
+    /if \(!isChatWorkspaceActive && !isRemoteTask\) return;\s*const resetPanel = \(\) => \{\s*setRightPanelOpen\(false\);\s*setRightPanelExpanded\(false\);\s*setFileTreeOpen\(false\);\s*setFileTabs\(\[\]\);\s*setActiveFileTabId\(null\);\s*\};\s*resetPanel\(\);\s*[\s\S]*?return resetPanel;\s*\}, \[isChatWorkspaceActive, isRemoteTask, selectedChatSessionId\]\);/,
   );
   // A chat only opens files inside its own folder; legacy chats (no folder) open none.
   assert.match(source, /const handleOpenFile = useCallback\([\s\S]*?if \(isChatWorkspaceActive && !\(chatFolderCwd && isPathInside\(filePath, chatFolderCwd\)\)\) return;/);

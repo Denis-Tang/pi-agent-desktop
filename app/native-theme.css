@@ -323,7 +323,7 @@
   margin-left: 4px;
 }
 .sidebar-project-tree-action {
-  width: 24px;
+  width: 28px;
   height: var(--control-h-sm);
 }
  .sidebar-project-tree-children {
@@ -1081,13 +1081,13 @@
   --accent-contrast: #ffffff;
   --accent-soft: rgba(29, 29, 31, 0.08);
   --accent-border: rgba(29, 29, 31, 0.22);
-  --menu-selection-color: #3b6cf6;
-  --focus-ring: rgba(59, 108, 246, 0.55);
-  --selection: rgba(59, 108, 246, 0.22);
+  --menu-selection-color: var(--accent);
+  --focus-ring: #737373;
+  --selection: rgb(0 0 0 / 18%);
   --danger: #d93a35;
   --success: #22863a;
   --warning: #a5680d;
-  --info: #315bd2;
+  --info: #505050;
   --user-bg: rgba(0, 0, 0, 0.045);
   --assistant-bg: transparent;
   --tool-bg: rgba(0, 0, 0, 0.04);
@@ -1172,13 +1172,13 @@ html.dark {
   --accent-contrast: #161616;
   --accent-soft: rgba(245, 245, 247, 0.14);
   --accent-border: rgba(245, 245, 247, 0.3);
-  --menu-selection-color: #6b93ff;
-  --focus-ring: rgba(107, 147, 255, 0.65);
-  --selection: rgba(107, 147, 255, 0.3);
+  --menu-selection-color: var(--accent);
+  --focus-ring: #ababab;
+  --selection: rgb(255 255 255 / 24%);
   --danger: #ff6961;
   --success: #4fd17a;
   --warning: #f0a33a;
-  --info: #6b93ff;
+  --info: #ccc;
   --user-bg: rgba(255, 255, 255, 0.07);
   --assistant-bg: transparent;
   --tool-bg: rgba(255, 255, 255, 0.06);
@@ -1196,8 +1196,7 @@ html.dark {
     0 4px 18px rgba(0, 0, 0, 0.36);
 }
 
-/* Selection and focus use the same blue in every platform/theme.
-   The primary action retains a neutral foreground/background pair. */
+:root { accent-color: var(--accent); }
 
 /* Keep the conversation navigator visually compact: its markers cluster at
    the viewport midpoint while retaining a forgiving invisible scrub target. */
@@ -1947,11 +1946,28 @@ pre, code {
   .session-unread-ring { animation: none; }
 }
 
+/* Marks inherit the control's foreground, including inverted and disabled states. */
+.atelier-icon {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.atelier-icon:not([data-open], [data-active], [data-busy]) { opacity: .86; }
+@media (prefers-reduced-motion: no-preference) {
+  .atelier-rotor { transform-origin: center; animation: spin 1.4s linear infinite; }
+  .atelier-icon[data-mark="spinner"], .atelier-icon[data-mark="refresh"][data-busy] { animation: spin .9s linear infinite; }
+  .atelier-icon[data-busy] .atelier-tick { animation: atelier-pulse 1.5s ease-in-out infinite alternate; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atelier-icon.sidebar-project-context-menu-branch-spinner,
+  .atelier-icon.config-button-success-icon { animation: none; }
+}
+@keyframes atelier-pulse { to { opacity: .35; } }
+
 /* No top padding: the header opens with the 48px .sidebar-controls-row, which
    must share the 48px topbar's centre line. An 8px pad here pushed the theme
    and collapse buttons below the topbar's chips on Windows/Linux (#129). */
 .session-sidebar-header {
-  padding: 0 6px 4px !important;
+  padding: 0 10px 6px !important;
   border-bottom: 0 !important;
 }
 
@@ -1964,14 +1980,16 @@ pre, code {
   padding-top: 0 !important;
 }
 
-/* Window-chrome controls row at the sidebar's top-right (theme + collapse). */
+/* Keep the input clear of the native macOS traffic lights. */
+.session-sidebar-header--mac-inset .sidebar-controls-row { padding-inline-start: 70px; }
+
 .sidebar-controls-row {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
   height: 48px;
-  padding: 0 2px;
+  padding: 0;
 }
 
 .sidebar-chrome-button {
@@ -2049,10 +2067,12 @@ pre, code {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
-/* Bare 14px leading icons (folder / branch rows) get 2px side margins so
-   their centers line up with the 18px "+" badge above. */
+/* Match the project tree: icon centre at 26px and text at 41px. */
+.session-sidebar-header .sidebar-header-row { gap: 7px; }
+.sidebar-new-plus { margin-inline: -1px; }
 .sidebar-header-row > svg:first-child {
-  margin: 0 2px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
 }
 
@@ -2157,19 +2177,19 @@ html.dark .sidebar-view-switcher-thumb {
   transform: scale(0.97);
 }
 
-/* Sidebar search box between the view switcher and the chats/files list. */
+/* Search shares the window controls row and yields space to both buttons. */
 .sidebar-search-wrap {
   position: relative;
   display: flex;
-  flex: 0 0 auto;
+  flex: 1 1 0;
+  min-width: 0;
   align-items: center;
-  gap: 4px;
-  margin: 0 10px 6px;
+  margin-inline-end: 4px;
 }
 
 .sidebar-search-icon {
   position: absolute;
-  left: 8px;
+  left: 10px;
   color: var(--text-dim);
   pointer-events: none;
 }
@@ -2179,7 +2199,7 @@ html.dark .sidebar-view-switcher-thumb {
   min-width: 0;
   flex: 1 1 auto;
   height: var(--control-h-md);
-  padding: 0 26px 0 26px;
+  padding: 0 26px 0 30px;
   border: var(--hairline) solid var(--separator);
   border-radius: var(--radius-md);
   background: var(--surface-muted);
@@ -2310,7 +2330,7 @@ html.dark .sidebar-view-switcher-thumb {
 }
 
 .sidebar-chats-empty {
-  padding: 3px 10px 6px 31px;
+  padding: 3px 10px 6px 41px;
   color: var(--text-dim);
   font-size: var(--fs-small);
   line-height: 1.4;
@@ -2338,7 +2358,7 @@ html.dark .sidebar-view-switcher-thumb {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: var(--control-h-sm);
+  width: 28px;
   height: var(--control-h-sm);
   padding: 0;
   background: transparent;
@@ -2548,7 +2568,7 @@ html.dark .sidebar-view-switcher-thumb {
 }
 
 /* Project header: folder + name at rest; "+" and "…" fade in over the row's
-   right end on hover/focus. A folded project also shows its session count. */
+   right end on hover/focus. */
 .sidebar-project-tree-row {
   position: relative;
 }
@@ -2562,21 +2582,12 @@ html.dark .sidebar-view-switcher-thumb {
   color: inherit;
 }
 
-.sidebar-project-tree-count {
-  flex: 0 0 auto;
-  margin-left: -2px;
-  color: var(--text-dim);
-  font-size: var(--fs-small);
-  font-weight: var(--fw-regular);
-  font-variant-numeric: tabular-nums;
-}
-
 .sidebar-project-tree-row-actions {
   position: absolute;
   top: 50%;
-  right: 6px;
+  right: 0;
   flex-direction: row;
-  gap: 1px;
+  gap: 2px;
   margin: 0;
   opacity: 0;
   pointer-events: none;
@@ -2693,8 +2704,9 @@ html.dark .sidebar-view-switcher-thumb {
   /* Match the session title start: 11px row padding + 14px icon + 6px gap
      = the project name's left edge. */
   padding: 0 10px 0 31px;
+  gap: 5px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   box-shadow: none;
   color: var(--text-dim);
@@ -2706,8 +2718,13 @@ html.dark .sidebar-view-switcher-thumb {
 }
 
 .sidebar-project-tree-show-more:hover {
-  background: transparent;
-  color: var(--text-muted);
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sidebar-project-tree-show-more:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .sidebar-project-tree-newchat {
@@ -4558,8 +4575,8 @@ html.dark {
 
 .settings-dialog-surface {
   --settings-control-on: var(--menu-selection-color);
-  --settings-control-on-hover: color-mix(in srgb, var(--menu-selection-color) 88%, var(--text));
-  --settings-control-knob-on: #ffffff;
+  --settings-control-on-hover: var(--accent-hover);
+  --settings-control-knob-on: var(--accent-contrast);
   box-shadow: var(--shadow-dialog);
   animation: native-modal-in var(--dur-base) var(--ease-sheet) both;
 }
@@ -4575,7 +4592,8 @@ html.dark {
 }
 
 .settings-dialog-surface .config-switch[aria-checked="true"] .config-switch-knob {
-  background: var(--settings-control-knob-on);
+  --switch-knob: var(--settings-control-knob-on);
+  background: var(--switch-knob);
 }
 
 /* Range sliders are drawn here rather than left to the engine: WKWebView's
@@ -4680,8 +4698,7 @@ html.dark {
   }
 }
 
-/* macOS (and GNOME, which draws the same kind): a filled track with a white,
-   lightly shadowed knob in both states, no outline. */
+/* macOS and GNOME: filled track, contrasting knob, no outline. */
 :root[data-platform="macos"] .settings-dialog-surface .config-switch,
 :root[data-platform="linux"] .settings-dialog-surface .config-switch {
   border: 0;
@@ -4716,7 +4733,7 @@ html.dark {
   left: 2px;
   width: 14px;
   height: 14px;
-  background: #ffffff;
+  background: var(--switch-knob, #fff);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
 }
 
@@ -5059,7 +5076,14 @@ html.dark {
   /* Dropdowns are rendered inside this row and open above it. Clipping the
      row also clips their scrollable option panels. */
   overflow: visible;
-  padding: 0 4px;
+  padding: 0 13px 0 10px;
+}
+
+/* Align the model and location icons with the attachment button. */
+.chat-composer-controls .model-selector.is-toolbar > button {
+  padding-inline: 12px !important;
+  gap: 7px !important;
+  text-align: start;
 }
 
 .chat-composer-controls button {
@@ -5107,6 +5131,111 @@ html.dark {
 
 .chat-composer-controls .native-popover button {
   border-radius: var(--radius-md);
+}
+
+.composer-location-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+  padding: 0 10px 2px;
+}
+.composer-location-bar .composer-location-chip,
+.composer-remote-shell .chat-composer-controls .composer-location-chip {
+  padding-inline: 12px;
+  gap: 7px;
+}
+.composer-location-chip {
+  max-width: 100%;
+  height: var(--control-h-md);
+  padding-inline: 7px;
+}
+.composer-location-bar .composer-location-chip[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.composer-location-chip:hover:not(:disabled),
+.composer-location-chip[aria-expanded="true"] { background: var(--bg-hover); }
+.composer-location-chip:focus-visible { outline: 2px solid var(--menu-focus-ring); outline-offset: -2px; }
+
+.composer-location-chip:disabled { opacity: .6; cursor: default; }
+
+.composer-work-location-menu {
+  --composer-location-menu-width: min(280px, calc(100vw - 16px));
+  position: fixed;
+  width: var(--composer-location-menu-width);
+  z-index: var(--z-menu);
+  max-height: min(360px, calc(100dvh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.composer-work-location-menu.workspace-picker {
+  --composer-location-menu-width: min(446px, calc(100vw - 16px));
+  display: grid;
+  grid-template-columns: clamp(86px, 26vw, 116px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: fit-content;
+  max-height: min(360px, 46dvh);
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+}
+.workspace-picker .workspace-rail, .workspace-picker .workspace-pane {
+  padding: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.workspace-picker .workspace-rail { background: var(--bg-hover); border-inline-end: 1px solid var(--separator); }
+.workspace-rail .app-menu-option[aria-checked="true"] { background: var(--bg-selected); color: var(--text); }
+.workspace-picker .workspace-heading { color: var(--text-muted); font-size: var(--fs-caption); }
+.workspace-picker .workspace-git-page {
+  position: static;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  box-shadow: none;
+  border: 0;
+  background: transparent;
+}
+.workspace-picker .workspace-git-page button { overflow-wrap: anywhere; }
+.workspace-picker .workspace-git-page button[role="menuitem"] { display: flex; align-items: center; gap: 8px; }
+.workspace-picker .workspace-git-page .sidebar-project-context-menu-branch-tag { flex: none; margin-inline-start: auto; }
+.workspace-picker .workspace-git-page .sidebar-project-context-menu-back { font-size: var(--fs-caption); }
+.workspace-picker .workspace-git-page .sidebar-project-context-menu-back span { font-size: var(--fs-small); }
+.workspace-picker .workspace-branch-options { max-height: 108px; overflow-y: auto; overscroll-behavior: contain; }
+.workspace-picker .composer-location-separator { margin-block: 4px; }
+.workspace-picker .app-menu-option small { flex: none; }
+.composer-work-location-menu .app-menu-option { gap: 8px; }
+.composer-work-location-menu .app-menu-option:disabled { opacity: .6; cursor: default; }
+.composer-work-location-menu .app-menu-option svg { flex: none; }
+.composer-location-note, .composer-work-location-menu small { color: var(--text-muted); font-size: var(--fs-caption); }
+.composer-location-note { padding: 6px 10px; overflow-wrap: anywhere; }
+.composer-location-separator { border-top: 1px solid var(--separator); margin: var(--menu-row-gap) 3px 0; }
+
+.composer-remote-preview { display: flex; flex-direction: column; justify-content: center; height: 100%; overflow: auto; }
+.composer-remote-shell { width: 100%; max-width: calc(var(--chat-content-max-width, 820px) + 32px); margin-inline: auto; padding: 0 16px 8px; }
+.composer-remote-shell .composer-location-bar .composer-location-chip { height: auto; min-height: var(--control-h-md); }
+.composer-remote-shell .composer-location-bar .composer-location-chip span { text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.composer-remote-editor { display: flex; align-items: flex-end; gap: 8px; }
+.composer-remote-textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: min(10rem, 28dvh);
+  padding: 4px 8px;
+  resize: vertical;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+}
+.composer-remote-textarea::placeholder { color: var(--text-muted); }
+.composer-remote-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.composer-remote-note { margin: 6px 0 0; padding-inline: 12px; color: var(--text-muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
+.composer-remote-note:empty { margin: 0; }
+.composer-remote-error { color: var(--danger); }
+
+@media (pointer: coarse) {
+  .composer-location-chip { height: var(--control-h-lg); }
+  .composer-remote-shell .composer-location-bar .composer-location-chip { min-height: var(--control-h-lg); }
 }
 
 /* Steer / Follow-up while a run is active. One shape, two theme hues; the
@@ -7694,11 +7823,6 @@ span.linenumber {
   0%   { transform: scale(1); box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 55%, transparent); }
   40%  { transform: scale(1.08); box-shadow: 0 0 0 6px color-mix(in srgb, var(--success) 25%, transparent); }
   100% { transform: scale(1); box-shadow: 0 0 0 0 transparent; }
-}
-
-@keyframes saved-check-draw {
-  from { stroke-dashoffset: 18; opacity: 0; }
-  to   { stroke-dashoffset: 0;  opacity: 1; }
 }
 
 /* Desktop sidebar: animate width */
@@ -10385,6 +10509,8 @@ html.native-desktop :is(
   .chat-composer {
     --composer-send-size: 44px;
   }
+  .composer-location-bar, .chat-composer-controls { padding-inline-start: 14px; }
+  .chat-composer-controls { padding-inline-end: 11px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -10650,18 +10776,6 @@ html.native-desktop :is(
   margin-top: 4px;
   font-size: 11px;
   color: var(--danger);
-}
-
-/* Accent follows the system (macOS Appearance > Accent color). The blue above
-   stays as the fallback for engines without the AccentColor keyword. */
-@supports (color: AccentColor) {
-  :root,
-  html.dark {
-    --menu-selection-color: AccentColor;
-    --focus-ring: color-mix(in srgb, AccentColor 60%, transparent);
-    --selection: color-mix(in srgb, AccentColor 26%, transparent);
-    --info: AccentColor;
-  }
 }
 
 /* Code blocks scroll sideways on long lines. Overlay scrollbars hide at rest,
@@ -10981,13 +11095,12 @@ html.dark .terminal-panel {
   background: color-mix(in srgb, var(--tone) 9%, transparent);
   color: var(--tone);
 }
-.artifacts-thumb[data-tone="web"] { --tone: #3b6cf6; }
+.artifacts-thumb[data-tone="web"] { --tone: var(--text-muted); }
 .artifacts-thumb[data-tone="doc"] { --tone: #6e56cf; }
 .artifacts-thumb[data-tone="code"] { --tone: #5f6b7a; }
 .artifacts-thumb[data-tone="config"] { --tone: #b7791f; }
 .artifacts-thumb[data-tone="image"] { --tone: #2f9e6e; }
 .artifacts-thumb[data-tone="data"] { --tone: #0e8aa0; }
-html.dark .artifacts-thumb[data-tone="web"] { --tone: #7c9dff; }
 html.dark .artifacts-thumb[data-tone="doc"] { --tone: #a594f0; }
 html.dark .artifacts-thumb[data-tone="code"] { --tone: #9aa5b4; }
 html.dark .artifacts-thumb[data-tone="config"] { --tone: #e0b25a; }
@@ -11189,16 +11302,6 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 
 .task-cal-icon-btn:hover { background: var(--bg-hover); color: var(--text); }
 
-.task-cal-icon-btn svg,
-.task-cal-mark svg {
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.task-cal-icon-btn svg { width: 16px; height: 16px; stroke-width: 1.8; }
-
 .task-cal-filter-badge {
   position: absolute;
   top: 5px;
@@ -11391,7 +11494,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   color: var(--text-dim);
 }
 
-.task-cal-mark svg { width: 12px; height: 12px; stroke-width: 2; }
+.task-cal-mark svg { width: 12px; height: 12px; }
 .task-cal-mark--done { color: var(--success); }
 .task-cal-mark--failed,
 .task-cal-mark--aborted { color: var(--danger); }
@@ -11934,3 +12037,65 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .thinking-refusal-action:hover { background: var(--bg-hover); }
 .thinking-refusal-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
+/* Settings › Development servers */
+.settings-general.servers-settings > * { max-width: 680px; }
+.servers-settings > .settings-general-description { font-size: var(--fs-caption); }
+.servers-settings-note { margin-top: 14px; }
+.servers-settings-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.servers-settings-heading > .settings-general-heading { margin: 0; }
+.servers-settings-list { list-style: none; margin: 8px 0 0; }
+.servers-settings-row.settings-option { flex-direction: column; align-items: stretch; gap: 8px; }
+.servers-settings-row h4,
+.servers-settings-editor h4,
+.servers-settings-row p,
+.servers-settings-editor p { margin: 0; }
+.servers-settings-row .settings-option-text { overflow-wrap: anywhere; flex: 1 1 140px; }
+.servers-settings-row code { font-family: var(--font-mono); }
+.servers-settings-switch { display: flex; align-items: center; gap: 8px; }
+.servers-settings-row > div:empty { display: none; }
+.servers-settings-editor.settings-option-list {
+  gap: 8px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  color: var(--text);
+  font-size: var(--fs-small);
+}
+.servers-settings-editor label { display: grid; gap: 4px; }
+.servers-settings-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.servers-settings-input.is-mono { font-family: var(--font-mono); }
+.servers-settings-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.servers-settings-input[aria-invalid="true"] { border-color: var(--danger); }
+.servers-settings-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(104px, 100%), 1fr));
+  gap: 6px;
+  margin: 0;
+  font-size: var(--fs-caption);
+}
+.servers-settings-checks > div {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text-muted);
+}
+.servers-settings-checks dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.servers-settings-checks dd[data-available="true"] { font-weight: var(--fw-semibold); }
+@media (pointer: coarse) {
+  .servers-settings .config-button, .servers-settings-input { min-height: 44px; }
+}

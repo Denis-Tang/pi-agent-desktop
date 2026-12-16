@@ -9,6 +9,7 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 import { canUseNativeMenu, menuPointBelow, showNativeMenu } from "@/lib/desktop-menu";
 import { getProjectDisplayName } from "@/lib/project-display";
 import { useI18n } from "@/hooks/useI18n";
+import { AtelierIcon } from "./AtelierIcon";
 
 export function getProjectLabel(
   projectPath: string | null | undefined,
@@ -67,9 +68,7 @@ export function ComposerProjectChip({
         }}
         disabled={!onSelectProject && !(projectOptions.length > 0 && onProjectChange)}
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-        </svg>
+        <AtelierIcon kind="folder" size={14} open={open} active={Boolean(projectPath)} />
         <span>{label}</span>
       </button>
       {open && projectOptions.length > 0 && onProjectChange && (
@@ -124,9 +123,7 @@ export function ComposerProjectChip({
                 }}
                 title={projectRoot}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-                </svg>
+                <AtelierIcon kind="folder" size={14} active={isCurrent} />
                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{optionLabel}</span>
               </button>
             );

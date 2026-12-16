@@ -2,6 +2,7 @@
 
 import { forwardRef, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef, type CSSProperties } from "react";
 import { getFileIcon, FolderIcon } from "./FileIcons";
+import { AtelierIcon } from "./AtelierIcon";
 import { DismissButton } from "./DismissButton";
 import {
   encodeFilePathForApi,
@@ -145,7 +146,7 @@ const GIT_STATUS_COLORS: Record<GitFileStatusKind, string> = {
   modified: "#d6a84b",
   added: "var(--success)",
   deleted: "var(--danger)",
-  renamed: "#60a5fa",
+  renamed: "var(--text-muted)",
   untracked: "var(--success)",
   conflict: "var(--danger)",
 };
@@ -174,22 +175,11 @@ function GitStatusBadge({ status, t }: { status: GitFileStatus; t: Translate }) 
 }
 
 function MentionIcon({ size = 11 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="4" />
-      <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
-    </svg>
-  );
+  return <AtelierIcon kind="link" size={size} />;
 }
 
 function OutsideLinkIcon({ size = 11 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M15 3h6v6" />
-      <path d="M10 14 21 3" />
-      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-    </svg>
-  );
+  return <AtelierIcon kind="external" size={size} />;
 }
 
 // Listed only while the explorer shows ignored files: dimmed like VS Code's
@@ -390,13 +380,11 @@ export function TreeNode({
         }}
       >
         {node.isDir && (
-          <svg
-            width="10" height="10" viewBox="0 0 10 10" fill="none"
-            stroke="var(--text-dim)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
-            style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-native)" }}
-          >
-            <polyline points="3 2 7 5 3 8" />
-          </svg>
+          <AtelierIcon
+            kind="right"
+            size={10}
+            style={{ color: "var(--text-dim)", flexShrink: 0, transform: open ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-native)" }}
+          />
         )}
         {!node.isDir && <span style={{ width: 10, flexShrink: 0 }} />}
         <span style={{ flexShrink: 0, display: "flex", alignItems: "center", opacity: hidden ? HIDDEN_ENTRY_OPACITY : 1 }}>
@@ -432,7 +420,7 @@ export function TreeNode({
             aria-label={t("files.newlyUploaded")}
             style={{ width: 14, height: 14, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}
           >
-            <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#3b82f6" }} />
+            <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--accent)" }} />
           </span>
         )}
         {!hovered && !node.isDir && gitStatus && (
@@ -455,9 +443,7 @@ export function TreeNode({
           </span>
         )}
         {loading && (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="2" strokeLinecap="round">
-            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4" />
-          </svg>
+          <AtelierIcon kind="spinner" size={12} style={{ color: "var(--text-dim)" }} />
         )}
         {onAtMention && hovered && (
           <button
@@ -519,11 +505,7 @@ export function TreeNode({
               textDecoration: "none",
             }}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
+            <AtelierIcon kind="download" size={12} />
           </a>
         )}
       </div>
@@ -794,14 +776,11 @@ function ChangesFolderRow({
         userSelect: "none",
       }}
     >
-      <svg
-        width="10" height="10" viewBox="0 0 10 10" fill="none"
-        stroke="var(--text-dim)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
-        style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : "none", transition: "transform 0.1s" }}
-        aria-hidden="true"
-      >
-        <polyline points="3 2 7 5 3 8" />
-      </svg>
+      <AtelierIcon
+        kind="right"
+        size={10}
+        style={{ color: "var(--text-dim)", flexShrink: 0, transform: open ? "rotate(90deg)" : "none", transition: "transform 0.1s" }}
+      />
       <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
         <FolderIcon size={14} open={open} />
       </span>
@@ -886,24 +865,7 @@ function ChangesTreeRows({
 }
 
 function ChangesViewToggleIcon({ mode }: { mode: ChangesViewMode }) {
-  if (mode === "tree") {
-    // List icon: switching back to the flat list
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M8 6h13" /><path d="M8 12h13" /><path d="M8 18h13" />
-        <path d="M3 6h.01" /><path d="M3 12h.01" /><path d="M3 18h.01" />
-      </svg>
-    );
-  }
-  // Tree icon: switching to the folder tree
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6 3v12" /><path d="M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
-      <path d="M6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
-      <path d="M18 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
-      <path d="M9 12h6" /><path d="M12 12v3" />
-    </svg>
-  );
+  return <AtelierIcon kind={mode === "tree" ? "list" : "folder"} size={14} />;
 }
 
 export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileExplorer({
@@ -1313,15 +1275,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           <div role="status" aria-live="polite" aria-label={uploadPhase === "checking" ? t("files.checking") : t("files.uploading", { progress: uploadProgress })}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 14, color: "var(--text-muted)" }}>
               {uploadPhase === "checking" ? (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite" }} aria-hidden="true">
-                  <path d="M21 12a9 9 0 1 1-5.7-8.4" />
-                </svg>
+                <AtelierIcon kind="spinner" size={14} />
               ) : (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 16V4" />
-                  <path d="m7 9 5-5 5 5" />
-                  <path d="M5 20h14" />
-                </svg>
+                <AtelierIcon kind="upload" size={14} />
               )}
               {uploadPhase === "uploading" && <span style={{ fontSize: "var(--fs-micro)" }}>{uploadProgress}%</span>}
             </div>
@@ -1370,28 +1326,19 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               <div style={{ minWidth: 0, flex: 1, display: "flex", alignItems: "center", gap: 8 }}>
                 {uploadSummary.uploaded.length > 0 && (
                   <span title={`${uploadSummary.uploaded.length} uploaded`} aria-label={`${uploadSummary.uploaded.length} uploaded`} style={{ display: "flex", alignItems: "center", gap: 3, color: "var(--success)" }}>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="m5 12 4 4L19 6" />
-                    </svg>
+                    <AtelierIcon kind="check" size={14} />
                     <span>{uploadSummary.uploaded.length}</span>
                   </span>
                 )}
                 {uploadSummary.skipped.length > 0 && (
                   <span title={`${uploadSummary.skipped.length} skipped`} aria-label={`${uploadSummary.skipped.length} skipped`} style={{ display: "flex", alignItems: "center", gap: 3, color: "var(--text-dim)" }}>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                      <circle cx="12" cy="12" r="9" />
-                      <path d="M8 12h8" />
-                    </svg>
+                    <AtelierIcon kind="minus" size={14} />
                     <span>{uploadSummary.skipped.length}</span>
                   </span>
                 )}
                 {uploadSummary.errors.length > 0 && (
                   <span title={`${uploadSummary.errors.length} failed`} aria-label={`${uploadSummary.errors.length} failed`} style={{ display: "flex", alignItems: "center", gap: 3, color: "var(--danger)" }}>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M12 3 2.5 20h19L12 3Z" />
-                      <path d="M12 9v4" />
-                      <path d="M12 17h.01" />
-                    </svg>
+                    <AtelierIcon kind="warning" size={14} />
                     <span>{uploadSummary.errors.length}</span>
                   </span>
                 )}
@@ -1412,11 +1359,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
             </div>
             {uploadSummary.errors.map((item) => (
               <div key={item.name} title={item.error} style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 3, minWidth: 0, fontSize: "var(--fs-micro)", color: "var(--danger)" }}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M12 8v5" />
-                  <path d="M12 17h.01" />
-                </svg>
+                <AtelierIcon kind="error" size={12} style={{ flexShrink: 0 }} />
                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
               </div>
             ))}
@@ -1428,9 +1371,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       {fileSearchOpen && (
       <div style={{ padding: "6px 8px", borderBottom: "var(--hairline) solid var(--border)" }}>
         <div style={{ position: "relative" }}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", color: "var(--text-dim)", pointerEvents: "none" }}>
-            <circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" />
-          </svg>
+          <AtelierIcon kind="search" size={12} style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", color: "var(--text-dim)", pointerEvents: "none" }} />
           <input
             ref={searchInputRef}
             id="file-search-input"
@@ -1451,9 +1392,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; e.currentTarget.style.color = "var(--text)"; }}
               onMouseLeave={(e) => { e.currentTarget.style.background = "none"; e.currentTarget.style.color = "var(--text-dim)"; }}
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M18 6 6 18" /><path d="m6 6 12 12" />
-              </svg>
+              <AtelierIcon kind="close" size={12} />
             </button>
           )}
         </div>
@@ -1603,11 +1542,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           through it to the row it covers. */}
       {fileDragActive && (
         <div role="status" aria-live="polite" className="file-tree-drop-hint">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <path d="M12 16V4" />
-            <path d="m7 9 5-5 5 5" />
-            <path d="M5 20h14" />
-          </svg>
+          <AtelierIcon kind="upload" size={13} style={{ flexShrink: 0 }} />
           {t("files.dropToUpload", {
             directory: dropTargetPath
               ? (getRelativeFilePath(dropTargetPath, cwd) || dropTargetPath)

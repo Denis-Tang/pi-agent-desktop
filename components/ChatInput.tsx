@@ -32,6 +32,7 @@ import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
 import { quoteSeparator } from "@/lib/quoted-selection";
 import { isBareMcpCommand, isBuiltinMcpCommand } from "@/lib/mcp-command";
 import { FolderIcon, getFileIcon } from "./FileIcons";
+import { AtelierIcon } from "./AtelierIcon";
 import { ImagePreview } from "./ImagePreview";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
@@ -170,6 +171,8 @@ interface Props {
   cwd?: string | null;
   /** The hidden model-only chat workspace: images only, no file/shell mentions. */
   chatOnly?: boolean;
+  /** Existing remote task: text only, without local shell or session expansion. */
+  remoteTask?: boolean;
   /** A chat's folder and computer access (null while unknown or for a legacy chat). */
   chatAccess?: ChatAccessControls | null;
   /** The user flipped "let this chat use my computer"; the parent confirms and applies it. */
@@ -182,6 +185,7 @@ interface Props {
   projectOptions?: string[];
   /** Switch the new-session composer to one of the active projects. */
   onProjectChange?: (projectRoot: string) => void;
+  workLocationControl?: ReactNode;
   /** Focus the textarea on mount / when this becomes true (e.g. New task page). */
   autoFocus?: boolean;
   /** Live context-window usage (numerator) for the usage ring next to the model selector */
@@ -669,22 +673,7 @@ function ModelNoticeBanner({ tone, title, body, action, onClose, dismissLabel }:
         lineHeight: 1.45,
       }}
     >
-      <svg
-        width="13"
-        height="13"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        style={{ flexShrink: 0, marginTop: 1 }}
-        aria-hidden="true"
-      >
-        <path d="M10.3 2.9 1.8 17a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 2.9a2 2 0 0 0-3.4 0Z" />
-        <line x1="12" y1="9" x2="12" y2="13" />
-        <line x1="12" y1="17" x2="12.01" y2="17" />
-      </svg>
+      <AtelierIcon kind={tone} size={13} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={{ fontWeight: "var(--fw-semibold)" }}>{title}</div>
         <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{body}</div>
@@ -708,7 +697,7 @@ function ModelNoticeBanner({ tone, title, body, action, onClose, dismissLabel }:
             lineHeight: 1,
           }}
         >
-          ×
+          <AtelierIcon kind="close" size={14} aria-hidden="true" />
         </button>
       )}
     </div>
@@ -853,12 +842,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   draftKey,
   cwd,
   chatOnly = false,
+  remoteTask = false,
   chatAccess = null,
   onToggleChatUnlocked,
   projectPath,
   onSelectProject,
   projectOptions = [],
   onProjectChange,
+  workLocationControl,
   autoFocus = false,
   contextUsage,
   sessionStats,
@@ -921,7 +912,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   attachedFilesRef.current = attachedFiles;
   const projectLabel = getProjectLabel(projectPath, projectOptions);
   const trimmedValue = value.trimStart();
-  const bashMode = !chatOnly && attachedImages.length === 0 && attachedFiles.length === 0 && trimmedValue.startsWith("!");
+  const bashMode = !remoteTask && !chatOnly && attachedImages.length === 0 && attachedFiles.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
@@ -973,14 +964,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const {
     hashQuery, setHashQuery, hashMenuOpen, setHashMenuOpen, hashActiveIndex, setHashActiveIndex,
     hashMatches, hashItemRefs, sessionIndex, sessionMentionTargetsRef, updateHashQuery, applyHashCompletion,
-  } = useSessionMentionPalette({ cwd: chatOnly ? null : cwd, value, setValue, setAtQuery, textareaRef });
+  } = useSessionMentionPalette({ cwd: chatOnly || remoteTask ? null : cwd, value, setValue, setAtQuery, textareaRef });
   useEffect(() => {
-    if (!chatOnly) return;
+    if (!chatOnly && !remoteTask) return;
     setAtQuery(null);
     setAtMenuOpen(false);
     setHashQuery(null);
     setHashMenuOpen(false);
-  }, [chatOnly, setHashMenuOpen, setHashQuery]);
+  }, [chatOnly, remoteTask, setHashMenuOpen, setHashQuery]);
   valueRef.current = value;
   attachedImagesRef.current = attachedImages;
 
@@ -1252,6 +1243,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       processImageFiles(files);
     },
     async addTextFiles(files: File[]) {
+      if (remoteTask) return [];
       // Reading a Word file asks the server, so the user may have moved to another chat by
       // the time it answers: the files belong to the chat they were attached in.
       const startedIn = draftKeyRef.current;
@@ -1295,7 +1287,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, []);
 
   const processImageFiles = useCallback(async (files: File[]) => {
-    if (compact) return;
+    if (compact || remoteTask) return;
     const remaining = Math.max(
       0,
       MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImageCountRef.current,
@@ -1318,7 +1310,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     } finally {
       pendingImageCountRef.current -= imageFiles.length;
     }
-  }, [appendAttachedImages, compact]);
+  }, [appendAttachedImages, compact, remoteTask]);
 
   const removeImage = useCallback((index: number) => {
     setAttachedImages((prev) => {
@@ -1486,14 +1478,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     clearBeforeSubmit = false,
   ) => {
     if (submissionPendingRef.current || draftKeyRef.current !== draftKey) return;
+    const files = attachedFilesRef.current;
+    if (remoteTask && (msg.trimStart().startsWith("!") || images.length || files.length)) return;
     submissionPendingRef.current = true;
     const generation = submissionGenerationRef.current;
     const clearVersion = attachmentClearVersionRef.current;
     const text = valueRef.current;
-    const files = attachedFilesRef.current;
-    const targets = new Map(sessionMentionTargetsRef.current);
     try {
-      const resolved = await resolveSessionReferences(msg, targets);
+      const resolved = remoteTask ? msg : await resolveSessionReferences(msg, new Map(sessionMentionTargetsRef.current));
       if (generation !== submissionGenerationRef.current
         || draftKeyRef.current !== draftKey
         || clearVersion !== attachmentClearVersionRef.current) return;
@@ -1506,7 +1498,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     } finally {
       if (generation === submissionGenerationRef.current) submissionPendingRef.current = false;
     }
-  }, [draftKey, clearInput, sessionMentionTargetsRef]);
+  }, [draftKey, clearInput, remoteTask, sessionMentionTargetsRef]);
 
   const handleSend = useCallback(async () => {
     const msg = value.trim();
@@ -1553,7 +1545,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     ? t(slashQuery ? "chat.match" : "chat.command")
     : t(slashQuery ? "chat.matches" : "chat.commands", { count: filteredSlashCommands.length });
   const hasInputText = Boolean(value.trim());
-  const canQueueStreamingMessage = hasInputText || attachedImages.length > 0 || attachedFiles.length > 0;
+  const canQueueStreamingMessage = (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0)
+    && !(remoteTask && (trimmedValue.startsWith("!") || attachedImages.length || attachedFiles.length));
   const canSend = canQueueStreamingMessage && !workspaceUnavailable;
   const showStop = isStreaming && !canQueueStreamingMessage;
   // Warn when images are attached but the selected model is known not to accept
@@ -1571,13 +1564,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   // Recomputed from the text before the caret on every change/caret move.
   // Disabled entirely when there is no cwd (new session without a directory).
   const updateAtQuery = useCallback((text: string, cursor: number | null) => {
-    if (chatOnly || !cwd) {
+    if (chatOnly || remoteTask || !cwd) {
       setAtQuery(null);
       return;
     }
     const pos = cursor ?? text.length;
     setAtQuery(extractAtQuery(text.slice(0, pos)));
-  }, [chatOnly, cwd]);
+  }, [chatOnly, cwd, remoteTask]);
 
   const atQueryText = atQuery?.query ?? null;
   const atLocalFileMatches: FileIndexEntry[] = React.useMemo(() => (
@@ -2022,6 +2015,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, []);
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (remoteTask) return; // Leave ordinary text paste to the textarea.
     const items = Array.from(e.clipboardData?.items ?? []);
     const imageItems = items.filter((item) => item.type.startsWith("image/"));
     if (!compact && imageItems.length) {
@@ -2098,7 +2092,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ta.focus();
       ta.setSelectionRange(start + markdown.length, start + markdown.length);
     });
-  }, [compact, processImageFiles, updateAtQuery, draftKey, t, setHashMenuOpen]);
+  }, [compact, remoteTask, processImageFiles, updateAtQuery, draftKey, t, setHashMenuOpen]);
 
   const restoreAttachmentAsText = useCallback((file: ChatTextAttachment) => {
     const ta = textareaRef.current;
@@ -2299,6 +2293,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
 
 
+  const projectChip = projectLabel && (
+    <ComposerProjectChip
+      menuRef={projectDropdownRef}
+      open={projectDropdownOpen}
+      onOpenChange={setProjectDropdownOpen}
+      // On a phone use the folder name, not its owner prefix.
+      label={isNarrow ? projectLabel.split("/").pop() || projectLabel : projectLabel}
+      projectPath={projectPath}
+      maxWidth={isNarrow ? 112 : isCompact ? 120 : 170}
+      projectOptions={projectOptions}
+      onProjectChange={onProjectChange}
+      onSelectProject={onSelectProject}
+    />
+  );
+
   return (
     <fieldset
       disabled={builtinCommandPending}
@@ -2316,7 +2325,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }}
     >
       {/* Hidden file input */}
-      {!compact && <input
+      {!compact && !remoteTask && <input
         ref={fileInputRef}
         type="file"
         accept={!onAttachFiles ? "image/*" : undefined}
@@ -2391,10 +2400,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="9 14 4 9 9 4" />
-                    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-                  </svg>
+                  <AtelierIcon kind="undo" size={14} />
                    {t("chat.recall")}
                 </button>
               )}
@@ -2415,10 +2421,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "rgba(180,130,0,0.9)",
             display: "flex", alignItems: "center", gap: 6,
           }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-              <path d="M3 3v5h5" />
-            </svg>
+            <AtelierIcon kind="refresh" size={12} style={{ flexShrink: 0 }} />
              {t("chat.retrying", { attempt: retryInfo.attempt, max: retryInfo.maxAttempts })}{retryInfo.errorMessage && <span style={{ opacity: 0.7, marginLeft: 4 }}>— {retryInfo.errorMessage}</span>}
              {onAbortRetry && (
                <button
@@ -2438,12 +2441,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "var(--text-muted)",
             display: "flex", alignItems: "center", gap: 6,
           }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
+            <AtelierIcon kind="fork" size={12} style={{ flexShrink: 0 }} />
             {t("chat.branchSummarizing")}
             {onAbortBranchSummary && (
               <button
@@ -2463,9 +2461,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "rgba(5,150,105,0.95)",
             display: "flex", alignItems: "center", gap: 6,
           }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
+            <AtelierIcon kind="check" size={12} style={{ flexShrink: 0 }} />
             {compactResultText}
           </div>
         )}
@@ -2476,11 +2472,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "var(--text-muted)",
             display: "flex", alignItems: "center", gap: 6,
           }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="16" x2="12" y2="12" />
-              <line x1="12" y1="8" x2="12.01" y2="8" />
-            </svg>
+            <AtelierIcon kind="info" size={12} style={{ flexShrink: 0 }} />
             {compactNotice}
           </div>
         )}
@@ -2528,9 +2520,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     cursor: "pointer", padding: 0, color: "var(--text-muted)",
                   }}
                 >
-                  <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
-                  </svg>
+                  <AtelierIcon kind="close" size={8} />
                 </button>
               </div>
             ))}
@@ -2556,9 +2546,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   onClick={() => removeAttachedFile(file.id)}
                   aria-label={t("chat.removeAttachment", { name: file.name })}
                 >
-                  <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
-                  </svg>
+                  <AtelierIcon kind="close" size={8} aria-hidden="true" />
                 </button>
               </span>
             ))}
@@ -2572,7 +2560,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           <div className="composer-paste-notice" role="status">
             {pasteNotice.message}
             <button type="button" className="composer-file-action" onClick={() => setPasteNotice(null)} aria-label={t("i18n.close")}>
-              ×
+              <AtelierIcon kind="close" size={12} aria-hidden="true" />
             </button>
           </div>
         )}
@@ -2608,21 +2596,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   color: "var(--text-dim)",
                 }}
               >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M3 12a9 9 0 1 0 3-6.7" />
-                  <path d="M3 4v5h5" />
-                  <path d="M12 7v5l3 2" />
-                </svg>
+                <AtelierIcon kind="history" size={14} aria-hidden="true" />
               </div>
               <div style={{ maxHeight: "calc(min(44vh, 360px) - 31px)", overflowY: "auto", padding: 4 }}>
                 {inputHistory.map((item, index) => {
@@ -2934,6 +2908,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             );
           })()}
           <ComposerOutbox items={queuedMessages?.pending ?? []} onAction={onQueuedMessageAction} />
+          {!compact && workLocationControl && <div className="composer-location-bar">
+            {workLocationControl}
+          </div>}
           <div
             ref={composerRef}
             className="chat-composer"
@@ -2958,7 +2935,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           >
           {/* Attaching is a content action, so it lives in the card with the
               text it goes with; the row below holds only session context. */}
-          {!compact && (
+          {!compact && !remoteTask && (
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -2967,10 +2944,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               className="native-toolbar-button composer-attach-button"
               data-active={attachedImages.length > 0 || attachedFiles.length > 0 || undefined}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
+              <AtelierIcon kind="plus" size={16} aria-hidden="true" />
             </button>
           )}
           <textarea
@@ -3033,7 +3007,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
           {/* The / @ # triggers, kept out of the placeholder: shown faintly
               beside Send only while the card is focused and empty. */}
-          {!compact && !isNarrow && !isStreaming && value.length === 0 && (
+          {!compact && !remoteTask && !isNarrow && !isStreaming && value.length === 0 && (
             <span className="composer-trigger-hint" aria-hidden="true">
               {t(chatOnly ? "chat.composerHintChatOnly" : "chat.composerHint")}
             </span>
@@ -3048,9 +3022,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 onClearDraft?.();
                 textareaRef.current?.focus();
               }}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-                <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
-              </svg>
+              <AtelierIcon kind="trash" size={16} aria-hidden="true" />
             </button>
           )}
           {isStreaming && onSideChat && (
@@ -3062,9 +3034,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               title={t("chat.sideChatHint")}
               aria-label={t("chat.sideChat")}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M21 12a8 8 0 0 1-8 8H5.5a2 2 0 0 1-1.4-3.4A8 8 0 1 1 21 12z" /><path d="M13 8.5v7M9.5 12h7" />
-              </svg>
+              <AtelierIcon kind="chat" size={16} aria-hidden="true" />
             </button>
           )}
           <button
@@ -3077,13 +3047,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             aria-label={t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
             style={{ flexShrink: 0, alignSelf: "flex-end", ...(compact ? { display: "flex", alignItems: "center", gap: 6 } : null) }}
           >
-            {showStop ? (
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" /></svg>
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <line x1="8" y1="13" x2="8" y2="3.5" /><polyline points="3.5 7.5 8 3 12.5 7.5" />
-              </svg>
-            )}
+            <AtelierIcon kind={showStop ? "stop" : "send"} size={16} aria-hidden="true" />
             {compact && t(showStop ? "chat.stop" : "chat.send")}
           </button>
           </div>
@@ -3109,20 +3073,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           {/* LEFT: project context + model selector (idle) or steer/followup toggle (streaming) */}
 
           <div style={{ flex: isNarrow ? "1 1 auto" : "0 0 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 2 }}>
-            {projectLabel && (
-              <ComposerProjectChip
-                menuRef={projectDropdownRef}
-                open={projectDropdownOpen}
-                onOpenChange={setProjectDropdownOpen}
-                // On a phone the owner prefix ate the whole chip ("you…"); the folder name is what identifies it.
-                label={isNarrow ? projectLabel.split("/").pop() || projectLabel : projectLabel}
-                projectPath={projectPath}
-                maxWidth={isNarrow ? 112 : isCompact ? 120 : 170}
-                projectOptions={projectOptions}
-                onProjectChange={onProjectChange}
-                onSelectProject={onSelectProject}
-              />
-            )}
+            {!workLocationControl && projectChip}
             {/* Model selector — visible always, busy while a switch is pending; a switch during a run applies from its next request (C2) */}
             {(modelOptions.length > 0 || model || modelError) && onModelChange && (
               <ModelSelector
@@ -3185,10 +3136,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 }}
               >
                 {/* An icon like its neighbours; the label stays in title/aria-label. */}
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
-                  <circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" />
-                </svg>
+                <AtelierIcon kind="sliders" size={16} aria-hidden="true" />
               </button>
             )}
             <div style={{
@@ -3236,10 +3184,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     transition: "background var(--dur-fast) var(--ease-native), color var(--dur-fast) var(--ease-native)",
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <line x1="4" y1="7" x2="14" y2="7" /><line x1="18" y1="7" x2="20" y2="7" /><circle cx="16" cy="7" r="2" />
-                    <line x1="4" y1="17" x2="6" y2="17" /><line x1="10" y1="17" x2="20" y2="17" /><circle cx="8" cy="17" r="2" />
-                  </svg>
+                  <AtelierIcon kind="thinking" size={14} open={thinkingDropdownOpen} aria-hidden="true" />
                   {(!isCompact || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{runSettingsLabel}</span>}
                 </button>
                 {thinkingDropdownOpen && (() => {
@@ -3350,7 +3295,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                    title={t("chat.stopCompaction")}
                    aria-label={t("chat.stopCompaction")}
                 >
-                  <svg width="12" height="12" viewBox="0 0 10 10" fill="none"><rect x="2" y="2" width="6" height="6" rx="1" fill="currentColor" /></svg>{(!isCompact || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{summarizationRetry ? t("chat.compactingRetry", { attempt: summarizationRetry.attempt, max: summarizationRetry.maxAttempts }) : t("chat.compacting")}</span>}
+                  <AtelierIcon kind="stop" size={12} />
+                  {(!isCompact || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{summarizationRetry ? t("chat.compactingRetry", { attempt: summarizationRetry.attempt, max: summarizationRetry.maxAttempts }) : t("chat.compacting")}</span>}
                 </button>
               </div>
             )}
@@ -3380,9 +3326,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     transition: "background var(--dur-fast) var(--ease-native), color var(--dur-fast) var(--ease-native)",
                   }}
                 >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-                  </svg>
+                  <AtelierIcon kind="tools" size={12} open={toolDropdownOpen} />
                   {(!isCompact || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{toolPresetLabel}</span>}
                 </button>
                 {toolDropdownOpen && (() => {
@@ -3465,10 +3409,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 }}
                 className="composer-controls-close"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
+                <AtelierIcon kind="close" size={14} />
               </button>
             )}
             </div>

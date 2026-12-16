@@ -8,6 +8,7 @@ interface Props {
   cwd?: string | null;
   /** Chats have no project, so they get the chat subtitle. */
   isChat: boolean;
+  remote?: boolean;
 }
 
 function greetingKey(hour: number): string {
@@ -22,7 +23,7 @@ function greetingKey(hour: number): string {
  * session will run. Carries no product branding
  * (the fork removed upstream's icon + name header on purpose).
  */
-export function NewSessionWelcome({ cwd, isChat }: Props) {
+export function NewSessionWelcome({ cwd, isChat, remote }: Props) {
   const { t } = useI18n();
   // The hour is read after mount so server and client render the same markup.
   const [hour, setHour] = useState<number | null>(null);
@@ -36,7 +37,7 @@ export function NewSessionWelcome({ cwd, isChat }: Props) {
         {t(greetingKey(hour ?? 12))}
       </h1>
       <p className="new-session-welcome-subtitle">
-        {isChat || !project
+        {remote ? t("chat.cloudPreview") : isChat || !project
           ? t("welcome.subtitleChat")
           : t("welcome.subtitleProject", { project })}
       </p>

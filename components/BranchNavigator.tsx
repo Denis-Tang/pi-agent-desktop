@@ -3,6 +3,7 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import type { BranchPreview, LeafChangeOptions, SessionEntry, SessionTreeNode } from "@/lib/types";
 import { useI18n } from "@/hooks/useI18n";
+import { AtelierIcon } from "./AtelierIcon";
 
 interface Props {
   tree: SessionTreeNode[];
@@ -392,18 +393,11 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
   const hasContent = !noBranchReason && topLevel.length > 0;
 
   const branchIcon = (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: hasContent ? "var(--accent)" : "var(--text-dim)", flexShrink: 0 }}>
-      <line x1="6" y1="3" x2="6" y2="15" />
-      <circle cx="18" cy="6" r="3" />
-      <circle cx="6" cy="18" r="3" />
-      <path d="M18 9a9 9 0 0 1-9 9" />
-    </svg>
+    <AtelierIcon kind="git" size={14} active={hasContent} />
   );
 
   const chevron = (
-    <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ marginLeft: 2, transform: open ? "rotate(180deg)" : "none", transition: "transform var(--dur-base) var(--ease-native)" }}>
-      <polyline points="2 3.5 5 6.5 8 3.5" />
-    </svg>
+    <AtelierIcon kind="down" size={12} style={{ color: "var(--text-dim)", marginLeft: 2, transform: open ? "rotate(180deg)" : "none", transition: "transform var(--dur-base) var(--ease-native)" }} />
   );
 
 

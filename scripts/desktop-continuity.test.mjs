@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { createE2EServerEnv } from "./e2e-server-env.mjs";
+
+const tauriDir = new URL("../src-tauri/", import.meta.url);
+const readTauri = (file) => readFileSync(new URL(file, tauriDir), "utf8");
+const base = JSON.parse(readTauri("tauri.conf.json"));
+const windows = JSON.parse(readTauri("tauri.windows.conf.json"));
+const cargo = readTauri("Cargo.toml");
+const rust = readTauri("src/lib.rs").replace(/^\s*\/\/.*$/gm, "");
+const nsis = { ...base.bundle.windows?.nsis, ...windows.bundle.windows?.nsis };
+
+test("Windows upgrades keep the installed Pi Agent identity and per-user scope", () => {
+  const config = { ...base, ...windows };
+  const publisher = { ...base.bundle, ...windows.bundle }.publisher ?? config.identifier.split(".")[1];
+  const cargoName = cargo.match(/^\[package\]\s+name\s*=\s*"([^"]+)"/m)?.[1];
+  const schema = JSON.parse(readFileSync(new URL(import.meta.resolve("@tauri-apps/cli/config.schema.json")), "utf8"));
+  for (const identity of [base, config]) {
+    assert.equal(identity.identifier, "com.abcwyc.pi-agent");
+    assert.equal(identity.productName, "Pi Agent");
+    assert.equal(identity.mainBinaryName ?? cargoName, "pi-agent-desktop");
+  }
+  assert.equal(publisher, "abcwyc");
+  assert.deepEqual(windows.bundle.targets ?? base.bundle.targets, ["nsis"]);
+  assert.equal(nsis.installMode ?? schema.definitions.NsisConfig.properties.installMode.default, "currentUser");
+});
+
+test("a second Windows launch is handed to the primary before other plugins start", () => {
+  // Check the native wiring without running the installed app or taking its mutex.
+  const startup = rust.split("pub fn run() {")[1] ?? "";
+  assert.match(cargo, /^\[target\.'cfg\(windows\)'\.dependencies\][^\[]*^tauri-plugin-single-instance\s*=/m);
+  assert.equal(startup.match(/\.plugin\s*\(\s*(\w+)/)?.[1], "tauri_plugin_single_instance");
+  assert.match(startup, /#\[cfg\(windows\)\]\s+let builder = builder\.plugin\(tauri_plugin_single_instance::init\(/);
+  assert.match(startup, /tauri_plugin_single_instance::init\([^}]*run_on_main_thread\(move \|\| shell::show_main_window\(/);
+});
+
+test("Linux claims the lock atomically and exits a secondary before initializing Tauri", () => {
+  const claim = rust.match(/^fn ensure_single_instance\([\s\S]*?^}/m)?.[0] ?? "";
+  assert.match(claim, /\.create_new\(true\)\.open\(&path\)/);
+  assert.match(claim, /if focus_existing_instance\(&path\) \{\s*return false;/);
+  const startup = rust.split("pub fn run() {")[1]?.split("tauri::Builder::default()")[0] ?? "";
+  assert.match(startup, /#\[cfg\(target_os = "linux"\)\]\s*\{\s*if !ensure_single_instance\(\) \{\s*std::process::exit\(0\);/);
+});
+
+test("the registered NSIS hook can remove only the two replaceable payload trees", () => {
+  assert.equal(nsis.template, undefined, "use Tauri's installer template");
+  assert.equal(nsis.installerHooks, "installer-hooks.nsh");
+  // Allowlist the entire executable hook, not just the presence of two safe
+  // commands: another command, macro or include could touch the user's data.
+  const hook = readTauri(nsis.installerHooks);
+  assert.doesNotMatch(hook, /\\[ \t]*$/m, "no NSIS line continuations in the allowlisted hook");
+  const instructions = hook.split(/\r?\n/)
+    .map((line) => line.replace(/\s*;.*$/, "").trim()).filter(Boolean);
+  assert.deepEqual(instructions, [
+    "!macro NSIS_HOOK_PREINSTALL",
+    String.raw`RMDir /r "$INSTDIR\resources\server\node_modules"`,
+    String.raw`RMDir /r "$INSTDIR\resources\server\.next-desktop\server\route-cache"`,
+    "!macroend",
+  ]);
+});
+
+test("the native sidecar launch does not replace the inherited Agent-directory inputs", () => {
+  const launch = rust.match(/^fn start_packaged_server\([\s\S]*?^}/m)?.[0] ?? "";
+  assert.match(launch, /\.join\("desktop-server\.cjs"\)/);
+  assert.match(launch, /command\.spawn\(\)/);
+  assert.doesNotMatch(launch, /\.(?:env_clear|envs)\s*\(|\.env(?:_remove)?\s*\(\s*"(?:HOME|USERPROFILE|PI_AGENT_HOME|PI_CODING_AGENT_DIR)"/);
+});
+
+async function seedAgent(dir, cwd, label) {
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  const prompt = `Existing ${label} session`;
+  const settings = { defaultTools: [label === "default" ? "read" : "grep"] };
+  const id = `${label}-session`;
+  const session = [
+    { type: "session", version: 3, id, timestamp, cwd },
+    { type: "message", id: "aabbccdd", parentId: null, timestamp, message: { role: "user", content: prompt } },
+  ].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+  const sessionPath = join(dir, "sessions", "--project--", `${id}.jsonl`);
+  const settingsPath = join(dir, "settings.json");
+  await mkdir(dirname(sessionPath), { recursive: true });
+  await writeFile(settingsPath, JSON.stringify(settings));
+  await writeFile(sessionPath, session);
+  return { dir, settings, settingsPath, id, prompt, session, sessionPath };
+}
+
+for (const useOverride of [false, true]) {
+  test(`the packaged launcher reuses an existing ${useOverride ? "custom" : "default"} Agent directory`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "pi-desktop-continuity-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    // No environment from the test runner: in particular no real home, Pi
+    // overrides, credentials, or Node preload hooks reach the child process.
+    const env = createE2EServerEnv({}, root, "start");
+    env.PI_WEB_PARENT_PID = String(process.pid);
+    const cwd = join(root, "project");
+    await mkdir(cwd);
+    const defaultAgent = await seedAgent(join(env.HOME, ".pi", "agent"), cwd, "default");
+    const customAgent = await seedAgent(join(root, "custom agent"), cwd, "custom");
+    const expected = useOverride ? customAgent : defaultAgent;
+    if (useOverride) env.PI_CODING_AGENT_DIR = customAgent.dir;
+    else delete env.PI_CODING_AGENT_DIR;
+
+    const serverDir = join(root, "install", "resources", "server");
+    const launcher = join(serverDir, "desktop-server.cjs");
+    await mkdir(serverDir, { recursive: true });
+    await copyFile(new URL("../desktop/server-launcher.cjs", import.meta.url), launcher);
+    // Stand-in for Next's entrypoint; run the real desktop settings reader
+    // and session scanner, not a duplicate path resolver or a network server.
+    await writeFile(join(serverDir, "server.js"), `
+const assert = require("node:assert/strict");
+(async () => {
+  assert.equal(require("node:os").homedir(), ${JSON.stringify(env.HOME)});
+  const { createJiti } = await import(${JSON.stringify(import.meta.resolve("jiti"))});
+  const jiti = createJiti(${JSON.stringify(import.meta.url)}, { fsCache: false });
+  const { getAgentDir } = await jiti.import("@earendil-works/pi-coding-agent");
+  const { getGlobalSettingsPath, readGlobalSettings } = await jiti.import("../lib/global-settings-file.ts");
+  const { listSessionsIncremental } = await jiti.import("../lib/session-list-scanner.ts");
+  const expected = ${JSON.stringify(expected)};
+  assert.equal(getAgentDir(), expected.dir);
+  assert.equal(getGlobalSettingsPath(), expected.settingsPath);
+  assert.deepEqual(await readGlobalSettings(getGlobalSettingsPath(), (settings) => settings), expected.settings);
+  const sessions = (await listSessionsIncremental()).map(({ id, path, firstMessage }) => ({ id, path, firstMessage }));
+  assert.deepEqual(sessions, [{ id: expected.id, path: expected.sessionPath, firstMessage: expected.prompt }]);
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+`);
+    const result = spawnSync(process.execPath, [launcher], { cwd: serverDir, env, encoding: "utf8", timeout: 15_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    for (const agent of [defaultAgent, customAgent]) {
+      assert.equal(await readFile(agent.settingsPath, "utf8"), JSON.stringify(agent.settings));
+      assert.equal(await readFile(agent.sessionPath, "utf8"), agent.session);
+    }
+  });
+}

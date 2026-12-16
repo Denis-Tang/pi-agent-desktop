@@ -25,6 +25,7 @@ const CREDENTIAL_PATHS = [
   ".pgpass",
   ".npmrc",
   ".pi/agent/auth.json",
+  ".pi-studio/agent/auth.json",
 ] as const;
 
 // Default macOS and Windows volumes are case-insensitive: `~/.SSH/id_rsa` opens the key.

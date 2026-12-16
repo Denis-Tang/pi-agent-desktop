@@ -30,6 +30,7 @@ import { FrontmatterCard } from "./FrontmatterCard";
 import { diffGapLabel, parseUnifiedPatch } from "@/lib/patch";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 import { getFileIcon } from "./FileIcons";
+import { AtelierIcon } from "./AtelierIcon";
 import { useI18n } from "@/hooks/useI18n";
 import { getDesktopPlatform } from "@/lib/desktop-window";
 import { revealLabelKey } from "@/lib/file-context-menu";
@@ -152,12 +153,7 @@ interface SelectedLineRange {
 }
 
 function MentionIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="4" />
-      <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
-    </svg>
-  );
+  return <AtelierIcon kind="link" size={14} />;
 }
 
 function closestSourceLine(node: Node): HTMLElement | null {
@@ -313,11 +309,7 @@ function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceS
         })();
       }}
     >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-        <polyline points="7 10 12 15 17 10" />
-        <line x1="12" y1="15" x2="12" y2="3" />
-      </svg>
+      <AtelierIcon kind="download" size={14} />
     </button>
   );
 }
@@ -351,11 +343,7 @@ function DesktopPathActions({ filePath }: { filePath: string }) {
         className="file-viewer-icon-button"
         onClick={() => run(({ openPathNative }) => openPathNative(filePath))}
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-          <polyline points="15 3 21 3 21 9" />
-          <line x1="10" y1="14" x2="21" y2="3" />
-        </svg>
+        <AtelierIcon kind="external" size={14} />
       </button>
       <button
         type="button"
@@ -364,9 +352,7 @@ function DesktopPathActions({ filePath }: { filePath: string }) {
         className="file-viewer-icon-button"
         onClick={() => run(({ revealItemInDirNative }) => revealItemInDirNative(filePath))}
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-        </svg>
+        <AtelierIcon kind="folder" size={14} />
       </button>
     </>
   );
@@ -1798,12 +1784,7 @@ function TextFileViewer({
                     color: wrapLines ? "var(--text)" : "var(--text-muted)",
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M3 6h18" />
-                    <path d="M3 12h15a3 3 0 1 1 0 6h-4" />
-                    <path d="m16 16-2 2 2 2" />
-                    <path d="M3 18h7" />
-                  </svg>
+                  <AtelierIcon kind="wrap" size={14} />
                 </button>
               </>
             )}

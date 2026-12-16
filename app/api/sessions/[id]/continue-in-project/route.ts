@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { isChatFolderPath, isChatWorkspacePath } from "@/lib/chat-workspace";
 import { allowFileRoot } from "@/lib/file-access";
+import { isCloudCwd } from "@/lib/cloud-cwd";
 import { replaceFileAtomicSync } from "@/lib/atomic-file";
 import { getRpcSession } from "@/lib/rpc-manager";
 import {
@@ -30,6 +31,7 @@ export async function POST(
     if (typeof body.cwd !== "string" || !body.cwd.trim()) {
       return NextResponse.json({ error: "cwd is required" }, { status: 400 });
     }
+    if (isCloudCwd(body.cwd)) return NextResponse.json({ error: "Choose a local project, not an existing cloud task" }, { status: 403 });
     const cwd = resolve(body.cwd);
     if (isChatWorkspacePath(cwd)) {
       return NextResponse.json({ error: "Choose a project folder" }, { status: 400 });
@@ -41,7 +43,7 @@ export async function POST(
     const filePath = await resolveSessionPath(id);
     if (!filePath) return NextResponse.json({ error: "Session not found" }, { status: 404 });
     const header = readSessionHeader(filePath);
-    if (!header || !isChatWorkspacePath(header.cwd)) {
+    if (!header || !isChatWorkspacePath(header.cwd) || isCloudCwd(header.cwd)) {
       return NextResponse.json({ error: "Only a chat can be continued in a project" }, { status: 400 });
     }
     if (getRpcSession(id)?.isRunning()) {

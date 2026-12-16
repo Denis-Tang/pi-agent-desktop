@@ -4,6 +4,7 @@ import path from "path";
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
 import { listAllSessions } from "./session-reader";
+import { isCloudCwd } from "./cloud-cwd";
 export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
 export { isWindowsAbsolutePath } from "./paths";
 
@@ -29,11 +30,23 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
   // invalidated the list — which during use is almost always.
   const sessions = await listAllSessions({ allowStale: true });
   const roots = new Set<string>();
+  // A project can have many sessions. Resolve each spelling once per rebuild.
+  const cloudCwds = new Map<string, boolean>();
+  const isCloudRoot = (cwd: string) => {
+    const cached = cloudCwds.get(cwd);
+    if (cached !== undefined) return cached;
+    const cloud = isCloudCwd(cwd);
+    cloudCwds.set(cwd, cloud);
+    return cloud;
+  };
   for (const s of sessions) {
-    if (s.cwd) roots.add(normalizeSlashes(s.cwd));
+    if (s.cwd) {
+      if (isCloudRoot(s.cwd)) continue;
+      roots.add(normalizeSlashes(s.cwd));
+    }
     // The project root (main repo shared by all worktrees) is browsable too —
     // the project dropdown lists it even when only worktrees have sessions.
-    if (s.projectRoot) roots.add(normalizeSlashes(s.projectRoot));
+    if (s.projectRoot && !isCloudRoot(s.projectRoot)) roots.add(normalizeSlashes(s.projectRoot));
   }
 
   // Also allow the ~/pi-cwd parent that default-cwd creates under (one folder
@@ -69,9 +82,8 @@ export function isExistingFilePathAllowed(target: string, allowedRoots: Set<stri
   return isExistingPathWithinRoots(target, allowedRoots);
 }
 
-/** Whether `target` is a session cwd / project root / explicitly allowed dir
- *  that currently exists — the gate shared by /api/files and /api/worktrees. */
+/** Whether `target` is an allowed, existing local cwd for worktree operations. */
 export async function isCwdAllowed(target: string): Promise<boolean> {
   const allowedRoots = await getAllowedFileRoots();
-  return isFilePathAllowed(target, allowedRoots) && isExistingFilePathAllowed(target, allowedRoots);
+  return isFilePathAllowed(target, allowedRoots) && !isCloudCwd(target) && isExistingFilePathAllowed(target, allowedRoots);
 }

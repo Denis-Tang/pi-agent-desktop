@@ -5,6 +5,7 @@ import type { AppUpdateInfo, AppUpdatesResponse } from "@/lib/app-update-types";
 import { PRODUCT_NAME } from "@/lib/branding";
 import { APP_PREF_KEYS, getPrefJson, setPrefJson } from "@/lib/app-prefs";
 import { handleExternalLinkClick } from "@/lib/desktop-native";
+import { AtelierIcon } from "./AtelierIcon";
 import { useI18n } from "@/hooks/useI18n";
 
 const RETRY_AFTER_ERROR_MS = 6 * 60 * 60 * 1000;
@@ -119,7 +120,7 @@ export function UpdateReminder({ onOpenSettings }: { onOpenSettings: () => void 
     >
       <div className="native-update-reminder-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px 10px" }}>
         <div className="native-update-reminder-title" style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--fs-body)", fontWeight: "var(--fw-bold)" }}>
-          <span className="native-update-reminder-icon" aria-hidden="true" style={{ color: "var(--accent)", fontSize: 16 }}>↑</span>
+          <AtelierIcon kind="upload" className="native-update-reminder-icon" />
           {t("updates.available")}
         </div>
         <button
@@ -138,7 +139,7 @@ export function UpdateReminder({ onOpenSettings }: { onOpenSettings: () => void 
             lineHeight: 1,
           }}
         >
-          ×
+          <AtelierIcon kind="close" />
         </button>
       </div>
       <div className="native-update-reminder-body" style={{ display: "flex", flexDirection: "column", gap: 8, padding: "0 14px 12px" }}>

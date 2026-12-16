@@ -399,7 +399,8 @@ test("shows and locks the optimistic model while a switch is pending", () => {
   assert.match(html, /aria-busy="true"/);
   assert.match(html, /disabled=""/);
   assert.match(html, />DeepSeek V4 Flash</);
-  assert.match(html, /animation:spin 0\.8s linear infinite/);
+  assert.match(html, /data-mark="model" data-busy="true"/);
+  assert.match(html, /class="atelier-rotor"/);
 });
 
 test("filters model options by name and id", () => {
@@ -1019,9 +1020,9 @@ test("chat-only composer keeps shell, file and session mentions out of the input
   assert.doesNotMatch(html, />Shell</);
 
   const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /const bashMode = !chatOnly && attachedImages\.length === 0/);
-  assert.match(source, /if \(chatOnly \|\| !cwd\) \{\s*setAtQuery\(null\)/);
-  assert.match(source, /useSessionMentionPalette\(\{ cwd: chatOnly \? null : cwd/);
+  assert.match(source, /const bashMode = !remoteTask && !chatOnly && attachedImages\.length === 0/);
+  assert.match(source, /if \(chatOnly \|\| remoteTask \|\| !cwd\) \{\s*setAtQuery\(null\)/);
+  assert.match(source, /useSessionMentionPalette\(\{ cwd: chatOnly \|\| remoteTask \? null : cwd/);
   // The chat's rows (what it can do, its folder, the computer switch) come from ChatAccessRows.
   assert.match(source, /\{chatOnly && \([\s\S]*?<ChatAccessRows[\s\S]*?access=\{chatAccess\}/);
   const rows = readFileSync(new URL("./ChatAccessRows.tsx", import.meta.url), "utf8");
@@ -1083,6 +1084,7 @@ test("reference submission is single-flight and preserves newer drafts", async (
     const images = [];
     const files = [{ id: "old", name: "old.txt", size: 3, text: "old" }];
     const state = {
+      remoteTask: false,
       draftKey: "a", draftKeyRef: { current: "a" },
       submissionPendingRef: { current: false }, submissionGenerationRef: { current: 0 },
       attachmentClearVersionRef: { current: 0 }, valueRef: { current: "original" },
@@ -1167,6 +1169,49 @@ test("reference submission is single-flight and preserves newer drafts", async (
   failed.state.resolveSessionReferences = async () => "ok";
   await chatInputCallback("submitResolvedMessage", failed.state)("x", failed.images, text => failed.sent.push(text));
   assert.equal(failed.sent.length, 1);
+});
+
+test("existing remote composer submits literal text without local session expansion or attachments", async () => {
+  const props = { onSend() {}, onAbort() {}, onAttachFiles() {}, cwd: "/repo" };
+  const local = renderWithI18n(React.createElement(ChatInput, props));
+  const remote = renderWithI18n(React.createElement(ChatInput, { ...props, remoteTask: true }));
+  assert.match(local, /type="file"/);
+  assert.match(local, /composer-attach-button/);
+  assert.doesNotMatch(remote, /type="file"|composer-attach-button/);
+
+  const images = [];
+  const msg = 'use #"another session"';
+  let cleared = 0;
+  const sent = [];
+  const state = {
+    remoteTask: true,
+    draftKey: "remote", draftKeyRef: { current: "remote" },
+    submissionPendingRef: { current: false }, submissionGenerationRef: { current: 0 },
+    attachmentClearVersionRef: { current: 0 }, valueRef: { current: msg },
+    attachedImagesRef: { current: images }, attachedFilesRef: { current: [] },
+    resolveSessionReferences() { assert.fail("must not fetch local session transcripts"); },
+    composeMessageWithAttachedFiles,
+    clearInput() { cleared += 1; },
+  };
+  const submit = chatInputCallback("submitResolvedMessage", state);
+  const send = (text, attachments) => sent.push([text, attachments]);
+  await submit("  !echo local", images, send);
+  await submit("!!echo local", images, send, true);
+  await submit(msg, [{}], send);
+  state.attachedFilesRef.current = [{ text: "a local attachment" }];
+  await submit(msg, images, send);
+  assert.deepEqual(sent, []);
+  assert.equal(cleared, 0);
+  state.attachedFilesRef.current = [];
+  await submit(msg, images, send, true);
+  assert.deepEqual(sent, [[msg, undefined]]);
+  assert.equal(cleared, 1);
+
+  const paste = chatInputCallback("handlePaste", { remoteTask: true });
+  paste({
+    get clipboardData() { assert.fail("must not read local attachment data"); },
+    preventDefault() { assert.fail("must keep native text paste"); },
+  });
 });
 
 test("the draft takes its text's direction (#1895)", () => {

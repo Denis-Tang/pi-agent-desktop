@@ -4,6 +4,7 @@ import { useLayoutEffect, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { formatStepSeconds, type ToolStepSummary } from "@/lib/tool-step-groups";
 import { getToolPreview } from "./MessageView";
+import { AtelierIcon } from "./AtelierIcon";
 
 const MAX_TOOL_NAMES = 3;
 
@@ -40,9 +41,7 @@ export function ToolStepGroup({ summary, running = false, reveal = false, regist
         title={open ? t("chat.collapseToolSteps") : t("chat.expandToolSteps")}
         onClick={() => setExpanded((value) => !value)}
       >
-        <svg className="tool-step-group-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <polyline points="4 2.5 7.5 6 4 9.5" />
-        </svg>
+        <AtelierIcon kind="right" size={12} className="tool-step-group-chevron" aria-hidden="true" />
         <span className="tool-step-group-tools">
           {names.join(" · ")}
           {more > 0 && ` · ${t("chat.toolStepsMoreTools", { count: more })}`}

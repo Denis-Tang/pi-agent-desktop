@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AtelierIcon } from "../AtelierIcon";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useScheduledTasks } from "@/hooks/useScheduledTasks";
@@ -93,17 +94,11 @@ function initialHidden(): Set<string> {
 }
 
 function RepeatIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M17 2l4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14" /><path d="M7 22l-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" />
-    </svg>
-  );
+  return <AtelierIcon kind="repeat" size={12} />;
 }
 
 function ClockIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
-  );
+  return <AtelierIcon kind="clock" size={12} />;
 }
 
 function EntryMark({ entry }: { entry: CalendarEntry }) {
@@ -405,15 +400,15 @@ export function TaskCalendar({ sessions, snapshots, runningSessionIds, modeSwitc
             title={t("tasks.calendar.filter")}
             onClick={(event) => filterMenu(event.currentTarget)}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
+            <AtelierIcon kind="filter" active={hidden.size > 0} />
             {hidden.size > 0 && <span className="task-cal-filter-badge" />}
           </button>
           <button type="button" className="task-cal-today" onClick={() => setAnchor(startOfDay(new Date()))}>{t("tasks.calendar.today")}</button>
           <button type="button" className="task-cal-icon-btn" aria-label={t("tasks.calendar.previous")} onClick={() => setAnchor((current) => stepAnchor(view, current, -1))}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+            <AtelierIcon kind="left" />
           </button>
           <button type="button" className="task-cal-icon-btn" aria-label={t("tasks.calendar.next")} onClick={() => setAnchor((current) => stepAnchor(view, current, 1))}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+            <AtelierIcon kind="right" />
           </button>
         </div>
       </div>
@@ -588,7 +583,7 @@ function CalendarPreview({
           <h3>{entry.title}</h3>
         </div>
         <button ref={closeRef} type="button" className="task-cal-icon-btn" aria-label={t("tasks.calendar.closePreview")} onClick={onClose}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          <AtelierIcon kind="close" />
         </button>
       </div>
       <div className="task-cal-preview-body">{body}</div>

@@ -25,7 +25,7 @@ export function useMenuNavigation(
     const selected = buttons.find((button) => button.getAttribute("aria-selected") === "true" || button.getAttribute("aria-checked") === "true");
     (selected ?? buttons[0])?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isImeComposing(event)) return;
+      if (isImeComposing(event) || (event.target instanceof HTMLInputElement && event.target.role === "combobox")) return;
       const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
       if (keys.includes(event.key)) {
         event.preventDefault();

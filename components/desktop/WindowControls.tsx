@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { AtelierIcon } from "../AtelierIcon";
 
 import { isTauriDesktop } from "@/lib/desktop-updater";
 import {
@@ -49,9 +50,7 @@ export function WindowControls() {
         aria-label="Minimize"
         onClick={() => { void minimizeWindow(); }}
       >
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
-          <line x1="0" y1="5" x2="10" y2="5" />
-        </svg>
+        <AtelierIcon kind="minus" size={12} />
       </button>
       <button
         type="button"
@@ -59,16 +58,7 @@ export function WindowControls() {
         aria-label={maximized ? "Restore" : "Maximize"}
         onClick={() => { void handleToggleMaximize(); }}
       >
-        {maximized ? (
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
-            <rect x="2" y="0.5" width="7.5" height="7.5" />
-            <path d="M0.5 2.5 V9.5 H7.5" />
-          </svg>
-        ) : (
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
-            <rect x="0.5" y="0.5" width="9" height="9" />
-          </svg>
-        )}
+        <AtelierIcon kind={maximized ? "restore" : "maximize"} size={12} />
       </button>
       <button
         type="button"
@@ -76,9 +66,7 @@ export function WindowControls() {
         aria-label="Close"
         onClick={() => { void closeWindow(); }}
       >
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1">
-          <line x1="0" y1="0" x2="10" y2="10" /><line x1="10" y1="0" x2="0" y2="10" />
-        </svg>
+        <AtelierIcon kind="close" size={12} />
       </button>
     </div>
   );

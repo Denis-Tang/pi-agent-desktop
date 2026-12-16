@@ -12,6 +12,8 @@ concurrency:
 
 jobs:
   build:
+    # The fork publishes signed desktop-v* installers locally, not upstream v* assets.
+    if: github.repository == 'abcwyc/pi-agent-desktop'
     strategy:
       fail-fast: false
       max-parallel: 1

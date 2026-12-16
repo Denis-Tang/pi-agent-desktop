@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="512" height="512">
+  <title>Pi 03 — Compass</title>
+  <rect width="96" height="96" rx="22" fill="#101010"/>
+  <path fill="#fff" d="M21 21 H75 A6 6 0 0 1 75 33 H69 V73 A40 40 0 0 1 57 44.434286 V33 H39 V44.434286 A40 40 0 0 1 27 73 V33 H21 A6 6 0 0 1 21 21 Z"/>
+</svg>

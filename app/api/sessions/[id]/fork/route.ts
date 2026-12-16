@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
+import { isCloudCwd } from "@/lib/cloud-cwd";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { sideChatNameFromText } from "@/lib/session-family";
 import { createSideSession, forkSessionBranch, readForkSourceTitle, SessionForkError } from "@/lib/session-fork";
@@ -8,6 +9,7 @@ import {
   invalidateSessionListCache,
   invalidateSessionPathCache,
   readLatestSessionEntryId,
+  readSessionHeader,
   readSessionInfo,
   resolveSessionPath,
 } from "@/lib/session-reader";
@@ -49,6 +51,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!sourcePath) {
       invalidateSessionListCache();
       return refusal(404, "not_found", "Session not found");
+    }
+    let cwd = opened?.cwd;
+    if (!cwd) {
+      try {
+        cwd = readSessionHeader(sourcePath)?.cwd;
+      } catch (error) {
+        // The fork code distinguishes an unsaved live session from a deleted file.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    if (opened?.isCloudSession?.() || isCloudCwd(cwd)) {
+      return refusal(403, "request-denied", "Start a separate cloud task instead of sharing a writable checkout");
     }
     // The title the sidebar shows for the source, which the copy's name
     // starts with (null: the source has none, the copy stays unnamed). Read

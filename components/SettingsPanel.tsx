@@ -45,6 +45,8 @@ import { NetworkProxySection } from "./NetworkProxySection";
 import { ChatsSettingsSection } from "./ChatsSettingsSection";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { TerminalSettingsSection } from "./TerminalSettingsSection";
+import { ServersSettings } from "./ServersSettings";
+import { AtelierIcon } from "./AtelierIcon";
 
 interface Props {
   cwd: string | null;
@@ -67,28 +69,25 @@ interface Props {
   onProjectTrustChanged?: (cwd: string, status: ProjectTrustStatus) => void;
 }
 
-export function SettingsSectionIcon({ section, size = 16, strokeWidth = 1.8 }: { section: SettingsSection; size?: number; strokeWidth?: number }) {
-  const common = {
-    width: size,
-    height: size,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    "aria-hidden": true,
-    className: "settings-section-icon",
-  };
+const SETTINGS_SECTION_ICONS = {
+  general: "sliders",
+  appearance: "palette",
+  models: "model",
+  skills: "layers",
+  agents: "agent",
+  mcp: "mcp",
+  servers: "server",
+  plugins: "plugin",
+} as const;
 
-  if (section === "general") return <svg {...common}><path d="M20 7h-9M14 17H5" /><circle cx="7" cy="7" r="3" /><circle cx="17" cy="17" r="3" /></svg>;
-  if (section === "appearance") return <svg {...common}><path d="m14 3 7 7-9 9H5v-7l9-9ZM12 5l7 7M5 19l-2 2M3 15v6h6" /></svg>;
-  if (section === "models") return <svg {...common}><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3" /></svg>;
-  if (section === "skills") return <svg {...common}><path d="m12 2-10 5 10 5 10-5-10-5Z" /><path d="m2 12 10 5 10-5M2 17l10 5 10-5" /></svg>;
-  if (section === "agents") return <svg {...common} className="settings-section-icon is-agent"><rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" /></svg>;
-  if (section === "mcp") return <svg {...common}><rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6" /></svg>;
-  if (section === "plugins") return <svg {...common}><path d="M9 7V2M15 7V2M6 13V8a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v5a6 6 0 0 1-12 0ZM12 19v3" /></svg>;
-  return <svg {...common}><rect x="2" y="3" width="20" height="14" rx="2" /><line x1="8" y1="21" x2="16" y2="21" /><line x1="12" y1="17" x2="12" y2="21" /></svg>;
+export function SettingsSectionIcon({ section, size = 16 }: { section: SettingsSection; size?: number }) {
+  return (
+    <AtelierIcon
+      kind={SETTINGS_SECTION_ICONS[section]}
+      size={size}
+      className="settings-section-icon"
+    />
+  );
 }
 
 function GeneralSettings({
@@ -176,37 +175,42 @@ function GeneralSettings({
 
 
   return (
-    <div className="settings-general">
+    <div className="settings-general settings-general-page">
       <h2 className="settings-general-title">{t("settings.general")}</h2>
 
-      <div className="settings-general-columns">
-        <div className="settings-general-col">
+      <div className="settings-general-daily">
+        <div className="settings-general-columns settings-general-summary">
           <AppUpdatesSection onBusyChange={onBusyChange} />
 
-          <section className="settings-general-section">
+          <section className="settings-general-section settings-language-section">
             <h3 className="settings-general-heading">{t("common.language")}</h3>
-            <div role="radiogroup" aria-label={t("common.language")} className="settings-language-options">
-              {supportedLocales.map((plugin) => {
-                const selected = locale === plugin.id;
-                return (
-                  <button
-                    key={plugin.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setLocale(plugin.id as typeof locale)}
-                    className="settings-language-option"
-                  >
-                    <span className="settings-language-radio">
-                      {selected && <span className="settings-language-radio-dot" />}
-                    </span>
-                    <span className="settings-language-label">{plugin.label}</span>
-                    <span className="settings-language-code">{plugin.id}</span>
-                  </button>
-                );
-              })}
+            <div className="settings-language-card">
+              <div role="radiogroup" aria-label={t("common.language")} className="settings-language-options">
+                {supportedLocales.map((plugin) => {
+                  const selected = locale === plugin.id;
+                  return (
+                    <button
+                      key={plugin.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setLocale(plugin.id as typeof locale)}
+                      className="settings-language-option"
+                    >
+                      <span className="settings-language-radio">
+                        {selected && <span className="settings-language-radio-dot" />}
+                      </span>
+                      <span className="settings-language-label">{plugin.label}</span>
+                      <span className="settings-language-code">{plugin.id}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </section>
+        </div>
+
+        <div className="settings-general-columns settings-general-chat-pair">
           <section className="settings-general-section">
             <h3 className="settings-general-heading">{t("settings.chat")}</h3>
             <div className="settings-chat-options">
@@ -234,9 +238,7 @@ function GeneralSettings({
                     disabled={chatContentWidth === CHAT_CONTENT_WIDTH_DEFAULT}
                     onClick={() => setChatContentWidth(CHAT_CONTENT_WIDTH_DEFAULT)}
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5" />
-                    </svg>
+                    <AtelierIcon kind="reset" size={14} />
                   </ConfigButton>
                 </div>
                 <input
@@ -263,9 +265,7 @@ function GeneralSettings({
                     disabled={fontSize === CHAT_CONTENT_FONT_SIZE_DEFAULT}
                     onClick={() => setFontSize(CHAT_CONTENT_FONT_SIZE_DEFAULT)}
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5" />
-                    </svg>
+                    <AtelierIcon kind="reset" size={14} />
                   </ConfigButton>
                 </div>
                 <input
@@ -372,13 +372,12 @@ function GeneralSettings({
               </div>
             </div>
           </section>
-        </div>
-
-        <div className="settings-general-col">
-          <DesktopAppSection />
-
           <ChatsSettingsSection />
         </div>
+      </div>
+
+      <div className="settings-general-desktop">
+        <DesktopAppSection />
       </div>
 
       {/* Low-traffic network and power-user options, grouped after the everyday ones. */}
@@ -419,9 +418,7 @@ function GeneralSettings({
       {webAuthEnabled && (
         <section className="settings-general-section">
           <ConfigButton variant="secondary" disabled={loggingOut} onClick={() => void logOut()}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M10 17l5-5-5-5M15 12H3M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
-            </svg>
+            <AtelierIcon kind="logout" size={14} />
             {loggingOut ? t("auth.loggingOut") : t("auth.logOut")}
           </ConfigButton>
           {logoutError && <p role="alert" className="settings-general-error">{logoutError}</p>}
@@ -449,6 +446,7 @@ export const SETTINGS_SECTION_ITEMS: { id: SettingsSection; labelKey: string; re
   { id: "agents", labelKey: "common.agents", requiresProject: true },
   { id: "plugins", labelKey: "common.plugins", requiresProject: true },
   { id: "mcp", labelKey: "settings.mcp", requiresProject: false },
+  { id: "servers", labelKey: "settings.servers", requiresProject: false },
 ];
 
 // A phone shows Settings one level at a time: the sections, a section (its list), a row's detail.
@@ -574,10 +572,15 @@ export function SettingsPanel({
     shownPhoneLevelRef.current = phone.level;
     if (isPhone && from !== phone.level) animatePhoneLevelChange(mainRef.current, headerRef.current, from, phone.level);
   }, [isPhone, phone.level]);
+  // A signed desktop update installs and relaunches the app; the dialog must not
+  // be dismissible from under it (the Version & Updates block reports the phase).
+  // Every way out (×, Escape, backdrop, an embedded panel's Close) is onClose.
+  const [busy, setBusy] = useState(false);
   const onClose = useCallback(() => {
+    if (busy) return;
     dropHistory();
     closeSettings();
-  }, [closeSettings, dropHistory]);
+  }, [busy, closeSettings, dropHistory]);
   const sectionLabel = sections.find((item) => item.id === section)?.label ?? t("settings.title");
   // Named by the detail's active row (ConfigSidebarItem); none until one reports.
   const [detailTitle, setDetailTitle] = useState<string | null>(null);
@@ -593,9 +596,6 @@ export function SettingsPanel({
     },
     reportDetailTitle: setDetailTitle,
   }), [enterPhoneLevel, goUpPhoneLevel, phone.level, phoneLevelRef]);
-  // A signed desktop update installs and relaunches the app; the dialog must not
-  // be dismissible from under it (the Version & Updates block reports the phase).
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => setLastSettingsSection(initialSection), [initialSection]);
 
@@ -681,9 +681,7 @@ export function SettingsPanel({
                 onClick={goUpPhoneLevel}
                 aria-label={t("settings.backTo", { name: backName })}
               >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m15 18-6-6 6-6" />
-                </svg>
+                <AtelierIcon kind="left" size={20} />
                 <span>{backName}</span>
               </button>
             );
@@ -716,7 +714,9 @@ export function SettingsPanel({
               );
             })}
           </nav>
-          <button type="button" onClick={onClose} title={t("i18n.close")} aria-label={t("i18n.close")} className="config-close-button settings-dialog-close">×</button>
+          <button type="button" onClick={onClose} title={t("i18n.close")} aria-label={t("i18n.close")} className="config-close-button settings-dialog-close">
+            <AtelierIcon kind="close" size={isPhone ? 18 : 14} />
+          </button>
         </div>
 
         <main ref={mainRef} className="settings-dialog-main">
@@ -742,9 +742,7 @@ export function SettingsPanel({
                         </span>
                       )}
                     </span>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="settings-phone-home-chevron">
-                      <path d="m9 18 6-6-6-6" />
-                    </svg>
+                    <AtelierIcon kind="right" size={16} className="settings-phone-home-chevron" />
                   </button>
                 );
               })}
@@ -761,6 +759,7 @@ export function SettingsPanel({
           {cwd && sectionHost("plugins", <PluginsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} />)}
           {/* No project needed: the global mcp.json is listed alone, and a project adds its group. */}
           {sectionHost("mcp", <McpConfig embedded key={cwd ?? ""} cwd={cwd} trust={projectTrust} onTrustProject={onOpenTrustDialog} onProjectTrustChanged={onProjectTrustChanged} onClose={onClose} />)}
+          {sectionHost("servers", <ServersSettings active={section === "servers" && phone.level !== "home"} />)}
           </ConfigDetailNavigationContext.Provider>
         </main>
       </div>

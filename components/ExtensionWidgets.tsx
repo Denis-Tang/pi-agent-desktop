@@ -5,6 +5,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { AnsiText } from "@/components/AnsiText";
 import type { ExtensionWidgetItem } from "@/lib/types";
 import { visibleExtensionWidgets } from "@/lib/extension-widgets";
+import { AtelierIcon } from "./AtelierIcon";
 
 export const DEFAULT_EXPANDED_WIDGET_LINES = 3;
 export const WIDGET_UPDATE_IDLE_MS = 1100;
@@ -150,31 +151,23 @@ export function ExtensionWidgets({ widgets, children }: { widgets: ExtensionWidg
               widget.lines.length === 1 ? "chat.extensionWidgetLine" : "chat.extensionWidgetLines",
               { count: widget.lines.length },
             );
-            const placementLabel = t(
-              widget.placement === "belowEditor"
-                ? "chat.extensionWidgetBelow"
-                : "chat.extensionWidgetAbove",
-            );
+            const belowEditor = widget.placement === "belowEditor";
+            const placementLabel = t(belowEditor ? "chat.extensionWidgetBelow" : "chat.extensionWidgetAbove");
+            const direction = belowEditor ? "down" : "up";
             const triggerId = `${idPrefix}-trigger-${index}`;
             const panelId = `${idPrefix}-panel-${index}`;
             const content = (
               <>
                 <span className="extension-widget-update-pulse" aria-hidden="true" />
                 <span className="extension-widget-placement" aria-hidden="true">
-                  <svg
+                  <AtelierIcon
+                    kind={direction}
                     className="extension-widget-placement-icon"
-                    viewBox="0 0 8 6"
-                    width="8"
-                    height="6"
-                    data-direction={widget.placement === "belowEditor" ? "down" : "up"}
+                    size={8}
+                    height={6}
+                    data-direction={direction}
                     focusable="false"
-                  >
-                    <path
-                      d={widget.placement === "belowEditor"
-                        ? "M0 0h8L4 6z"
-                        : "M4 0l4 6H0z"}
-                    />
-                  </svg>
+                  />
                 </span>
                 <span className="extension-widget-key">{widget.key}</span>
               </>

@@ -9,6 +9,7 @@ import {
   isFilePathAllowed,
   isWindowsAbsolutePath,
 } from "@/lib/file-access";
+import { isCloudCwd } from "@/lib/cloud-cwd";
 import { readOnlyGitEnvironment } from "@/lib/git-environment";
 import { buildEntriesFromFiles, filterFileEntries, type FileIndexEntry } from "@/lib/file-fuzzy";
 import { isHiddenOutsideGit } from "@/lib/file-tree-visibility";
@@ -123,7 +124,7 @@ export async function GET(req: NextRequest) {
       : DEFAULT_MATCH_LIMIT;
 
     const allowedRoots = await getAllowedFileRoots();
-    if (!isFilePathAllowed(cwd, allowedRoots)) {
+    if (!isFilePathAllowed(cwd, allowedRoots) || isCloudCwd(cwd)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 

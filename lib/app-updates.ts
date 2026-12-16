@@ -4,7 +4,7 @@ import type {
   AppUpdateInfo,
   AppUpdateProjectId,
 } from "@/lib/app-update-types";
-import { APP_DISTRIBUTION_NAME, APP_VERSION } from "./branding";
+import { APP_DISTRIBUTION_NAME, APP_RELEASE_REPOSITORY, APP_VERSION } from "./branding";
 
 export const APP_UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const APP_UPDATE_RETRY_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -36,8 +36,7 @@ export const APP_UPDATE_PROJECTS: readonly AppUpdateProject[] = [
   {
     id: "pi-agent-desktop",
     name: APP_DISTRIBUTION_NAME,
-    // Fork: installers come from Denis-Tang/pi-agent-desktop (see FORK.md).
-    repository: "Denis-Tang/pi-agent-desktop",
+    repository: APP_RELEASE_REPOSITORY,
     currentVersion: APP_VERSION,
   },
 ];
@@ -104,6 +103,10 @@ export function getNextAppUpdateCheckAt(
       ? Math.max(now, (checkedAt as number) + APP_UPDATE_CHECK_INTERVAL_MS)
       : now;
   }));
+}
+
+export function isProjectReleaseUrl(project: AppUpdateProject, url: URL): boolean {
+  return url.href.startsWith(`${repositoryUrl(project)}/releases/tag/`);
 }
 
 function repositoryUrl(project: AppUpdateProject): string {
@@ -180,7 +183,7 @@ function parseRelease(project: AppUpdateProject, raw: GitHubRelease): AppCompone
 
   const highlights = parseReleaseHighlights(raw.body);
   const releaseUrl = new URL(raw.html_url);
-  if (releaseUrl.protocol !== "https:" || releaseUrl.hostname !== "github.com") {
+  if (!isProjectReleaseUrl(project, releaseUrl)) {
     throw new Error("GitHub returned an invalid release URL.");
   }
 

@@ -11,6 +11,7 @@ import {
 import { handleExternalLinkClick } from "@/lib/desktop-native";
 import { summarizeReleaseHighlights } from "@/lib/app-update-summary";
 import { installLatestDesktopRelease, type DesktopUpgradeProgress } from "@/lib/desktop-updater";
+import { AtelierIcon } from "./AtelierIcon";
 import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton } from "./SettingsUi";
 
@@ -154,7 +155,7 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
                   title={t("appSettings.openRelease")}
                   onClick={(event) => handleExternalLinkClick(event, releaseHref)}
                 >
-                  {latestReleaseText} <span aria-hidden="true">↗</span>
+                  {latestReleaseText} <AtelierIcon kind="external" size={12} />
                 </a>
               )}
               {updateAvailable && <span className="settings-update-badge">{t("appSettings.upgradeAvailable")}</span>}

@@ -10,7 +10,8 @@
 // the menu state and wires the actions in.
 
 import { AppCombobox } from "./AppCombobox";
-import type { RefObject } from "react";
+import { AtelierIcon } from "./AtelierIcon";
+import { useEffect, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isImeComposing } from "@/lib/ime";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
@@ -241,6 +242,9 @@ interface ProjectContextMenuProps {
   onShowWorktrees: () => void;
   onShowNewWorktree: () => void;
   onBackToActions: () => void;
+  /** Composer pages are embedded in the right pane, not independently positioned. */
+  host?: HTMLElement;
+  composer?: boolean;
   onOpenTerminal?: () => void;
   onReveal: () => void;
   /** The project sits in the Archive group: the menu is Restore + Reveal. */
@@ -256,7 +260,7 @@ interface ProjectContextMenuProps {
   onSwitchBranch: (branch: string) => void;
   onFetch: () => void;
   onSelectWorktree: (path: string) => void;
-  onRequestRemove: (path: string) => void;
+  onRequestRemove?: (path: string) => void;
   onConfirmRemove: (removal: WorktreeRemoval) => void;
   onCancelRemove: () => void;
   onNewBranchChange: (value: string) => void;
@@ -269,13 +273,17 @@ export function ProjectContextMenuPanel({
   menuRef, projectRoot, pos, anchor, view, branchMenu, branchLoading, selectedCwd, switchingBranch,
   fetching, worktreeBusy, worktreeError, confirmRemove, newBranch,
   canReveal, revealLabel, projectRevealError, t,
-  onShowBranches, onShowWorktrees, onShowNewWorktree, onBackToActions, onOpenTerminal, onReveal, archived = false, onArchive, onRestore,
+  onShowBranches, onShowWorktrees, onShowNewWorktree, onBackToActions, composer = false, onOpenTerminal, onReveal, archived = false, onArchive, onRestore,
   pinned = false, onTogglePin, deleteSessionsCount = 0, onDeleteSessions,
   onSwitchBranch, onFetch, onSelectWorktree, onRequestRemove, onConfirmRemove, onCancelRemove,
   onNewBranchChange, onCreateWorktree,
   onClose = () => {},
 }: ProjectContextMenuProps) {
-  useMenuNavigation(view !== "new-worktree" && !confirmRemove, menuRef, onClose);
+  useMenuNavigation(!composer && view !== "new-worktree" && !confirmRemove, menuRef, onClose);
+  useEffect(() => {
+    if (!composer || view === "new-worktree" || menuRef.current?.contains(document.activeElement)) return;
+    menuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [composer, menuRef, view]);
   // The menu is far taller than the row that opened it, so its real height is
   // measured after rendering: a row near the bottom of the window flips the
   // menu upward instead of letting it run off the screen.
@@ -297,7 +305,7 @@ export function ProjectContextMenuPanel({
       className="sidebar-project-context-menu-back"
       onClick={onClick}
     >
-      <span aria-hidden="true">‹</span> {label}
+      <AtelierIcon kind="left" size={12} style={{ display: "inline-block", verticalAlign: "middle" }} /> {label}
     </button>
   );
 
@@ -358,8 +366,8 @@ export function ProjectContextMenuPanel({
   } else if (view === "branches") {
     body = (
       <>
-        {back(t("sidebar.moreActions"), onBackToActions)}
-        <div className="sidebar-project-context-menu-heading">{t("sidebar.switchBranch")}</div>
+        {back(t(composer ? "sidebar.switchBranch" : "sidebar.moreActions"), onBackToActions)}
+        {!composer && <div className="sidebar-project-context-menu-heading">{t("sidebar.switchBranch")}</div>}
         {loadingHint}
         {loaded && data && (
           <>
@@ -372,7 +380,7 @@ export function ProjectContextMenuPanel({
                 onClick={onFetch}
                 title={t("sidebar.fetchBranchesTitle")}
               >
-                <span className={fetching ? "sidebar-project-context-menu-branch-spinner" : undefined} aria-hidden="true">↻</span>
+                <AtelierIcon kind="refresh" size={12} className={fetching ? "sidebar-project-context-menu-branch-spinner" : undefined} />
                 <span>{fetching ? t("sidebar.fetchingBranches") : t("sidebar.fetchBranches")}</span>
               </button>
             )}
@@ -399,7 +407,7 @@ export function ProjectContextMenuPanel({
                     <span>{name}</span>
                     {holder && <span className="sidebar-project-context-menu-branch-tag">worktree</span>}
                     {remote && !holder && <span className="sidebar-project-context-menu-branch-tag">{t("sidebar.remoteBranchTag")}</span>}
-                    {switching && <span className="sidebar-project-context-menu-branch-spinner" aria-hidden="true">↻</span>}
+                    {switching && <AtelierIcon kind="refresh" size={12} className="sidebar-project-context-menu-branch-spinner" style={{ display: "inline-block", verticalAlign: "middle" }} />}
                   </button>
                 );
               })}
@@ -408,14 +416,15 @@ export function ProjectContextMenuPanel({
             )}
           </>
         )}
+        {composer && loaded && !data?.isGit && <div className="sidebar-project-context-menu-hint">{t("sidebar.worktreesNeedGit")}</div>}
         {errorHint}
       </>
     );
   } else if (view === "worktrees") {
     body = (
       <>
-        {back(t("sidebar.moreActions"), onBackToActions)}
-        <div className="sidebar-project-context-menu-heading">{t("sidebar.switchWorktree")}</div>
+        {back(t(composer ? "chat.locationSwitchTree" : "sidebar.moreActions"), onBackToActions)}
+        {!composer && <div className="sidebar-project-context-menu-heading">{t("sidebar.switchWorktree")}</div>}
         {loadingHint}
         {loaded && data && !data.isGit && (
           <div className="sidebar-project-context-menu-hint">{t("sidebar.worktreesNeedGit")}</div>
@@ -455,7 +464,7 @@ export function ProjectContextMenuPanel({
                     <span className="sidebar-project-context-menu-label">{worktreeLabel(worktree)}</span>
                     {worktree.isMain && <span className="sidebar-project-context-menu-branch-tag">{t("sidebar.main")}</span>}
                   </button>
-                  {!worktree.isMain && (
+                  {!worktree.isMain && onRequestRemove && (
                     <button
                       type="button"
                       className="worktree-remove-button"
@@ -464,12 +473,7 @@ export function ProjectContextMenuPanel({
                       aria-label={t("sidebar.removeWorktreeTitle", { path: worktree.path })}
                       onClick={() => onRequestRemove(worktree.path)}
                     >
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                        <path d="M10 11v6M14 11v6" />
-                        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                      </svg>
+                      <AtelierIcon kind="trash" size={12} />
                     </button>
                   )}
                 </div>
@@ -481,7 +485,7 @@ export function ProjectContextMenuPanel({
               title={t("sidebar.createWorktreeTitle")}
               onClick={onShowNewWorktree}
             >
-              {t("sidebar.newWorktree")}
+              {t(composer ? "chat.locationNewTree" : "sidebar.newWorktree")}
             </button>
           </>
         )}
@@ -493,11 +497,12 @@ export function ProjectContextMenuPanel({
     const canCreate = !worktreeBusy && newBranch.trim().length > 0;
     body = (
       <>
-        {back(t("sidebar.switchWorktree"), onShowWorktrees)}
-        <div className="sidebar-project-context-menu-heading">{t("sidebar.newWorktree")}</div>
+        {back(t(composer ? "chat.locationNewTree" : "sidebar.switchWorktree"), onShowWorktrees)}
+        {!composer && <div className="sidebar-project-context-menu-heading">{t("sidebar.newWorktree")}</div>}
         <div className="sidebar-project-context-menu-form">
           <AppCombobox
             autoFocus
+            inline={composer}
             value={newBranch}
             options={branchOptions}
             placeholder={t("sidebar.branchName")}
@@ -537,9 +542,19 @@ export function ProjectContextMenuPanel({
   return (
     <div
       ref={menuRef}
-      className={`sidebar-project-context-menu native-popover app-menu${view === "actions" ? "" : " sidebar-project-context-menu--wide"}`}
-      style={{ top: position.top, left: position.left, maxHeight: "min(70vh, 420px)", overflowY: "auto" }}
+      className={composer ? "sidebar-project-context-menu workspace-git-page" : `sidebar-project-context-menu native-popover app-menu${view === "actions" ? "" : " sidebar-project-context-menu--wide"}`}
+      style={composer ? undefined : { top: position.top, left: position.left, maxHeight: "min(70vh, 420px)", overflowY: "auto" }}
+      onFocus={composer ? (event) => {
+        if (event.target instanceof HTMLButtonElement) event.target.scrollIntoView({ block: "nearest" });
+      } : undefined}
+      onKeyDown={composer ? (event) => {
+        if (event.key !== "ArrowLeft" || isImeComposing(event) || event.target instanceof HTMLInputElement) return;
+        event.preventDefault();
+        if (view === "new-worktree") onShowWorktrees();
+        else onBackToActions();
+      } : undefined}
       role="menu"
+      aria-label={composer ? t(view === "branches" ? "sidebar.switchBranch" : view === "new-worktree" ? "chat.locationNewTree" : "chat.locationSwitchTree") : undefined}
     >
       {body}
     </div>
@@ -547,5 +562,5 @@ export function ProjectContextMenuPanel({
 }
 
 export function ProjectContextMenu(props: ProjectContextMenuProps) {
-  return createPortal(<ProjectContextMenuPanel {...props} />, document.body);
+  return createPortal(<ProjectContextMenuPanel {...props} />, props.host ?? document.body);
 }

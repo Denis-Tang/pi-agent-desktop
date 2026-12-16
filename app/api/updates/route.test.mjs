@@ -37,11 +37,11 @@ function cachedState(latestVersion, checkedAt = Date.now()) {
       "pi-agent-desktop": {
         project: "pi-agent-desktop",
         name: "pi-agent-desktop",
-        repository: "abcwyc/pi-agent-desktop",
-        repositoryUrl: "https://github.com/abcwyc/pi-agent-desktop",
+        repository: "Denis-Tang/pi-agent-desktop",
+        repositoryUrl: "https://github.com/Denis-Tang/pi-agent-desktop",
         currentVersion: latestVersion,
         latestVersion,
-        releaseUrl: `https://github.com/abcwyc/pi-agent-desktop/releases/tag/v${latestVersion}`,
+        releaseUrl: `https://github.com/Denis-Tang/pi-agent-desktop/releases/tag/desktop-v${latestVersion}`,
         updateAvailable: false,
         releaseStatus: "available",
       },
@@ -51,8 +51,8 @@ function cachedState(latestVersion, checkedAt = Date.now()) {
 
 function githubRelease(version) {
   return {
-    tag_name: `v${version}`,
-    html_url: `https://github.com/abcwyc/pi-agent-desktop/releases/tag/v${version}`,
+    tag_name: `desktop-v${version}`,
+    html_url: `https://github.com/Denis-Tang/pi-agent-desktop/releases/tag/desktop-v${version}`,
     body: "",
     draft: false,
     prerelease: false,
@@ -69,6 +69,14 @@ function stubGitHub(handler) {
 }
 
 const get = async (query = "") => (await GET(new Request(`http://localhost/api/updates${query}`))).json();
+
+test("a fresh cache from the original repository cannot redirect or delay fork updates", async () => {
+  await writeFile(statePath, JSON.stringify(cachedState(newer)).replaceAll("Denis-Tang", "abcwyc"));
+  const calls = stubGitHub(() => Response.json(githubRelease(newer)));
+  const data = await get();
+  assert.deepEqual(calls, ["https://api.github.com/repos/Denis-Tang/pi-agent-desktop/releases/latest"]);
+  assert.equal(data.updates[0].releaseUrl, githubRelease(newer).html_url);
+});
 
 test("re-checks a fresh cache whose latest release is older than the installed app", async () => {
   if (patch === 0) return; // no older patch to stand in for the stale cache

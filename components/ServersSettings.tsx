@@ -1,0 +1,292 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useI18n } from "@/hooks/useI18n";
+import { ChatConfirmDialog } from "./ChatConfirmDialog";
+import { ConfigButton, ConfigSwitch } from "./SettingsUi";
+
+interface ServerConfig {
+  id: string;
+  name: string;
+  sshHost: string;
+  enabled: boolean;
+}
+
+interface ServerList {
+  servers: ServerConfig[];
+  revision: string;
+}
+
+const checks = ["online", "worker", "vpn", "debian", "docker"] as const;
+type ServerStatus = Record<(typeof checks)[number], boolean>;
+type Draft = Pick<ServerConfig, "name" | "sshHost"> & { id?: string };
+type FieldErrors = Partial<Record<"name" | "sshHost", string>>;
+
+const serversUrl = "/api/cloud/servers";
+const headers = { "X-Pi-Cloud": "status" };
+const sshAlias = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
+
+async function readServerList(response: Response): Promise<ServerList> {
+  if (!response.ok) throw new Error("Server list unavailable");
+  const data = await response.json() as ServerList | null;
+  if (typeof data?.revision !== "string" || !Array.isArray(data.servers) || !data.servers.every(row =>
+    typeof row?.id === "string" && typeof row.name === "string" && typeof row.sshHost === "string" && typeof row.enabled === "boolean",
+  )) throw new Error("Invalid server list");
+  return data;
+}
+
+function validateDraft(draft: Draft, servers: ServerConfig[]): FieldErrors {
+  const errors: FieldErrors = {};
+  const name = draft.name.trim();
+  if (!name || name.length > 48 || /[\p{Cc}\p{Cf}]/u.test(name)) errors.name = "servers.nameInvalid";
+  else if (servers.some(server => server.id !== draft.id && server.name.toLowerCase() === name.toLowerCase())) errors.name = "servers.nameDuplicate";
+  const { sshHost } = draft;
+  if (sshAlias.exec(sshHost)?.[0] !== sshHost) errors.sshHost = "servers.hostInvalid";
+  else if (servers.some(server => server.id !== draft.id && server.sshHost.toLowerCase() === sshHost.toLowerCase())) errors.sshHost = "servers.hostDuplicate";
+  return errors;
+}
+
+function ServerConnectionTest({ server, children }: { server: ServerConfig; children: ReactNode }) {
+  const { t } = useI18n();
+  const id = useId();
+  const [result, setResult] = useState<ServerStatus | "testing" | "error" | null>(null);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  const testConnection = async () => {
+    if (!server.enabled || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setResult("testing");
+    try {
+      const response = await fetch(`/api/cloud/status?server=${encodeURIComponent(server.id)}`, {
+        headers, cache: "no-store", signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("Test unavailable");
+      const status = await response.json() as ServerStatus | null;
+      if (!status || !checks.every(check => typeof status[check] === "boolean")) throw new Error("Invalid status");
+      if (!controller.signal.aborted) setResult(status);
+    } catch {
+      if (!controller.signal.aborted) setResult("error");
+    } finally {
+      request.current = null;
+    }
+  };
+
+  return (
+    <>
+      <div className="settings-action-group">
+        <ConfigButton size="small" onClick={() => void testConnection()} disabled={!server.enabled || result === "testing"}
+          aria-describedby={server.enabled ? undefined : id}>
+          {t(result === "testing" ? "servers.testing" : "servers.test")}
+        </ConfigButton>
+        {children}
+      </div>
+      {!server.enabled && <p id={id} className="settings-option-hint">{t("servers.testDisabled")}</p>}
+      <div aria-live="polite" aria-busy={result === "testing"}>
+        {result === "error" && <p className="settings-general-error">{t("servers.testError")}</p>}
+        {result && typeof result === "object" && (
+          <dl className="servers-settings-checks">
+            {checks.map(check => (
+              <div key={check}>
+                <dt>{t(`servers.status.${check}`)}</dt>
+                <dd data-available={result[check]}>{t(check === "online"
+                  ? result.online ? "servers.sshUp" : "servers.sshDown"
+                  : check === "vpn" ? result.vpn ? "servers.verified" : "servers.notVerified"
+                    : result[check] ? "servers.ready" : "servers.notReady")}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function ServersSettings({ active }: { active: boolean }) {
+  const { t } = useI18n();
+  const id = useId();
+  const [list, setList] = useState<ServerList | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [remove, setRemove] = useState<ServerConfig | null>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const hostInput = useRef<HTMLInputElement>(null);
+  const editorOpener = useRef<HTMLButtonElement | null>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const editing = draft !== null;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(serversUrl, { headers, cache: "no-store", signal: controller.signal })
+      .then(readServerList)
+      .then(next => { if (!controller.signal.aborted) setList(next); })
+      .catch(() => { if (!controller.signal.aborted) setLoadFailed(true); });
+    return () => controller.abort();
+  }, [attempt]);
+
+  useEffect(() => {
+    if (editing && active) nameInput.current?.focus();
+  }, [active, editing]);
+
+  function reloadList() {
+    setList(null);
+    setLoadFailed(false);
+    setAttempt(value => value + 1);
+  }
+
+  function openEditor(opener: HTMLButtonElement, server?: ServerConfig) {
+    editorOpener.current = opener;
+    setError(null);
+    setFieldErrors({});
+    setDraft(server ? { id: server.id, name: server.name, sshHost: server.sshHost } : { name: "", sshHost: "" });
+  }
+
+  function closeEditor() {
+    setDraft(null);
+    // The opener may still be disabled until React commits the saved list.
+    requestAnimationFrame(() => (editorOpener.current ?? addButton.current)?.focus({ preventScroll: true }));
+  }
+
+  async function saveServers(servers: ServerConfig[], onSaved?: () => void) {
+    if (!list || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const response = await fetch(serversUrl, {
+        method: "PUT", cache: "no-store", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: list.revision, servers }),
+      });
+      if (response.status === 409) {
+        setDraft(null);
+        setRemove(null);
+        setError("servers.conflict");
+        reloadList();
+        return;
+      }
+      if (response.status === 400) {
+        setError("servers.invalidFields");
+        return;
+      }
+      setList(await readServerList(response));
+      onSaved?.();
+      window.dispatchEvent(new Event("pi:cloud-servers-changed"));
+    } catch {
+      setError("servers.saveError");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function submitEditor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft || !list || saving) return;
+    const errors = validateDraft(draft, list.servers);
+    setFieldErrors(errors);
+    setError(null);
+    if (errors.name || errors.sshHost) {
+      (errors.name ? nameInput : hostInput).current?.focus();
+      return;
+    }
+    const fields = { name: draft.name.trim(), sshHost: draft.sshHost };
+    if (draft.id) {
+      void saveServers(list.servers.map(server => server.id === draft.id ? { ...server, ...fields } : server), closeEditor);
+    } else {
+      try {
+        void saveServers([...list.servers, { ...fields, id: crypto.randomUUID(), enabled: true }], closeEditor);
+      } catch {
+        setError("servers.saveError");
+      }
+    }
+  }
+
+  const errorMessage = error && t(error);
+  return (
+    <div className="settings-general servers-settings">
+      <h2 className="settings-general-title">{t("settings.servers")}</h2>
+      <p className="settings-general-description">{t("servers.intro")}</p>
+      <section className="settings-general-section" aria-labelledby={`${id}-nodes`}>
+        <div className="servers-settings-heading">
+          <h3 id={`${id}-nodes`} className="settings-general-heading">{t("servers.nodes")}</h3>
+          <ConfigButton ref={addButton} size="small" disabled={!list || saving || editing} onClick={event => openEditor(event.currentTarget)}>
+            {t("servers.add")}
+          </ConfigButton>
+        </div>
+        {!list && !loadFailed && <p role="status" className="settings-option-hint">{t("servers.loading")}</p>}
+        {loadFailed && <div className="settings-action-group">
+          <p role="alert" className="settings-general-error">{t("servers.loadError")}</p>
+          <ConfigButton size="small" onClick={reloadList}>{t("common.retry")}</ConfigButton>
+        </div>}
+        {!draft && !remove && errorMessage && <p role="alert" className="settings-general-error">{errorMessage}</p>}
+        {draft && (
+          <form className="settings-option-list servers-settings-editor" aria-labelledby={`${id}-edit`} onSubmit={submitEditor} noValidate>
+            <h4 id={`${id}-edit`} className="settings-option-title">{t(draft.id ? "servers.editTitle" : "servers.add")}</h4>
+            <p className="settings-option-hint">{t("servers.setup", { config: "~/.ssh/config", command: "ssh dev-box" })}</p>
+            <label>
+              {t("servers.name")}
+              <input ref={nameInput} className="servers-settings-input" autoComplete="off" required
+                value={draft.name} readOnly={saving} aria-invalid={Boolean(fieldErrors.name)}
+                aria-describedby={fieldErrors.name ? `${id}-name-error` : undefined}
+                onChange={event => { setDraft({ ...draft, name: event.target.value }); setFieldErrors({ ...fieldErrors, name: undefined }); setError(null); }} />
+            </label>
+            {fieldErrors.name && <p id={`${id}-name-error`} role="alert" className="settings-general-error">{t(fieldErrors.name)}</p>}
+            <label>
+              {t("servers.sshHost")}
+              <input ref={hostInput} className="servers-settings-input is-mono" autoComplete="off" autoCapitalize="off" spellCheck={false} required
+                value={draft.sshHost} readOnly={saving} aria-invalid={Boolean(fieldErrors.sshHost)}
+                aria-describedby={`${id}-host-hint${fieldErrors.sshHost ? ` ${id}-host-error` : ""}`}
+                onChange={event => { setDraft({ ...draft, sshHost: event.target.value }); setFieldErrors({ ...fieldErrors, sshHost: undefined }); setError(null); }} />
+            </label>
+            <p id={`${id}-host-hint`} className="settings-option-hint">{t("servers.hostHint")}</p>
+            {fieldErrors.sshHost && <p id={`${id}-host-error`} role="alert" className="settings-general-error">{t(fieldErrors.sshHost)}</p>}
+            {errorMessage && <p role="alert" className="settings-general-error">{errorMessage}</p>}
+            <div className="settings-action-group">
+              <ConfigButton variant="primary" type="submit" disabled={saving}>{t(saving ? "servers.saving" : "servers.save")}</ConfigButton>
+              <ConfigButton disabled={saving} onClick={() => { setError(null); closeEditor(); }}>{t("servers.cancel")}</ConfigButton>
+            </div>
+          </form>
+        )}
+        {list && (list.servers.length === 0
+          ? <p className="settings-option-hint">{t("servers.empty")}</p>
+          : <ul className="settings-option-list servers-settings-list">
+            {list.servers.map(server => (
+              <li className="settings-option servers-settings-row" key={server.id}>
+                <div className="servers-settings-heading">
+                  <div className="settings-option-text">
+                    <h4 className="settings-option-title">{server.name}</h4>
+                    <code className="settings-option-hint">{server.sshHost}</code>
+                  </div>
+                  <div className="servers-settings-switch">
+                    <span className="settings-option-hint">{t(server.enabled ? "servers.enabled" : "servers.disabled")}</span>
+                    <ConfigSwitch checked={server.enabled} disabled={saving || editing}
+                      label={t("servers.enabledFor", { name: server.name })}
+                      onChange={enabled => void saveServers(list.servers.map(item => item.id === server.id ? { ...item, enabled } : item))} />
+                  </div>
+                </div>
+                <ServerConnectionTest key={`${server.sshHost}/${server.enabled}`} server={server}>
+                  <ConfigButton size="small" disabled={saving || editing} onClick={event => openEditor(event.currentTarget, server)}>{t("servers.edit")}</ConfigButton>
+                  <ConfigButton variant="ghost" size="small" disabled={saving || editing} onClick={() => { setError(null); setRemove(server); }}>{t("servers.remove")}</ConfigButton>
+                </ServerConnectionTest>
+              </li>
+            ))}
+          </ul>)}
+      </section>
+      <p className="settings-general-description servers-settings-note">{t("servers.workspace")}</p>
+      {active && list && remove && createPortal(
+        <ChatConfirmDialog title={t("servers.removeTitle")} subject={remove.name} body={t("servers.removeBody")}
+          confirmLabel={t("servers.remove")} cancelLabel={t("servers.cancel")} danger busy={saving} error={errorMessage}
+          onCancel={() => { setError(null); setRemove(null); }}
+          onConfirm={() => void saveServers(list.servers.filter(server => server.id !== remove.id), () => {
+            setRemove(null);
+            requestAnimationFrame(() => addButton.current?.focus({ preventScroll: true }));
+          })} />,
+        document.body,
+      )}
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ import { APP_REPOSITORY_URL, PRODUCT_NAME } from "@/lib/branding";
 import { handleExternalLinkClick } from "@/lib/desktop-native";
 import { resolveStarPrompt } from "@/lib/star-prompt";
 import { useI18n } from "@/hooks/useI18n";
+import { AtelierIcon } from "./AtelierIcon";
 
 /**
  * One-time "star us on GitHub" card. AppShell decides when to show it
@@ -26,15 +27,10 @@ export function StarPrompt({ onClose }: { onClose: () => void }) {
         title={t("starPrompt.close")}
         onClick={dismiss}
       >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
+        <AtelierIcon kind="close" size={12} />
       </button>
       <div className="native-star-prompt-title">
-        <svg className="native-star-prompt-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 3.2l2.7 5.5 6 .9-4.35 4.25 1.03 6L12 17l-5.38 2.85 1.03-6L3.3 9.6l6-.9z" />
-        </svg>
+        <AtelierIcon kind="star" size={18} className="native-star-prompt-icon" />
         {t("starPrompt.title", { product: PRODUCT_NAME })}
       </div>
       <div className="native-star-prompt-body">{t("starPrompt.body")}</div>

@@ -21,7 +21,7 @@ import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { validateUpdaterPublicKey } from "./configure-updater-public-key.mjs";
-import { rootDir } from "./release-components.mjs";
+import { compareVersions, desktopReleaseTag, readLocalDesktopVersionFiles, rootDir } from "./release-components.mjs";
 import {
   buildWindowsUpdaterManifest,
   repositoryFromUpdaterEndpoint,
@@ -68,24 +68,21 @@ const keyPath = resolve(
 const notesFile = option("--notes-file");
 
 const tauriConfig = JSON.parse(await readFile(join(rootDir, "src-tauri", "tauri.conf.json"), "utf8"));
-const version = JSON.parse(
-  await readFile(join(rootDir, "src-tauri", "pi-agent-desktop-package.json"), "utf8"),
-).version;
-const cargoVersion = /^version\s*=\s*"([^"]+)"/m.exec(
-  await readFile(join(rootDir, "src-tauri", "Cargo.toml"), "utf8"),
-)?.[1];
-if (cargoVersion !== version) {
-  fail(`src-tauri/Cargo.toml is ${cargoVersion} but pi-agent-desktop-package.json is ${version}`);
-}
+const { desktopPackage: { version } } = await readLocalDesktopVersionFiles();
 const repository = repositoryFromUpdaterEndpoint(tauriConfig.plugins?.updater?.endpoints?.[0]);
 const productName = tauriConfig.productName;
-const tag = `desktop-v${version}`;
+const tag = desktopReleaseTag(version);
 
-// Each release needs a version no installed copy has: the app only offers a
-// strictly newer one, and `gh release create` cannot move an existing tag.
-const existingTag = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`], { cwd: rootDir });
-if (existingTag.status === 0) {
-  fail(`tag ${tag} already exists; merge a newer upstream release (its version is ours) first`);
+// GitHub Latest went back to 0.9.1 after 1.0.2. Neither line may be stranded,
+// even in a shallow checkout without historical tags.
+const tags = spawnSync("git", ["tag", "--list", "desktop-v*"], { cwd: rootDir, encoding: "utf8" });
+if (tags.status !== 0) fail("cannot check previous desktop release tags");
+let highest = "1.0.2";
+for (const match of tags.stdout.matchAll(/^desktop-v(\d+\.\d+\.\d+)$/gm)) {
+  if (compareVersions(match[1], highest) > 0) highest = match[1];
+}
+if (compareVersions(version, highest) <= 0) {
+  fail(`choose a version newer than ${highest} with node scripts/bump-pi-agent-desktop-version.mjs <version> first`);
 }
 
 if (!existsSync(keyPath)) fail(`updater private key not found: ${keyPath}`);
@@ -138,7 +135,7 @@ if (!skipBuild) {
     run("npm", ["run", "desktop:prepare"], {
       NODE_OPTIONS: [
         process.env.NODE_OPTIONS,
-        "--max-old-space-size=8192",
+        "--max-old-space-size=12288",
         `--require ${JSON.stringify(join(rootDir, "scripts", "windows-trace-shim.cjs"))}`,
       ].filter(Boolean).join(" "),
     });

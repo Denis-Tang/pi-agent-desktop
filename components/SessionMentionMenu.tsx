@@ -6,6 +6,7 @@
 import type { MutableRefObject } from "react";
 import type { SessionMentionEntry } from "@/lib/file-fuzzy";
 import { useI18n } from "@/hooks/useI18n";
+import { AtelierIcon } from "./AtelierIcon";
 
 interface SessionMentionMenuProps {
   /** False until the session index has been fetched once. */
@@ -85,9 +86,7 @@ export function SessionMentionMenu({ loaded, matches, activeIndex, itemRefs, onP
                 fontSize: "var(--fs-body)",
               }}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" />
-              </svg>
+              <AtelierIcon kind="chat" size={14} aria-hidden="true" />
               <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
                 <span style={{ display: "block", color: "var(--text-dim)", fontSize: "var(--fs-micro)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.firstMessage}</span>

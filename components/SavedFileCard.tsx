@@ -5,6 +5,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { formatAttachmentSize } from "@/lib/chat-attachments";
 import { revealItemInDirNative } from "@/lib/desktop-native";
 import { isTauriDesktop } from "@/lib/desktop-updater";
+import { AtelierIcon } from "./AtelierIcon";
 
 export interface SavedFileInfo {
   path: string;
@@ -46,11 +47,7 @@ export function SavedFileCard({ file }: { file: SavedFileInfo }) {
 
   return (
     <div className="saved-file-card">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-        <polyline points="7 10 12 15 17 10" />
-        <line x1="12" y1="15" x2="12" y2="3" />
-      </svg>
+      <AtelierIcon kind="download" size={16} />
       <div className="saved-file-card-text">
         <span className="saved-file-card-name">{file.name}</span>
         <span className="saved-file-card-path" title={file.path}>

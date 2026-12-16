@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AtelierIcon } from "./AtelierIcon";
 import { createPortal } from "react-dom";
 import type { NativeMenuEntry } from "@/lib/desktop-menu-model";
 import { closeDomMenu, getDomMenu, subscribeDomMenu, type DomMenuState } from "@/lib/dom-menu-store";
@@ -133,7 +134,7 @@ function MenuPanel({
               onClick={(event) => onSubmenu(index, event.currentTarget.getBoundingClientRect(), event.detail === 0)}
             >
               <span className="dom-context-menu-label">{entry.label}</span>
-              <span className="dom-context-menu-chevron" aria-hidden="true">›</span>
+              <AtelierIcon kind="right" size={12} className="dom-context-menu-chevron" />
             </button>
           );
         }

@@ -83,7 +83,7 @@ test("uploads into a credential store are refused", async () => {
 });
 
 test("isCredentialPath covers the listed stores and leaves project secrets alone", () => {
-  for (const relative of [".aws/credentials", ".netrc", ".git-credentials", ".docker/config.json", ".config/gcloud/x"]) {
+  for (const relative of [".aws/credentials", ".netrc", ".git-credentials", ".docker/config.json", ".config/gcloud/x", ".pi-studio/agent/auth.json"]) {
     assert.equal(isCredentialPath(path.join(home, relative), home), true, relative);
   }
   for (const relative of ["work/app/.env", ".sshrc", ".pi/agent/settings.json", ".docker/other.json"]) {

@@ -10,6 +10,7 @@ import {
   getLatestAppRelease,
   getUnknownAppReleaseInfo,
   isAppUpdateDue,
+  isProjectReleaseUrl,
 } from "@/lib/app-updates";
 import type {
   AppComponentReleaseInfo,
@@ -65,7 +66,7 @@ function restoreCachedRelease(
   const raw = value as Partial<AppComponentReleaseInfo>;
   const base = getUnknownAppReleaseInfo(project);
 
-  if (raw.project !== project.id) return null;
+  if (raw.project !== project.id || raw.repository !== project.repository) return null;
   if (raw.releaseStatus === "unpublished") {
     return { ...base, releaseStatus: "unpublished" };
   }
@@ -79,7 +80,7 @@ function restoreCachedRelease(
 
   try {
     const releaseUrl = new URL(raw.releaseUrl);
-    if (releaseUrl.protocol !== "https:" || releaseUrl.hostname !== "github.com") return null;
+    if (!isProjectReleaseUrl(project, releaseUrl)) return null;
     return {
       ...base,
       latestVersion: raw.latestVersion,
@@ -122,6 +123,7 @@ async function readState(): Promise<UpdateCheckState> {
       const release = rawReleases[project.id];
       const restored = restoreCachedRelease(project, release);
       if (restored) releases[project.id] = restored;
+      else if (release) delete lastCheckedAt[project.id];
     }
     return { version: STATE_VERSION, lastCheckedAt, releases };
   } catch (error) {

@@ -1,5 +1,7 @@
 "use client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
+import { CloudTaskBar } from "./CloudTaskBar";
+import { isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { UnavailableWorkspaceNotice } from "@/lib/workspace-availability";
@@ -15,6 +17,7 @@ import { ConversationFind } from "./ConversationFind";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
+import { AtelierIcon } from "./AtelierIcon";
 import { ToolStepGroup } from "./ToolStepGroup";
 import { useProcessThinking } from "@/hooks/useProcessThinking";
 import { groupToolSteps, stepKind, summarizeToolSteps } from "@/lib/tool-step-groups";
@@ -22,6 +25,9 @@ import { useReportDesktopReady } from "./desktop";
 import { MarkdownBody } from "./MarkdownBody";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { NewSessionWelcome } from "./NewSessionWelcome";
+import { ComposerWorkLocation, useCloudServerCatalog, type CloudLocationPicker, type RemoteTarget } from "./ComposerWorkLocation";
+import { RemoteComposer } from "./RemoteComposer";
+import { getDraft, setDraft, type ChatDraft } from "@/lib/draft-store";
 import { ConversationNavigator, type ConversationTurnLocation } from "./ConversationNavigator";
 import { ExtensionWidgets } from "./ExtensionWidgets";
 import { ExtensionStatusLine, formatExtensionStatusLine } from "./ExtensionStatusLine";
@@ -70,6 +76,7 @@ interface Props {
   onSessionEnded?: (sessionId: string) => void;
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
   onSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
+  onRemoteSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
   onSessionForked?: (newSessionId: string) => void;
   modelsRefreshKey?: number;
   /** The cwd is known to be gone or unusable; the composer explains it and blocks new runs. */
@@ -90,6 +97,8 @@ interface Props {
   onSelectProject?: () => void;
   projectOptions?: string[];
   onProjectChange?: (projectRoot: string) => void;
+  onOpenBranches?: CloudLocationPicker["openBranches"];
+  composerBranch?: string | null;
   onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   /** Fired after non-image drops are copied into the session cwd (so the explorer can refresh). */
   onProjectFilesImported?: () => void;
@@ -280,9 +289,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
         }}
         title={expanded ? t("chat.collapseProcess") : t("chat.expandProcess")}
       >
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-base) var(--ease-native)" }}>
-          <polyline points="4 2.5 7.5 6 4 9.5" />
-        </svg>
+        <AtelierIcon kind="right" size={12} style={{ flexShrink: 0, transform: expanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-base) var(--ease-native)" }} />
         <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {parts.join(" · ")}
         </span>
@@ -298,10 +305,59 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
   );
 }
 
-export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props) {
+export function ChatWindow(props: Props) {
+  // Unmounting useAgentSession discards an abandoned new draft. Keep a private
+  // copy while the remote picker is open, never passing its files to the picker.
+  const [parked, setParked] = useState<{ key: string; draft: ChatDraft | null; target: RemoteTarget } | null>(null);
+  const { catalog, openCatalog } = useCloudServerCatalog();
+  const key = !props.session && props.newSessionCwd && props.workspaceKind === "project" && !props.panel
+    ? props.newSessionDraftKey : null;
+  if (parked && parked.key !== key) setParked(null);
+  const picker: CloudLocationPicker = {
+    cwd: props.newSessionCwd ?? "",
+    projects: props.projectOptions ?? [],
+    changeProject: props.onProjectChange,
+    selectProject: props.onSelectProject,
+    branch: props.composerBranch,
+    openBranches: props.onOpenBranches,
+    catalog,
+    openCatalog,
+    manageServers: () => props.onOpenSettings?.("servers"),
+    choose: (target) => {
+      if (!key) return;
+      if (target) {
+        setParked({ key, draft: parked?.key === key ? parked.draft : getDraft(key), target });
+      } else if (parked?.key === key) {
+        if (parked.draft) setDraft(key, parked.draft);
+        setParked(null);
+      }
+    },
+  };
+  if (parked && parked.key === key) {
+    const configured = catalog?.servers.find((server) => server.id === parked.target.server.id);
+    // A deleted/disabled device stays in the remote composer. Only an explicit
+    // local pick may restore the local agent and its parked draft here.
+    return <RemoteComposer key={parked.key} picker={picker} modelsRefreshKey={props.modelsRefreshKey}
+      target={{ ...parked.target, server: configured ?? parked.target.server }} available={configured?.enabled === true}
+      onCreated={props.onRemoteSessionCreated && (({ sessionId, cwd }, message) => {
+        if (parked.draft) setDraft(parked.key, parked.draft);
+        const now = new Date().toISOString();
+        props.onRemoteSessionCreated?.({
+          id: sessionId, cwd, path: "", created: now, modified: now, firstMessage: message,
+          messageCount: 1, transient: true,
+        }, parked.key);
+      })} />;
+  }
+  return <LocalChatWindow {...props} locationPicker={key ? picker : undefined} />;
+}
+
+function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
+  locationPicker?: CloudLocationPicker;
+}) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const chatOnly = workspaceKind === "chat" || session?.workspaceKind === "chat";
+  const remoteTask = isCloudWorkspaceHint(session?.cwd);
   const messageRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const completionNotificationsEnabled = !isHiddenRelation(session?.relation);
 
@@ -348,7 +404,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     sessionIdRef, scrollContainerRef, messageContentRef,
     lastUserMsgRef, promptAnchorActive,
     branchSummaryPending, handleAbortBranchSummary, routedModel,
-    handleSend, handleAbort, handleAbortRetry, startSideChat, handleFork, handleEditContent, cancelEdit, handleModelChange,
+    handleSend: sendLocal, handleAbort, handleAbortRetry, startSideChat, handleFork, handleEditContent, cancelEdit, handleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction, handleQueuedMessageAction,
     retryLoad,
     dismissModelScopeWarnings,
@@ -375,6 +431,16 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     onOpenSettings?.("models");
   }, [onOpenSettings]);
   // A chat's folder and whether it may use the computer; the server owns both.
+  const localExecutionAllowed = useRef(true);
+  useLayoutEffect(() => {
+    localExecutionAllowed.current = true;
+    return () => { localExecutionAllowed.current = false; };
+  }, []);
+  const handleSend = useCallback((...args: Parameters<typeof sendLocal>) => {
+    // A local reference expansion may resolve after switching away from its composer.
+    if (remoteTask && args[0].trimStart().startsWith("!")) return;
+    if (localExecutionAllowed.current) return sendLocal(...args);
+  }, [localExecutionAllowed, remoteTask, sendLocal]);
   const chatAccess = useChatAccess(session?.id, chatOnly && Boolean(session) && !isNew, handleChatAccessRebuilt);
   const handleToggleChatUnlocked = useCallback((nextUnlocked: boolean) => {
     if (sessionBusy) {
@@ -868,12 +934,12 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   }, [ctxKey, onContextUsageChange]);
   useEffect(() => () => { onContextUsageChange?.(null); }, [onContextUsageChange]);
 
-  const cwd = chatOnly ? undefined : session?.cwd ?? newSessionCwd;
+  const cwd = chatOnly || remoteTask ? undefined : session?.cwd ?? newSessionCwd;
   // A chat with its own folder opens what it made in the right panel; a legacy
   // chat (shared hidden cwd) has no folder to show. The browser takes the folder
   // from the server-classified session, never from a path it builds itself.
   const chatFolderCwd = chatOnly && session?.chatFolder ? session.cwd : undefined;
-  const openFile = chatOnly ? (chatFolderCwd ? onOpenFile : undefined) : onOpenFile;
+  const openFile = remoteTask ? undefined : chatOnly ? (chatFolderCwd ? onOpenFile : undefined) : onOpenFile;
   const projectImportBusyRef = useRef(false);
 
   // Documents/other files are copied into the project root and @mentioned so
@@ -940,6 +1006,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   }, [addNotice, chatInputRef, chatOnly, cwd, onProjectFilesImported, t]);
 
   const onDrop = useCallback((files: File[]) => {
+    if (remoteTask) return;
     const { images, projectFiles } = partitionChatDroppedFiles(files);
 
     // Images stay on the multimodal attachment path (blocked while the agent is busy).
@@ -947,7 +1014,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       chatInputRef?.current?.addImages(images);
     }
     importProjectFiles(projectFiles);
-  }, [chatInputRef, importProjectFiles, sessionBusy]);
+  }, [chatInputRef, importProjectFiles, remoteTask, sessionBusy]);
 
   // The composer's "+" picker. The desktop WebView's file panel ignores the
   // input's `accept`, so any file can come back here: split it like a drop
@@ -1049,7 +1116,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   }, [isEmptyNew, scrollContainerRef]);
 
   const hasStreamingContent = Boolean(streamState.streamingMessage?.content.length);
-  const messageCwd = chatOnly ? chatFolderCwd : session?.cwd ?? newSessionCwd ?? undefined;
+  const messageCwd = chatOnly ? chatFolderCwd : cwd ?? undefined;
   // Keys that do not change when a sent or streamed message gets its entry id
   // on the post-run reload; keying by the id remounted the sent bubble.
   const messageKeyTrackerRef = useRef<{ sessionId: string | null; tracker: ReturnType<typeof createMessageKeyTracker> } | null>(null);
@@ -1209,9 +1276,9 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       ref={chatInputRef}
       onSend={handleSend}
       onClearDraft={cancelEdit}
-      onAttachFiles={onAttachFiles}
+      onAttachFiles={remoteTask ? undefined : onAttachFiles}
       onAbort={handleAbort}
-      onSideChat={onSideSession && !isHiddenRelation(session?.relation) ? askInSideChat : undefined}
+      onSideChat={!remoteTask && onSideSession && !isHiddenRelation(session?.relation) ? askInSideChat : undefined}
       onSteer={agentRunning ? handleSteer : undefined}
       onFollowUp={agentRunning ? handleFollowUp : undefined}
       onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
@@ -1238,7 +1305,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       compactResult={compactResult}
       summarizationRetry={summarizationRetry}
       toolPreset={toolPreset}
-      onToolPresetChange={!chatOnly && (session || isNew) ? handleToolPresetChange : undefined}
+      onToolPresetChange={!remoteTask && !chatOnly && (session || isNew) ? handleToolPresetChange : undefined}
       thinkingLevel={thinkingLevel}
       isAutoThinkingSelection={isAutoThinkingSelection}
       onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
@@ -1266,12 +1333,18 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       onAudioUnlock={unlockAudio}
       autoFocus={isNew}
       draftKey={session?.id ?? newSessionDraftKey ?? undefined}
-      cwd={chatOnly ? undefined : session?.cwd ?? newSessionCwd}
-      projectPath={chatOnly ? undefined : session?.projectRoot ?? session?.cwd ?? newSessionCwd}
+      cwd={cwd}
+      projectPath={remoteTask || chatOnly ? undefined : session?.projectRoot ?? session?.cwd ?? newSessionCwd}
       onSelectProject={chatOnly ? undefined : onSelectProject}
       projectOptions={chatOnly ? [] : projectOptions}
       onProjectChange={chatOnly ? undefined : onProjectChange}
+      workLocationControl={isEmptyNew && !panel && workspaceKind === "project" && locationPicker
+        ? <ComposerWorkLocation {...locationPicker} selected={null} choose={(target) => {
+          if (target) localExecutionAllowed.current = false;
+          locationPicker.choose(target);
+        }} /> : undefined}
       chatOnly={chatOnly}
+      remoteTask={remoteTask}
       chatAccess={chatAccess}
       onToggleChatUnlocked={handleToggleChatUnlocked}
       onSessionStatsPanelOpen={onSessionStatsPanelOpen}
@@ -1306,7 +1379,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       className="chat-window chat-content relative flex h-full min-w-0 flex-col overflow-hidden"
       data-session-busy={sessionBusy ? "true" : undefined}
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-      onDragEnter={handleDragEnter}
+      onDragEnter={remoteTask ? undefined : handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -1507,7 +1580,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                     onOpenSession={onOpenSession}
                     entryId={entryIds[idx]}
                     searchBlock={entryIds[idx] === pendingSearchScroll?.entryId ? searchBlock : undefined}
-                    onFork={bashRunning || isNew ? undefined : handleFork}
+                    onFork={remoteTask || bashRunning || isNew ? undefined : handleFork}
                     forking={forkingEntryId === entryIds[idx]}
                     onEditContent={handleEditContent}
                     editDisabled={sessionBusy}
@@ -1753,7 +1826,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span style={{ flex: 1, minWidth: 0, fontSize: "var(--fs-caption)", fontWeight: "var(--fw-semibold)" }}>{t("chat.askInSideChat")}</span>
                 <button type="button" className="file-viewer-icon-button" title={t("i18n.close")} aria-label={t("i18n.close")} disabled={quoteSubmitting} onClick={closeQuotedSelection} style={{ border: "none" }}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+                  <AtelierIcon kind="close" size={14} aria-hidden="true" />
                 </button>
               </div>
               <ChatInput
@@ -1775,10 +1848,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             onClick={quoteSelectionHere}
             style={{ width: "auto", height: 35, flex: "0 0 auto", gap: 5, padding: "0 10px", border: "none", fontSize: "var(--fs-caption)", fontWeight: "var(--fw-medium)" }}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
-              <path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
-            </svg>
+            <AtelierIcon kind="reply" size={13} aria-hidden="true" />
             <span>{t("chat.quoteSelection")}</span>
           </button>
           {/* A tab offers only Quote: a side chat does not nest. */}
@@ -1792,9 +1862,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
               onClick={() => { setQuoteInputOpen(true); window.getSelection()?.removeAllRanges(); }}
               style={{ width: "auto", height: 35, flex: "0 0 auto", gap: 5, padding: "0 10px", border: "none", fontSize: "var(--fs-caption)", fontWeight: "var(--fw-medium)" }}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M21 12a8 8 0 0 1-8 8H5.5a2 2 0 0 1-1.4-3.4A8 8 0 1 1 21 12z" />
-              </svg>
+              <AtelierIcon kind="chat" size={14} aria-hidden="true" />
               <span>{t("chat.askInSideChat")}</span>
             </button>
           )}
@@ -1836,9 +1904,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
               aria-label={t("chat.scrollToLatest")}
               onClick={() => scrollToBottom("smooth")}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 5v14M5 12l7 7 7-7" />
-              </svg>
+              <AtelierIcon kind="down" size={16} aria-hidden="true" />
             </button>
           </div>
         )}
@@ -1866,7 +1932,9 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             isChat={chatOnly}
           />
         )}
-        {chatInputElement}
+        {remoteTask && session
+          ? <CloudTaskBar key={session.id} id={session.id} running={sessionBusy}>{chatInputElement}</CloudTaskBar>
+          : chatInputElement}
         {(belowEditorWidgets.length > 0 || hasExtensionStatus) && (
           <div className={`extension-status-shelf${belowEditorWidgets.length > 0 ? " has-widgets" : ""}${hasExtensionStatus ? " has-status" : ""}`}>
             {belowEditorWidgets.length > 0 && <ExtensionWidgets widgets={belowEditorWidgets} />}
@@ -2008,13 +2076,7 @@ function ExtensionWaitingCount({ count }: { count: number }) {
 
 /** Corner brackets pointing outward; when expanded they point inward (restore). */
 function ExtensionSizeIcon({ expanded }: { expanded: boolean }) {
-  return (
-    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {expanded
-        ? <path d="M3.5 1v2.5H1M6.5 1v2.5H9M6.5 9v-2.5H9M3.5 9v-2.5H1" />
-        : <path d="M1 3.5V1h2.5M6.5 1H9v2.5M9 6.5V9H6.5M3.5 9H1V6.5" />}
-    </svg>
-  );
+  return <AtelierIcon kind={expanded ? "collapse" : "expand"} size={10} aria-hidden="true" />;
 }
 
 function ExtensionDialog({
@@ -2224,9 +2286,7 @@ function ExtensionDialog({
               flexShrink: 0,
             }}
           >
-            <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <polyline points="2 3.5 5 6.5 8 3.5" />
-            </svg>
+            <AtelierIcon kind="down" size={12} aria-hidden="true" />
           </button>
         </div>
 
@@ -2316,11 +2376,7 @@ function ExtensionDialog({
                     textDecoration: "none",
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M15 3h6v6" />
-                    <path d="M10 14 21 3" />
-                    <path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" />
-                  </svg>
+                  <AtelierIcon kind="external" size={14} aria-hidden="true" />
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {t("mcp.openAuthorization")}
                   </span>
@@ -2597,9 +2653,7 @@ function ExtensionCustomPanel({
                 flexShrink: 0,
               }}
             >
-              <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <polyline points="2 3.5 5 6.5 8 3.5" />
-              </svg>
+              <AtelierIcon kind="down" size={12} aria-hidden="true" />
             </button>
             <button
               onClick={() => onInput(request, "\x03")}

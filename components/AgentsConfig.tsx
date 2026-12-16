@@ -1,6 +1,7 @@
 "use client";
 
 import { AppSelect } from "./AppSelect";
+import { AtelierIcon } from "./AtelierIcon";
 
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useI18n } from "@/hooks/useI18n";
@@ -684,11 +685,7 @@ export function AgentsConfig({
             disabled={saving || savedOk || toggling || !draft.name.trim()}
             className={savedOk ? "is-success" : undefined}
           >
-            {savedOk && (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="config-button-success-icon">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
+            {savedOk && <AtelierIcon kind="check" size={14} className="config-button-success-icon" />}
             <span>{savedOk ? t("i18n.saved") : saving ? t("agents.saving") : t("agents.save")}</span>
           </ConfigButton>
         )}

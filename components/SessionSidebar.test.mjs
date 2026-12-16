@@ -192,7 +192,7 @@ test("Projects section hydrates safely, folds archive, and still works when stor
   assert.match(source, /const projectsSectionFolded = !trimmedSessionQuery && projectsSectionCollapsed/);
   assert.match(source, /aria-expanded=\{!projectsSectionFolded\}/);
   assert.match(source, /writeProjectsSectionCollapsed\(!projectsSectionCollapsed\)/);
-  assert.match(source, /sidebar-project-tree-count">\(\{activeProjects\.length\}\)/);
+  assert.doesNotMatch(source, /sidebar-project-tree-count/);
   assert.match(source, /!projectsSectionFolded && archivedProjects\.length > 0 &&/);
   assert.match(source, /onToggle=\{\(\) => setArchiveExpanded\(!archiveExpanded\)\}/);
 });
@@ -320,9 +320,8 @@ test("session rows swap a compact time for the action button in one fixed-width 
   assert.match(sessionItemSource, /\{!session\.transient && \(\s*<div\s+className="session-item-trailing"/);
 });
 
-test("project header shows a session count and chips only while folded", () => {
-  // A folded project hides its rows, so the header carries the count.
-  assert.match(source, /\{isCollapsed && \(\s*<span className="sidebar-project-tree-count"[^>]*>\s*\(\{groupTree\.length\}\)/);
+test("folded project keeps status chips without a session count", () => {
+  assert.doesNotMatch(source, /\(\{(?:groupTree|chatFamilies|activeProjects)\.length\}\)/);
   assert.match(source, /\{isCollapsed && \(\s*<span className="sidebar-project-tree-meta">/);
   // The rendered path replaces the native tooltip; the accessible label keeps the branch.
   assert.doesNotMatch(source, /className="sidebar-project-tree-branch"/);
@@ -360,22 +359,11 @@ test("folded projects persist across reloads", () => {
   assert.match(source, /setCollapsedProjects\(new Set\(\)\)/);
 });
 
-test("show more reveals five sessions at a time and a project toggle resets it", () => {
+test("explicit project list expansions persist, but whole-project folds still reset them", () => {
   assert.match(source, /getPrefJson<unknown>\(APP_PREF_KEYS\.expandedProjects\)/);
-  assert.match(source, /setPrefJson\(APP_PREF_KEYS\.expandedProjects, projectSessionPages\)/);
-  assert.match(source, /const visibleSessionLimit = MAX_VISIBLE_PROJECT_SESSIONS \* \(extraPages \+ 1\)/);
-  assert.match(
-    source,
-    /\[group\.projectRoot\]: \(prev\[group\.projectRoot\] \?\? 0\) \+ 1/,
-  );
-  assert.match(
-    source,
-    /count: Math\.min\(MAX_VISIBLE_PROJECT_SESSIONS, hiddenSessionCount\)/,
-  );
-  // Reopening a project starts from its latest five sessions again.
-  assert.match(source, /setProjectSessionPages\(\(prev\) => \{[\s\S]*?delete next\[group\.projectRoot\]/);
-  // Legacy arrays meant "expanded everything"; migrate them to one extra page.
-  assert.match(source, /Array\.isArray\(stored\)[\s\S]*?\.map\(\(root\) => \[root, 1\]\)/);
+  assert.match(source, /setPrefJson\(APP_PREF_KEYS\.expandedProjects, \[\.\.\.projectsShowingAllSessions\]\)/);
+  assert.match(source, /prev\.has\(group\.projectRoot\) \? toggleId\(prev, group\.projectRoot\) : prev/);
+  assert.match(source, /setCollapsedProjects\(new Set\(activeProjectRoots\)\);\s*setProjectsShowingAllSessions\(new Set\(\)\)/);
 });
 
 test("Projects pane chooses between grouped and chronological views", () => {
@@ -421,7 +409,7 @@ test("a project's sessions can be pinned to the top of it, kept by the server (S
   assert.match(source, /const groupTree = pinnedFirst\(unarchivedGroupTree, \(node\) => pinnedSessions\.has\(node\.session\.id\)\);/);
   // The native menu and the DOM menu both offer it, and the row shows the pin.
   assert.match(source, /\.\.\.\(pin\s*\? \[\{ label: t\(pin\.pinned \? "sidebar\.unpinChat" : "sidebar\.pinChat"\), onSelect: pin\.onTogglePin \}\]/);
-  assert.match(source, /\{pin\?\.pinned && \(\s*<svg className="session-item-pin"/);
+  assert.match(source, /\{pin\?\.pinned && \(\s*<AtelierIcon kind="pin"[^>]*className="session-item-pin"/);
 });
 
 test("projects can be pinned above the others from both project menus (S2)", async () => {

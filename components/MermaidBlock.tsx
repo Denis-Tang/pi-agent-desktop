@@ -8,6 +8,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { copyText } from "@/lib/clipboard";
 import { isImeComposing } from "@/lib/ime";
 import { getActiveArtifactSession, requestArtifactFix, useActiveArtifactSession, useArtifactFixSessionId } from "@/lib/artifact-store";
+import { AtelierIcon } from "./AtelierIcon";
 import { formatPreviewErrors } from "./HtmlPreviewErrorBar";
 import { isLoadFailure } from "@/lib/chunk-load-error";
 
@@ -350,9 +351,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
                 title={t("i18n.zoomOut")}
                 aria-label={t("i18n.zoomOut")}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <path d="M5 12h14" />
-                </svg>
+                <AtelierIcon kind="minus" size={14} />
               </button>
               <span className="mermaid-zoom-value">{Math.round(zoom * 100)}%</span>
               <button
@@ -362,9 +361,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
                 title={t("i18n.zoomIn")}
                 aria-label={t("i18n.zoomIn")}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
+                <AtelierIcon kind="plus" size={14} />
               </button>
             </div>
             <button
@@ -374,9 +371,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
               title={t("i18n.fitToWidth")}
               aria-label={t("i18n.fitToWidth")}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" />
-              </svg>
+              <AtelierIcon kind="expand" size={14} />
             </button>
             <button
               type="button"
@@ -385,9 +380,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
               title={t("i18n.close")}
               aria-label={t("i18n.close")}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 6l12 12M18 6 6 18" />
-              </svg>
+              <AtelierIcon kind="close" size={14} />
             </button>
           </div>
         </div>

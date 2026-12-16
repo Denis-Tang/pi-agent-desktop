@@ -7,6 +7,7 @@ import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
 import { ensureChatWorkspace, isChatWorkspacePath } from "@/lib/chat-workspace";
 import { cwdMissingBody } from "@/lib/missing-cwd";
+import { isCloudCwd } from "@/lib/cloud-cwd";
 
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -37,6 +38,9 @@ export async function POST(req: Request) {
           ? { code: "prompt_rejected", accepted: false }
           : {}),
       }, { status: 400 });
+    }
+    if (isCloudCwd(cwd)) {
+      return NextResponse.json({ error: "Select a server and repository to start a new remote task", code: "prompt_rejected", accepted: false }, { status: 403 });
     }
     if (chatWorkspace) await ensureChatWorkspace();
     if (!existsSync(cwd)) {

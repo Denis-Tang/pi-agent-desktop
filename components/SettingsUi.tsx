@@ -2,6 +2,7 @@
 
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useRef } from "react";
 import type { ButtonHTMLAttributes, ClipboardEvent, CSSProperties, HTMLAttributes, ReactNode, Ref } from "react";
+import { AtelierIcon } from "./AtelierIcon";
 
 type ConfigButtonVariant = "primary" | "secondary" | "danger" | "ghost";
 type ConfigButtonSize = "small" | "default";
@@ -60,7 +61,7 @@ export function ConfigPanelShell({
               title={closeLabel}
               aria-label={closeLabel}
             >
-              ×
+              <AtelierIcon kind="close" size={14} />
             </button>
           </div>
         )}
@@ -858,9 +859,7 @@ export function ConfigListAction({ active = false, children, className, onClick,
         aria-current={active ? "page" : undefined}
         className={["config-list-action-button", className].filter(Boolean).join(" ")}
       >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 5v14M5 12h14" />
-        </svg>
+        <AtelierIcon kind="plus" size={13} />
         {children}
       </button>
     </div>

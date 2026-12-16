@@ -3,6 +3,7 @@ import { readdirSync, statSync, type Stats } from "fs";
 import { userHome } from "@/lib/user-home";
 import { isAbsolute, resolve } from "path";
 import { allowFileRoot } from "@/lib/file-access";
+import { isCloudCwd } from "@/lib/cloud-cwd";
 import { directoryPermissionMessage, isPermissionError } from "@/lib/directory-browser";
 import { projectIdentityKey } from "@/lib/project-identity";
 import { resolveProject } from "@/lib/worktree";
@@ -26,6 +27,9 @@ export async function POST(req: Request) {
     }
 
     const normalizedCwd = normalizeCwd(cwd);
+    if (isCloudCwd(cwd === "~" || cwd.startsWith("~/") ? normalizedCwd : cwd)) {
+      return NextResponse.json({ error: "Choose a local project, not an existing cloud task" }, { status: 403 });
+    }
     if (isChatWorkspacePath(normalizedCwd)) {
       const chatRoot = await ensureChatWorkspace();
       // A chat's own folder (or the legacy shared cwd) stays what it is; only the root is "new chat".

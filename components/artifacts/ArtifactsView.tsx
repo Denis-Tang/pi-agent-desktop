@@ -16,7 +16,8 @@ import { getDesktopPlatform } from "@/lib/desktop-window";
 import { revealLabelKey } from "@/lib/file-context-menu";
 import { AppSelect } from "../AppSelect";
 import { ARTIFACT_TYPE_LABEL } from "../ArtifactCard";
-import { ARTIFACT_TOOLBAR_ICON, ArtifactView } from "../ArtifactView";
+import { ArtifactView } from "../ArtifactView";
+import { AtelierIcon } from "../AtelierIcon";
 import { ArtifactThumbnail } from "./ArtifactThumbnail";
 import { FileOutputView } from "./FileOutputView";
 import {
@@ -60,11 +61,7 @@ const LIST_MAX_WIDTH = 640;
 const PREVIEW_MIN_WIDTH = 360;
 
 function StarIcon({ filled }: { filled: boolean }) {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95L12 2.5z" />
-    </svg>
-  );
+  return <AtelierIcon kind={filled ? "starFilled" : "star"} size={14} />;
 }
 
 // The last lists by search text, kept while the app runs: reopening the page
@@ -574,10 +571,7 @@ export function ArtifactsView({ runningCount, onOpenInConversation, onContinueIn
                         title={t("artifacts.page.continueInNewChat")}
                         aria-label={t("artifacts.page.continueInNewChat")}
                       >
-                        <svg {...ARTIFACT_TOOLBAR_ICON}>
-                          <path d="M12 20h9" />
-                          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                        </svg>
+                        <AtelierIcon kind="pencil" size={14} />
                       </button>
                       <button
                         type="button"
@@ -587,9 +581,7 @@ export function ArtifactsView({ runningCount, onOpenInConversation, onContinueIn
                         title={label}
                         aria-label={label}
                       >
-                        <svg {...ARTIFACT_TOOLBAR_ICON}>
-                          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                        </svg>
+                        <AtelierIcon kind="chat" size={14} />
                       </button>
                     </>
                   );

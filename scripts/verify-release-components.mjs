@@ -3,37 +3,30 @@ import { join } from "node:path";
 import {
   compareVersions,
   createComponentManifest,
+  fetchDesktopRelease,
   isReleasePinValid,
   readLocalComponentVersions,
   readRemoteComponentVersions,
   rootDir,
 } from "./release-components.mjs";
 
+const args = process.argv.slice(2);
+const localOnly = args.length === 1 && args[0] === "--local";
+if (args.length && !localOnly) throw new Error("Usage: npm run release:verify -- [--local]");
+
 const local = await readLocalComponentVersions();
-const remote = await readRemoteComponentVersions();
-const pins = JSON.parse(await readFile(join(rootDir, "scripts", "release-component-pins.json"), "utf8"));
+const pins = localOnly ? {} : JSON.parse(await readFile(join(rootDir, "scripts", "release-component-pins.json"), "utf8"));
 const problems = [];
-if (
-  compareVersions(local.pi, remote.pi.version) !== 0
-  && !isReleasePinValid(pins.pi, local.pi)
-) {
-  problems.push(`pi is ${local.pi}; latest Release is ${remote.pi.version}`);
-}
-if (
-  compareVersions(local["pi-web"], remote["pi-web"].version) !== 0
-  && !isReleasePinValid(pins["pi-web"], local["pi-web"])
-) {
-  problems.push(`pi-web is ${local["pi-web"]}; latest Release is ${remote["pi-web"].version}`);
-}
-if (
-  remote["pi-agent-desktop"]
-  && compareVersions(local["pi-agent-desktop"], remote["pi-agent-desktop"].version) <= 0
-) {
-  // Equal is as wrong as older: the tag already exists, so the release job would fail
-  // with `already_exists` after the whole matrix had built.
-  problems.push(
-    `pi-agent-desktop is ${local["pi-agent-desktop"]}; it must be newer than the latest Release ${remote["pi-agent-desktop"].version}`,
-  );
+if (!localOnly) {
+  const [remote, desktop] = await Promise.all([readRemoteComponentVersions(), fetchDesktopRelease()]);
+  for (const id of ["pi", "pi-web"]) {
+    if (compareVersions(local[id], remote[id].version) !== 0 && !isReleasePinValid(pins[id], local[id])) {
+      problems.push(`${id} is ${local[id]}; latest Release is ${remote[id].version}`);
+    }
+  }
+  if (desktop && compareVersions(local["pi-agent-desktop"], desktop.version) <= 0) {
+    problems.push(`Pi Agent ${local["pi-agent-desktop"]} must be newer than its published release ${desktop.tag}.`);
+  }
 }
 
 const expectedManifest = createComponentManifest(local);

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { formatAttachmentSize } from "@/lib/chat-attachments";
 import { useI18n } from "@/hooks/useI18n";
+import { AtelierIcon } from "./AtelierIcon";
 
 /** The files a user attached to a chat message, shown as chips that expand to their text. */
 export function AttachedFileList({ files }: { files: readonly { name: string; text: string }[] }) {
@@ -23,10 +24,7 @@ export function AttachedFileList({ files }: { files: readonly { name: string; te
               title={open ? t("i18n.collapse") : t("i18n.expand")}
               onClick={() => setOpenIndex(open ? null : index)}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 3 14 8 19 8" />
-              </svg>
+              <AtelierIcon kind="document" size={14} />
               <span className="message-attached-file-name">{file.name}</span>
               <span className="message-attached-file-size">{size}</span>
             </button>

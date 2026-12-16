@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { AtelierIcon } from "./AtelierIcon";
 import { useI18n } from "@/hooks/useI18n";
 import {
   codemodeTotalCost,
@@ -17,11 +18,11 @@ import {
 /** Calls shown before the rest are folded behind a button; the newest stay visible. */
 export const CODEMODE_VISIBLE_CALLS = 20;
 
-const STATUS_STYLE: Record<CodemodeCallStatus, { icon: string; color: string }> = {
-  running: { icon: "…", color: "var(--warning)" },
-  ok: { icon: "✓", color: "var(--success)" },
-  error: { icon: "✗", color: "var(--danger)" },
-  cancelled: { icon: "⊘", color: "var(--text-dim)" },
+const STATUS_STYLE: Record<CodemodeCallStatus, { icon: React.ReactNode; color: string }> = {
+  running: { icon: <AtelierIcon kind="spinner" size={12} />, color: "var(--warning)" },
+  ok: { icon: <AtelierIcon kind="check" size={12} />, color: "var(--success)" },
+  error: { icon: <AtelierIcon kind="close" size={12} />, color: "var(--danger)" },
+  cancelled: { icon: <AtelierIcon kind="stop" size={12} />, color: "var(--text-dim)" },
 };
 
 function CallRow({ call }: { call: CodemodeCallView }) {

@@ -6,6 +6,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { encodeFilePathForApi, getFileName } from "@/lib/file-paths";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import { getFileIcon } from "./FileIcons";
+import { AtelierIcon } from "./AtelierIcon";
 
 function LineStats({ added, removed }: { added?: number; removed?: number }) {
   if (added === undefined && removed === undefined) return null;
@@ -14,14 +15,6 @@ function LineStats({ added, removed }: { added?: number; removed?: number }) {
       <span className="turn-files-added">+{added ?? 0}</span>
       <span className="turn-files-removed">−{removed ?? 0}</span>
     </span>
-  );
-}
-
-function Chevron({ className }: { className?: string }) {
-  return (
-    <svg className={className} width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <polyline points="4.5 2.5 8 6 4.5 9.5" />
-    </svg>
   );
 }
 
@@ -86,15 +79,12 @@ export function TurnWrittenFiles({ files, onOpenFile, sessionId }: {
         aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
       >
-        <svg className="turn-files-header-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
-          <rect x="1.5" y="1.5" width="11" height="11" rx="2" />
-          <path d="M7 3.8v4M5 5.8h4M5 10h4" />
-        </svg>
+        <AtelierIcon kind="diff" size={14} className="turn-files-header-icon" aria-hidden="true" />
         <span className="turn-files-title">
           {files.length === 1 ? t("chat.filesEditedOne") : t("chat.filesEditedMany", { count: files.length })}
         </span>
         {counted.length > 0 && <LineStats added={totalAdded} removed={totalRemoved} />}
-        <Chevron className="turn-files-chevron" />
+        <AtelierIcon kind="right" size={12} className="turn-files-chevron" aria-hidden="true" />
       </button>
       {expanded && files.map(({ filePath, added, removed }) => {
         const name = getFileName(filePath);
@@ -113,7 +103,7 @@ export function TurnWrittenFiles({ files, onOpenFile, sessionId }: {
             <span className="turn-files-name">{name}</span>
             {isMissing && <span className="turn-files-missing">{t("chat.writtenFileMissing")}</span>}
             <LineStats added={added} removed={removed} />
-            <Chevron className="turn-files-row-chevron" />
+            <AtelierIcon kind="right" size={12} className="turn-files-row-chevron" aria-hidden="true" />
           </button>
         );
       })}

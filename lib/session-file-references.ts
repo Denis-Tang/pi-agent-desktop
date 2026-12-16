@@ -1,4 +1,5 @@
-import { getSessionEntries, resolveSessionPath } from "./session-reader";
+import { getSessionEntries, readSessionHeader, resolveSessionPath } from "./session-reader";
+import { isCloudCwd } from "./cloud-cwd";
 export { isFilePathReferencedByEntries } from "./session-file-references-core";
 import {
   isBashOutputPathReferencedByEntries,
@@ -11,6 +12,7 @@ export async function isFilePathReferencedBySession(filePath: string, sessionId:
   try {
     const sessionPath = await resolveSessionPath(sessionId);
     if (!sessionPath) return false;
+    if (isCloudCwd(readSessionHeader(sessionPath)?.cwd)) return false;
     return isFilePathReferencedByEntries(filePath, getSessionEntries(sessionPath));
   } catch {
     return false;
@@ -22,6 +24,7 @@ export async function isBashOutputPathReferencedBySession(filePath: string, sess
   try {
     const sessionPath = await resolveSessionPath(sessionId);
     if (!sessionPath) return false;
+    if (isCloudCwd(readSessionHeader(sessionPath)?.cwd)) return false;
     return isBashOutputPathReferencedByEntries(filePath, getSessionEntries(sessionPath));
   } catch {
     return false;

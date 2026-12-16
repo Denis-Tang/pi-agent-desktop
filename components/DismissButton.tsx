@@ -1,5 +1,7 @@
 "use client";
 
+import { AtelierIcon } from "./AtelierIcon";
+
 /** Close button for an inline error or result notice. */
 export function DismissButton({ onClick, title }: { onClick: () => void; title: string }) {
   return (
@@ -12,10 +14,7 @@ export function DismissButton({ onClick, title }: { onClick: () => void; title: 
       onMouseEnter={(event) => { event.currentTarget.style.color = "var(--text-muted)"; event.currentTarget.style.background = "var(--bg-hover)"; }}
       onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-dim)"; event.currentTarget.style.background = "none"; }}
     >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-        <path d="m6 6 12 12" />
-        <path d="m18 6-12 12" />
-      </svg>
+      <AtelierIcon kind="close" size={14} />
     </button>
   );
 }

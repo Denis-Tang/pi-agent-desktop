@@ -3,6 +3,7 @@ import { resolve } from "path";
 import { NextResponse } from "next/server";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { createTerminal } from "@/lib/terminal-manager";
+import { isCloudCwd } from "@/lib/cloud-cwd";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,6 +21,7 @@ export async function POST(req: Request) {
     // Authorize before stat: answering "not a directory" or ENOENT for a path
     // outside the allowed roots would tell the caller what exists there.
     const roots = await getAllowedFileRoots();
+    if (isCloudCwd(body.cwd)) return NextResponse.json({ error: "No local terminal in a remote workspace" }, { status: 403 });
     if (!isExistingFilePathAllowed(cwd, roots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }

@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-
+import { AtelierIcon } from "./AtelierIcon";
 
 interface IconProps {
   size?: number;
@@ -7,8 +7,6 @@ interface IconProps {
 
 type CatppuccinIconName =
   | "_file"
-  | "_folder"
-  | "_folder_open"
   | "bash"
   | "config"
   | "css"
@@ -59,7 +57,7 @@ function CatppuccinIcon({ name, size = 14 }: IconProps & { name: CatppuccinIconN
 }
 
 export function FolderIcon({ size = 14, open = false }: IconProps & { open?: boolean }) {
-  return <CatppuccinIcon name={open ? "_folder_open" : "_folder"} size={size} />;
+  return <AtelierIcon kind="folder" open={open} size={size} />;
 }
 
 export function GenericFileIcon({ size = 14 }: IconProps) {

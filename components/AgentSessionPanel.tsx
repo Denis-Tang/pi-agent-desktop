@@ -5,6 +5,7 @@ import { sideChatTitle } from "@/lib/session-family";
 import { useI18n } from "@/hooks/useI18n";
 import type { SessionInfo, SubagentSessionStatus } from "@/lib/types";
 import { isImeComposing } from "@/lib/ime";
+import { AtelierIcon } from "./AtelierIcon";
 
 interface Props {
   rootSession: SessionInfo;
@@ -49,49 +50,15 @@ function statusColor(status: SubagentSessionStatus): string {
 
 function StatusIcon({ status }: { status: SubagentSessionStatus }) {
   if (status === "running" || status === "starting") {
-    return (
-      <svg className="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-        <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-      </svg>
-    );
+    return <AtelierIcon kind="spinner" size={14} />;
   }
   if (status === "failed") {
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="9" /><path d="m9 9 6 6M15 9l-6 6" />
-      </svg>
-    );
+    return <AtelierIcon kind="error" size={14} aria-hidden="true" />;
   }
   if (status === "aborted" || status === "interrupted") {
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="9" /><path d="M9 9h6v6H9z" />
-      </svg>
-    );
+    return <AtelierIcon kind="stop" size={14} aria-hidden="true" />;
   }
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" />
-    </svg>
-  );
-}
-
-function StopIcon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
-      <rect x="2" y="2" width="6" height="6" rx="1" />
-    </svg>
-  );
-}
-
-function SteerIcon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-      <path d="M3 3v5h5" />
-    </svg>
-  );
+  return <AtelierIcon kind="check" size={14} aria-hidden="true" />;
 }
 
 function AgentRow({
@@ -172,19 +139,7 @@ function AgentRow({
       }}
     >
       <span style={{ width: 28, height: 28, display: "grid", placeItems: "center", color: main ? "var(--text-muted)" : "var(--accent)" }}>
-        {main ? (
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" />
-          </svg>
-        ) : side ? (
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M21 12a8 8 0 0 1-8 8H5.5a2 2 0 0 1-1.4-3.4A8 8 0 1 1 21 12z" />
-          </svg>
-        ) : (
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" />
-          </svg>
-        )}
+        <AtelierIcon kind={main ? "user" : side ? "chat" : "agent"} size={16} aria-hidden="true" />
       </span>
       <span style={{ minWidth: 0 }}>
         <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--fs-caption)", fontWeight: selected ? 600 : 500 }} title={primary}>
@@ -216,7 +171,7 @@ function AgentRow({
               }}
               style={{ display: "inline-grid", placeItems: "center", width: 22, height: 22, border: "var(--hairline) solid var(--border)", borderRadius: "var(--radius-sm)", background: "var(--bg)", color: "var(--text-muted)", cursor: actionPending ? "default" : "pointer", padding: 0 }}
             >
-              <SteerIcon />
+              <AtelierIcon kind="refresh" size={12} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -229,15 +184,13 @@ function AgentRow({
               }}
               style={{ display: "inline-grid", placeItems: "center", width: 22, height: 22, border: "var(--hairline) solid color-mix(in srgb, var(--danger) 40%, transparent)", borderRadius: "var(--radius-sm)", background: "var(--bg)", color: "var(--danger)", cursor: actionPending ? "default" : "pointer", padding: 0 }}
             >
-              <StopIcon />
+              <AtelierIcon kind="stop" size={12} aria-hidden="true" />
             </button>
           </span>
         )}
         {onNewSideChat && (
           <RowButton title={t("sideChat.new")} disabled={newSideChatPending} onClick={onNewSideChat}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 12a8 8 0 0 1-8 8H5.5a2 2 0 0 1-1.4-3.4A8 8 0 1 1 21 12z" /><path d="M13 8.5v7M9.5 12h7" />
-            </svg>
+            <AtelierIcon kind="plus" size={15} aria-hidden="true" />
           </RowButton>
         )}
         {onToggleTab && (
@@ -248,17 +201,17 @@ function AgentRow({
             disabled={selected}
             onClick={onToggleTab}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" />
-              {tabShown && <path d="M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4z" fill="currentColor" />}
-            </svg>
+            <AtelierIcon
+              kind="panelRight"
+              size={14}
+              active={tabShown}
+              aria-hidden="true"
+            />
           </RowButton>
         )}
         {onDelete && (
           <RowButton title={t("sidebar.delete")} danger onClick={onDelete}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v7M14 10v7" />
-            </svg>
+            <AtelierIcon kind="trash" size={14} aria-hidden="true" />
           </RowButton>
         )}
       </span>

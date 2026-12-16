@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AtelierIcon } from "./AtelierIcon";
 import { useI18n } from "@/hooks/useI18n";
 import type { PluginPackageInfo } from "@/lib/api-types";
 import type { DiscoveredPlugin, PluginSearchResponse } from "@/lib/plugin-discovery";
@@ -101,7 +102,7 @@ export function PluginDiscovery({ cwd, scope, onScopeChange, projectResourcesLoa
         return <article key={pkg.name} className="plugin-discovery-card">
           <h3>{pkg.name}</h3><p className="plugin-discovery-meta">{pkg.version}{pkg.publisher ? ` · ${pkg.publisher}` : ""}</p>
           <p className="plugin-discovery-description">{pkg.description}</p>
-          <div className="plugin-discovery-actions"><a href={pkg.url} target="_blank" rel="noopener noreferrer">npm ↗</a>
+          <div className="plugin-discovery-actions"><a href={pkg.url} target="_blank" rel="noopener noreferrer">npm <AtelierIcon kind="external" size={12} /></a>
             <ConfigButton variant={installed ? "secondary" : "primary"} disabled={busy || installing !== null || installed || targetBlocked || staleResults} onClick={() => { void onInstall(`npm:${pkg.name}`, targetScope); }}>{installed ? t("plugins.status.installed") : installing === pkg.name ? t("i18n.installing") : t("i18n.install")}</ConfigButton>
           </div>
           {installError?.name === `${targetScope}:${pkg.name}` && <p role="alert" className="plugin-discovery-error">{installError.message}</p>}

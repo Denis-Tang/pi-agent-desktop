@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, useImperativeHandle, type ReactNode, type Ref } from "react";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
 import {
@@ -22,6 +22,7 @@ import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { useI18n } from "@/hooks/useI18n";
 import { formatCompactRelativeTime, formatRelativeTime } from "@/lib/i18n/format";
 import { createPortal } from "react-dom";
+import { AtelierIcon } from "./AtelierIcon";
 import { ProjectPicker, selectProjectDirectoryNative } from "./ProjectPicker";
 import {
   ProjectContextMenu,
@@ -34,6 +35,7 @@ import {
   type ProjectMenuView,
   type WorktreeEntry,
 } from "./ProjectContextMenu";
+import type { ComposerGitPage, OpenComposerGitPage } from "./ComposerWorkLocation";
 import { useProjectWorktreeActions } from "@/hooks/useProjectWorktreeActions";
 import { getRecentProjects, PathLabel } from "./path-ui";
 import { APP_PREF_KEYS, getPref, getPrefJson, removePref, setPref, setPrefJson } from "@/lib/app-prefs";
@@ -101,6 +103,8 @@ interface Props {
   refreshKey?: number;
   onSessionDeleted?: (sessionId: string) => void;
   selectedCwd?: string | null;
+  openComposerBranchesRef?: Ref<OpenComposerGitPage>;
+  onComposerBranchChange?: (branch: { cwd: string; name: string | null } | null) => void;
   onCwdChange?: (
     cwd: string | null,
     projectRoot?: string | null,
@@ -298,7 +302,7 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
   archivedProjectRoots: [],
 };
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
@@ -392,6 +396,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       ?? worktreeState.worktrees.find((worktree) => worktree.isMain)
     : undefined;
   const currentWorktreePath = currentWorktree?.path ?? null;
+  const composerBranchName = worktreeState?.forCwd === selectedCwd ? currentWorktree?.branch ?? null : null;
+  useEffect(() => {
+    onComposerBranchChange?.(selectedCwd ? { cwd: selectedCwd, name: composerBranchName } : null);
+  }, [composerBranchName, onComposerBranchChange, selectedCwd]);
 
   /** Chat detection always comes from server-provided identity or the exact
    *  chat cwd the server returned. The browser never derives the hidden path. */
@@ -426,25 +434,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       ? new Set(stored.filter((root): root is string => typeof root === "string"))
       : new Set();
   });
-  const [projectSessionPages, setProjectSessionPages] = useState<Record<string, number>>(() => {
+  const [projectsShowingAllSessions, setProjectsShowingAllSessions] = useState<Set<string>>(() => {
     const stored = getPrefJson<unknown>(APP_PREF_KEYS.expandedProjects);
-    if (Array.isArray(stored)) {
-      // Older builds stored a set of fully expanded projects. Start those at
-      // one extra page instead of restoring the unbounded list.
-      return Object.fromEntries(
-        stored
-          .filter((root): root is string => typeof root === "string")
-          .map((root) => [root, 1]),
-      );
-    }
-    if (!stored || typeof stored !== "object") return {};
-    return Object.fromEntries(
-      Object.entries(stored).flatMap(([root, pages]) => (
-        typeof pages === "number" && Number.isFinite(pages) && pages > 0
-          ? [[root, Math.floor(pages)]]
-          : []
-      )),
-    );
+    // A saved page count was not a choice to open the entire list.
+    return new Set(Array.isArray(stored) ? stored.filter((root): root is string => typeof root === "string") : []);
   });
   const archivedProjectRoots = useArchivedProjects();
   const archiveExpanded = useArchiveExpanded();
@@ -456,7 +449,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [projectViewMenuAnchor, setProjectViewMenuAnchor] = useState<MenuAnchor | null>(null);
   const projectViewMenuRef = useRef<HTMLDivElement>(null);
   const projectViewMenuButtonRef = useRef<HTMLButtonElement>(null);
-  const [projectMenu, setProjectMenu] = useState<{ root: string; archived?: boolean } | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{ root: string; archived?: boolean; composer?: ComposerGitPage } | null>(null);
   const [projectMenuPos, setProjectMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [projectPathHint, setProjectPathHint] = useState<{ root: string; top: number; left: number; height: number } | null>(null);
   const projectPathHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -714,9 +707,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [chatSessionPages]);
 
   useEffect(() => {
-    if (Object.keys(projectSessionPages).length === 0) removePref(APP_PREF_KEYS.expandedProjects);
-    else setPrefJson(APP_PREF_KEYS.expandedProjects, projectSessionPages);
-  }, [projectSessionPages]);
+    if (projectsShowingAllSessions.size === 0) removePref(APP_PREF_KEYS.expandedProjects);
+    else setPrefJson(APP_PREF_KEYS.expandedProjects, [...projectsShowingAllSessions]);
+  }, [projectsShowingAllSessions]);
 
   useEffect(() => {
     // Live running status via SSE — no polling. The server pushes the current
@@ -777,8 +770,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [loadSessions]);
 
   useEffect(() => {
-    if (!projectMenu) return;
+    if (!projectMenu || projectMenu.composer) return;
     const handler = (e: MouseEvent) => {
+      const suggestionsId = projectMenuRef.current?.querySelector('[role="combobox"]')?.getAttribute("aria-controls");
+      if (suggestionsId && document.getElementById(suggestionsId)?.contains(e.target as Node)) return;
       if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
         setProjectMenu(null);
         setProjectMenuPos(null);
@@ -1117,6 +1112,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       setProjectBranchMenu((prev) => prev?.root === projectRoot ? { ...prev, ...lists } : prev);
     },
     onWorktreeCreated: (projectRoot, path, branch) => {
+      // An in-flight creation can outlive the new-session composer that opened it.
+      if (projectMenu?.composer && (!projectMenu.composer.host.isConnected || projectMenu.composer.host.closest("[inert]"))) return;
+      projectMenu?.composer?.close();
       closeProjectMenu();
       // Register the new worktree right away so projectFor() resolves it to
       // the main repo before the refetch lands (keeps AppShell from treating
@@ -1166,17 +1164,33 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     else void loadProjectMenuData(projectRoot);
   }, [loadProjectMenuData]);
 
+  // Reuse the sidebar's Git actions, but let the composer own placement and dismissal.
+  useImperativeHandle(openComposerBranchesRef, () => (page, cwd) => {
+    const project = projectFor(cwd);
+    if (!project || project.kind !== "project") return undefined;
+    resetWorktreeActions();
+    setProjectMenu({ root: project.root, composer: page });
+    setProjectMenuPos(null);
+    setProjectMenuAnchor(null);
+    setProjectMenuView(page.view);
+    void loadProjectMenuData(project.root);
+    return () => setProjectMenu((current) => current?.composer === page ? null : current);
+  }, [loadProjectMenuData, projectFor, resetWorktreeActions]);
+
   const handleSwitchProjectBranch = useCallback(async (projectRoot: string, branch: string, loaded?: ProjectBranchMenuState, at?: NativeMenuPoint) => {
     if (wtSwitchingBranch) return;
     const branchData = loaded ?? (projectBranchMenu?.root === projectRoot ? projectBranchMenu : null);
     const checkout = branchData ? currentCheckout(branchData.worktrees, selectedCwd) ?? null : null;
     const holder = branchData?.worktrees.find((w) => w.branch === branch && w.path !== checkout?.path);
+    const composer = projectMenu?.composer;
     if (holder) {
+      composer?.close();
       setSelectedCwd(holder.path);
       closeProjectMenu();
       return;
     }
     if (checkout?.branch === branch) {
+      composer?.close();
       setSelectedCwd(checkout.path);
       closeProjectMenu();
       return;
@@ -1196,9 +1210,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       if (!res.ok || data.error || !data.branch) {
         failure = data.error ?? `HTTP ${res.status}`;
       } else {
+        setWtRefreshKey((k) => k + 1);
+        if (composer && !composer.host.isConnected) return;
+        composer?.close();
         setSelectedCwd(cwd);
         closeProjectMenu();
-        setWtRefreshKey((k) => k + 1);
         void loadSessions(false);
       }
     } catch (e) {
@@ -1211,7 +1227,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       if (at) openDomProjectMenu(projectRoot, at, "branches", branchData ?? undefined);
       worktreeActions.setError(failure);
     }
-  }, [closeProjectMenu, loadSessions, openDomProjectMenu, projectBranchMenu, selectedCwd, worktreeActions, wtSwitchingBranch]);
+  }, [closeProjectMenu, loadSessions, openDomProjectMenu, projectBranchMenu, projectMenu, selectedCwd, worktreeActions, wtSwitchingBranch]);
 
   // Clicking a session moves the effective cwd to that session's worktree.
   // Done on the click path (not via the selectedCwd prop sync) so it also
@@ -1630,20 +1646,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     // Pinned sessions first, each part keeping its recency order (S2).
     const groupTree = pinnedFirst(unarchivedGroupTree, (node) => pinnedSessions.has(node.session.id));
     const showingArchived = projectsShowingArchived.has(group.projectRoot);
-    const extraPages = projectSessionPages[group.projectRoot] ?? 0;
-    const visibleSessionLimit = MAX_VISIBLE_PROJECT_SESSIONS * (extraPages + 1);
-    let visibleGroupTree = trimmedSessionQuery
-      ? groupTree
-      : groupTree.slice(0, visibleSessionLimit);
-    // Keep the selected session reachable even when it is older than the
-    // collapsed preview window.
-    if (!trimmedSessionQuery && selectedSessionId) {
-      const selectedRoot = groupTree.find((node) => treeContainsSession(node, selectedSessionId));
-      if (selectedRoot && !visibleGroupTree.includes(selectedRoot)) {
-        visibleGroupTree = [...visibleGroupTree.slice(0, -1), selectedRoot];
-      }
-    }
-    const hiddenSessionCount = groupTree.length - visibleGroupTree.length;
+    const showingAllSessions = projectsShowingAllSessions.has(group.projectRoot);
+    const containsSelection = (node: SessionTreeNode) => selectedSessionId !== null && treeContainsSession(node, selectedSessionId);
+    // Keep the current family visible without displacing any of the first five roots.
+    const previewTree = groupTree.filter((node, index) => index < MAX_VISIBLE_PROJECT_SESSIONS || containsSelection(node));
+    const visibleGroupTree = trimmedSessionQuery || showingAllSessions ? groupTree : previewTree;
+    const hiddenSessionCount = groupTree.length - previewTree.length;
     const branchSubtitle = isActive && currentWt?.branch
       ? currentWt.branch
       : group.branches.length === 1
@@ -1664,12 +1672,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         else next.add(group.projectRoot);
         return next;
       });
-      setProjectSessionPages((prev) => {
-        if (!(group.projectRoot in prev)) return prev;
-        const next = { ...prev };
-        delete next[group.projectRoot];
-        return next;
-      });
+      setProjectsShowingAllSessions((prev) => (
+        prev.has(group.projectRoot) ? toggleId(prev, group.projectRoot) : prev
+      ));
       if (!isActive) setSelectedCwd(group.projectRoot);
     };
 
@@ -1707,30 +1712,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             })}
           >
             <span className="sidebar-project-tree-folder" aria-hidden="true">
-              {/* Closed folder vs. folder with its flap lifted; the closed one
-                  carries a faint fill so the pair reads as shut / open. */}
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                {isCollapsed ? (
-                  <path
-                    d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
-                    fill="currentColor"
-                    fillOpacity="0.1"
-                  />
-                ) : (
-                  <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
-                )}
-              </svg>
+              <AtelierIcon kind="folder" size={16} open={!isCollapsed} active={isActive} />
             </span>
             <span className="sidebar-project-tree-name">
               {displayName}
             </span>
-            {/* A folded project hides its rows, so the count (and any running
-                or unread chips) must stay readable on the header itself. */}
-            {isCollapsed && (
-              <span className="sidebar-project-tree-count" title={t("sidebar.sessionCount", { count: groupTree.length })}>
-                ({groupTree.length})
-              </span>
-            )}
             {isCollapsed && (
               <span className="sidebar-project-tree-meta">
                 {runningCount > 0 && (
@@ -1758,10 +1744,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               title={t("sidebar.newSessionTitle", { path: group.projectRoot })}
               aria-label={t("sidebar.newSessionTitle", { path: group.projectRoot })}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
+              <AtelierIcon kind="plus" size={14} />
             </button>
             )}
               <button
@@ -1773,11 +1756,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 aria-haspopup="menu"
               aria-expanded={isMenuOpen}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="1.6" />
-                <circle cx="12" cy="12" r="1.6" />
-                <circle cx="19" cy="12" r="1.6" />
-              </svg>
+              <AtelierIcon kind="more" size={14} />
             </button>
           </div>
         </div>
@@ -1793,6 +1772,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 key={node.session.id}
                 node={node}
                 familySessions={nodeFamily ? [nodeFamily.root, ...nodeFamily.subagents] : undefined}
+                showMatchingDescendants={Boolean(trimmedSessionQuery)}
                 selectedSessionId={selectedSessionId}
                 runningSessionIds={runningSessionIds}
                 unreadSessionIds={unreadSessionIds}
@@ -1807,18 +1787,25 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               />
               );
             })}
-            {hiddenSessionCount > 0 && (
+            {!trimmedSessionQuery && hiddenSessionCount > 0 && (
               <button
                 type="button"
                 className="sidebar-project-tree-show-more"
-                onClick={() => setProjectSessionPages((prev) => ({
-                  ...prev,
-                  [group.projectRoot]: (prev[group.projectRoot] ?? 0) + 1,
-                }))}
+                aria-expanded={showingAllSessions}
+                onClick={(event) => {
+                  setProjectsShowingAllSessions((prev) => toggleId(prev, group.projectRoot));
+                  // The same button moves with the end of the list. Keep it reachable
+                  // after a collapse or when the user activates it from the keyboard.
+                  if (showingAllSessions || event.detail === 0) {
+                    const button = event.currentTarget;
+                    requestAnimationFrame(() => button.scrollIntoView({ block: "nearest" }));
+                  }
+                }}
               >
-                {t("sidebar.showMoreSessions", {
-                  count: Math.min(MAX_VISIBLE_PROJECT_SESSIONS, hiddenSessionCount),
-                })}
+                {showingAllSessions
+                  ? t("sidebar.collapseProjectSessions")
+                  : t("sidebar.expandProjectSessions", { count: hiddenSessionCount })}
+                <AtelierIcon kind={showingAllSessions ? "up" : "down"} size={12} />
               </button>
             )}
             {archivedGroupTree.length > 0 && (
@@ -1833,9 +1820,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 })}
               </button>
             )}
-            {showingArchived && archivedGroupTree
-              // The selected session is already listed above when it is archived.
-              .filter((node) => !visibleGroupTree.includes(node))
+            {archivedGroupTree
+              .filter((node) => showingArchived || containsSelection(node))
               .map((node) => {
                 const nodeFamily = sessionFamilies.find((family) => family.root.id === node.session.id);
                 return (
@@ -1880,6 +1866,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             key={family.root.id}
             node={node}
             familySessions={familySessions}
+            showMatchingDescendants={Boolean(trimmedSessionQuery)}
             subtitle={projectName}
             archiveActions={sessionArchiveActions(family.root.id)}
             onFork={forkSession}
@@ -1912,7 +1899,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
   const collapseAllProjects = () => {
     setCollapsedProjects(new Set(activeProjectRoots));
-    setProjectSessionPages({});
+    setProjectsShowingAllSessions(new Set());
     closeProjectViewMenu();
   };
 
@@ -2046,15 +2033,53 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           flexShrink: 0,
         }}
       >
-        {/* Window-chrome controls row: right-aligned (theme + collapse). On
-            macOS the native traffic lights share the row's 48px centre line. */}
-        {headerControls && (
-          <div className="sidebar-controls-row">
-            {headerControls}
+        <div className="sidebar-controls-row">
+          <div className="sidebar-search-wrap" data-no-drag data-tauri-drag-region={desktopPlatform ? "false" : undefined}>
+            <AtelierIcon kind="search" size={12} className="sidebar-search-icon" />
+            <input
+              type="search"
+              className="sidebar-search-input"
+              value={sessionQuery}
+              onChange={(e) => setSessionQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  // Committing an IME candidate must not fire the search.
+                  if (isImeComposing(e) || !sessionQuery.trim()) return;
+                  e.preventDefault();
+                  setContentSearch(true);
+                  return;
+                }
+                // Preserve the query when Escape exits full-text mode in a native search input.
+                if (e.key === "Escape" && !isImeComposing(e)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (contentSearch) setContentSearch(false);
+                  else if (sessionQuery) setSessionQuery("");
+                  else e.currentTarget.blur();
+                }
+              }}
+              title={t("sidebar.searchAllHint")}
+              placeholder={t("i18n.search")}
+              aria-label={t("sidebar.searchSessions")}
+            />
+            {sessionQuery && (
+              <button
+                type="button"
+                className="sidebar-search-clear"
+                onClick={() => {
+                  setSessionQuery("");
+                  setContentSearch(false);
+                }}
+                title={t("sidebar.clearSearch")}
+                aria-label={t("sidebar.clearSearch")}
+              >
+                <AtelierIcon kind="close" size={9} />
+              </button>
+            )}
           </div>
-        )}
+          {headerControls}
+        </div>
 
-        {/* Row 1: New Session — full-width flat row, Claude Desktop style */}
         <button
           className="sidebar-header-row sidebar-new-row"
           onClick={() => handleNewSession()}
@@ -2070,10 +2095,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           }
         >
           <span className="sidebar-new-plus" aria-hidden="true">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <line x1="6" y1="1.5" x2="6" y2="10.5" />
-              <line x1="1.5" y1="6" x2="10.5" y2="6" />
-            </svg>
+            <AtelierIcon kind="plus" size={12} />
           </span>
           {t("sidebar.newChat")}
         </button>
@@ -2081,59 +2103,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         {onOpenTasks && <TasksSidebarRow active={tasksOpen} runningCount={runningSessionIds.size} onOpen={onOpenTasks} />}
         {onOpenScheduled && <ScheduledSidebarRow active={scheduledOpen} onOpen={onOpenScheduled} />}
         {onOpenArtifacts && <ArtifactsSidebarRow active={artifactsOpen} onOpen={onOpenArtifacts} />}
-      </div>
-{/* Session search — keeps the original sidebar search styling and
-          narrows the project tree to matching titles / first messages. Enter is
-          the confirmation for the server-side content search across every
-          session; there is no mode button, so Escape (or the clear button) is
-          the way back to the title filter. */}
-      <div className="sidebar-search-wrap" data-no-drag data-tauri-drag-region={desktopPlatform ? "false" : undefined}>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="sidebar-search-icon">
-          <circle cx="11" cy="11" r="7" />
-          <line x1="21" y1="21" x2="16.65" y2="16.65" />
-        </svg>
-        <input
-          type="search"
-          className="sidebar-search-input"
-          value={sessionQuery}
-          onChange={(e) => setSessionQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              // Committing an IME candidate must not fire the search.
-              if (isImeComposing(e) || !sessionQuery.trim()) return;
-              e.preventDefault();
-              setContentSearch(true);
-              return;
-            }
-            if (e.key === "Escape" && !isImeComposing(e)) {
-              e.stopPropagation();
-              // Content results first, then the query, then the field itself.
-              if (contentSearch) setContentSearch(false);
-              else if (sessionQuery) setSessionQuery("");
-              else e.currentTarget.blur();
-            }
-          }}
-          title={t("sidebar.searchAllHint")}
-          placeholder={t("sidebar.searchSessions")}
-          aria-label={t("sidebar.searchSessions")}
-        />
-        {sessionQuery && (
-          <button
-            type="button"
-            className="sidebar-search-clear"
-            onClick={() => {
-              setSessionQuery("");
-              setContentSearch(false);
-            }}
-            title={t("sidebar.clearSearch")}
-            aria-label={t("sidebar.clearSearch")}
-          >
-            <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-              <line x1="2" y1="2" x2="8" y2="8" />
-              <line x1="8" y1="2" x2="2" y2="8" />
-            </svg>
-          </button>
-        )}
       </div>
       {/* Chats sit beside Projects: the same session model and event stream,
           but a model-only workspace that never enters project grouping. */}
@@ -2160,13 +2129,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             onClick={() => setChatsFolded(!chatsCollapsed)}
           >
             <span className="sidebar-project-tree-title">{t("sidebar.chats")}</span>
-            {/* A folded section hides its rows, so the count and any running or
-                unread chips stay readable on the header, like a folded project. */}
-            {chatsFolded && chatFamilies.length > 0 && (
-              <span className="sidebar-project-tree-count" title={t("sidebar.sessionCount", { count: chatFamilies.length })}>
-                ({chatFamilies.length})
-              </span>
-            )}
             {chatsFolded && (
               <span className="sidebar-project-tree-meta">
                 {chatRunningCount > 0 && (
@@ -2193,11 +2155,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               aria-expanded={chatsMenuOpen}
               onClick={toggleChatsMenu}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="1.6" />
-                <circle cx="12" cy="12" r="1.6" />
-                <circle cx="19" cy="12" r="1.6" />
-              </svg>
+              <AtelierIcon kind="more" size={14} />
             </button>
             <button
               type="button"
@@ -2207,10 +2165,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               title={t("sidebar.newChatTitle")}
               aria-label={t("sidebar.newChatTitle")}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
+              <AtelierIcon kind="plus" size={14} />
             </button>
           </div>
         </div>
@@ -2266,7 +2221,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           >
             <span className="sidebar-project-tree-title">{t("sidebar.projects")}</span>
             {/* Count active project groups, not sessions or archived projects. */}
-            <span className="sidebar-project-tree-count">({activeProjects.length})</span>
           </button>
           <div className="sidebar-project-tree-tools">
             <button
@@ -2279,11 +2233,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               aria-expanded={projectViewMenuOpen}
               onClick={toggleProjectViewMenu}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="1.6" />
-                <circle cx="12" cy="12" r="1.6" />
-                <circle cx="19" cy="12" r="1.6" />
-              </svg>
+              <AtelierIcon kind="more" size={14} />
             </button>
             <button
               type="button"
@@ -2292,10 +2242,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               title={t("sidebar.addProject")}
               aria-label={t("sidebar.addProject")}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
+              <AtelierIcon kind="plus" size={14} />
             </button>
           </div>
         </div>
@@ -2330,10 +2277,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                       title={t("sidebar.addProject")}
                       aria-label={t("sidebar.addProject")}
                     >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <line x1="12" y1="5" x2="12" y2="19" />
-                        <line x1="5" y1="12" x2="19" y2="12" />
-                      </svg>
+                      <AtelierIcon kind="plus" size={14} />
                       <span>{t("sidebar.addProject")}</span>
                     </button>
                   </div>
@@ -2419,11 +2363,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         />,
         document.body,
       )}
-      {projectMenu && projectMenuPos && (
+      {projectMenu && (projectMenuPos || projectMenu.composer) && (
         <ProjectContextMenu
           menuRef={projectMenuRef}
           projectRoot={projectMenu.root}
-          pos={projectMenuPos}
+          pos={projectMenuPos ?? { top: 0, left: 0 }}
           anchor={projectMenuAnchor}
           view={projectMenuView}
           branchMenu={projectBranchMenu}
@@ -2442,8 +2386,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           onShowBranches={() => showProjectMenuView(projectMenu.root, "branches")}
           onShowWorktrees={() => showProjectMenuView(projectMenu.root, "worktrees")}
           onShowNewWorktree={() => showProjectMenuView(projectMenu.root, "new-worktree")}
-          onBackToActions={() => showProjectMenuView(projectMenu.root, "actions")}
-          onClose={closeProjectMenu}
+          composer={Boolean(projectMenu.composer)}
+          host={projectMenu.composer?.host}
+          onBackToActions={projectMenu.composer?.back ?? (() => showProjectMenuView(projectMenu.root, "actions"))}
+          onClose={projectMenu.composer?.close ?? closeProjectMenu}
           onOpenTerminal={onOpenTerminal ? () => {
             const cwd = projectMenu.root;
             closeProjectMenu();
@@ -2468,10 +2414,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           onSwitchBranch={(branch) => void handleSwitchProjectBranch(projectMenu.root, branch)}
           onFetch={() => void worktreeActions.fetchBranches(projectMenu.root)}
           onSelectWorktree={(path) => {
+            projectMenu.composer?.close();
             setSelectedCwd(path);
             closeProjectMenu();
           }}
-          onRequestRemove={worktreeActions.requestRemove}
+          onRequestRemove={projectMenu.composer ? undefined : worktreeActions.requestRemove}
           onConfirmRemove={(removal) => void worktreeActions.remove(projectMenu.root, removal)}
           onCancelRemove={worktreeActions.cancelRemove}
           onNewBranchChange={worktreeActions.setNewBranch}
@@ -2527,12 +2474,15 @@ function SessionFamilyItem({
   archiveActions,
   onFork,
   familySessions,
+  showMatchingDescendants = false,
   sideFamily,
   subtitle,
   sessionsById,
 }: {
   node: SessionTreeNode;
   familySessions?: SessionInfo[];
+  /** This tree was built from matching sessions only; do not fold any of them. */
+  showMatchingDescendants?: boolean;
   /** Every listed session, to name a fork's source in its row's tooltip (#237). */
   sessionsById?: ReadonlyMap<string, SessionInfo>;
   /** C1: the family a side chat row is numbered in, as its tab and the Agents panel number it. */
@@ -2561,7 +2511,7 @@ function SessionFamilyItem({
   // running and selected state (familySessions) and shows how many there are.
   const expandedRows = useSyncExternalStore(subscribeExpandedSubagentRows, readExpandedSubagentRows, serverExpandedSubagentRows);
   const hasChildren = node.children.length > 0;
-  const collapsed = hasChildren && !expandedRows.has(node.session.id);
+  const collapsed = hasChildren && !showMatchingDescendants && !expandedRows.has(node.session.id);
   const childCount = hasChildren ? countTreeDescendants(node) : 0;
   const selectedInChildren = Boolean(selectedSessionId)
     && node.session.id !== selectedSessionId
@@ -2605,7 +2555,7 @@ function SessionFamilyItem({
           hasChildren={hasChildren}
           childCount={childCount}
           collapsed={collapsed}
-          onToggleCollapse={() => setSubagentRowExpanded(node.session.id, collapsed)}
+          onToggleCollapse={showMatchingDescendants ? undefined : () => setSubagentRowExpanded(node.session.id, collapsed)}
           isFork={node.session.relation?.kind === "fork"}
           forkSourceTitle={forkOrigin ? sessionRowTitle(forkOrigin) : undefined}
           subtitle={subtitle}
@@ -2625,6 +2575,7 @@ function SessionFamilyItem({
               onRenamed={onRenamed}
               onSessionDeleted={onSessionDeleted}
               sideFamily={sideFamily ?? familySessions}
+              showMatchingDescendants={showMatchingDescendants}
               subtitle={subtitle}
               sessionsById={sessionsById}
             />
@@ -2651,14 +2602,7 @@ function RunningSessionIndicator() {
         color: "var(--accent)",
       }}
     >
-      <svg className="session-running-spinner" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ display: "block" }}>
-        <path
-          d="M21 12a9 9 0 1 1-3.8-7.4"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-      </svg>
+      <AtelierIcon kind="spinner" size={14} className="session-running-spinner" style={{ display: "block" }} />
     </span>
   );
 }
@@ -2679,10 +2623,7 @@ function UnreadSessionIndicator() {
         color: "#0891b2",
       }}
     >
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true" style={{ display: "block" }}>
-        <circle cx="7" cy="7" r="2.5" fill="currentColor" />
-        <circle className="session-unread-ring" cx="7" cy="7" r="3" stroke="currentColor" strokeWidth="1.4" opacity="0.32" />
-      </svg>
+      <AtelierIcon kind="unread" size={14} style={{ display: "block" }} />
     </span>
   );
 }
@@ -2707,9 +2648,7 @@ function showProjectActivity(
           aria-label={`${t("sidebar.agentRunning")} (${activity.running})`}
           style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "var(--accent)", fontSize: "var(--fs-micro)", fontFamily: "var(--font-mono)" }}
         >
-          <svg className="session-running-spinner" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ display: "block" }}>
-            <path d="M21 12a9 9 0 1 1-3.8-7.4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-          </svg>
+          <AtelierIcon kind="spinner" size={12} className="session-running-spinner" style={{ display: "block" }} />
           {activity.running}
         </span>
       )}
@@ -3097,21 +3036,18 @@ function SessionItem({
           ) : isUnread ? (
             <UnreadSessionIndicator />
           ) : isSubagentChild ? (
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <rect x="5" y="7" width="14" height="11" rx="2" />
-              <path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" />
-            </svg>
+            <AtelierIcon kind="agent" size={12} style={{ flexShrink: 0, color: "var(--accent)" }} />
           ) : isFork ? (
-            <svg className="session-item-glyph session-item-fork-glyph" aria-label={t("sidebar.forkRow")} role="img" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <circle cx="6" cy="5" r="2" />
-              <circle cx="18" cy="5" r="2" />
-              <circle cx="12" cy="19" r="2" />
-              <path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5" />
-            </svg>
+            <AtelierIcon
+              kind="fork"
+              size={14}
+              className="session-item-glyph session-item-fork-glyph"
+              aria-label={t("sidebar.forkRow")}
+              role="img"
+              style={{ flexShrink: 0, color: "var(--text-dim)" }}
+            />
           ) : (
-            <svg className="session-item-glyph" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-            </svg>
+            <AtelierIcon kind="chat" size={14} className="session-item-glyph" style={{ flexShrink: 0, color: "var(--text-dim)" }} />
           )}
           <span
             className="session-item-title"
@@ -3134,9 +3070,7 @@ function SessionItem({
             {title}
           </span>
           {pin?.pinned && (
-            <svg className="session-item-pin" aria-label={t("sidebar.unpinChat")} width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z" />
-            </svg>
+            <AtelierIcon kind="pin" size={12} className="session-item-pin" aria-label={t("sidebar.unpinChat")} />
           )}
           {subtitle && (
             <span className="session-item-project" title={subtitle}>
@@ -3146,7 +3080,7 @@ function SessionItem({
 
           {/* Fold toggle for the subagent runs and side chats below: folded
               by default, with their count so a folded row says what it holds (#237). */}
-          {hasChildren && (
+          {hasChildren && onToggleCollapse && (
             <button
               type="button"
               className={`session-item-children-toggle${collapsed ? " is-collapsed" : ""}`}
@@ -3155,14 +3089,9 @@ function SessionItem({
               aria-label={t(collapsed ? "sidebar.expandSubagentsCount" : "sidebar.collapseSubagentsCount", { count: childCount })}
               aria-expanded={!collapsed}
             >
-              <svg className="session-item-children-glyph" aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="5" y="7" width="14" height="11" rx="2" />
-                <path d="M9 11h.01M15 11h.01M12 7V4" />
-              </svg>
+              <AtelierIcon kind="agent" size={11} className="session-item-children-glyph" />
               <span className="session-item-children-count">{childCount}</span>
-              <svg className="session-item-children-chevron" aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="2 3.5 5 6.5 8 3.5" />
-              </svg>
+              <AtelierIcon kind="down" size={10} className="session-item-children-chevron" />
             </button>
           )}
 
@@ -3203,11 +3132,7 @@ function SessionItem({
                   className={`session-item-more${menuOpen ? " is-open" : ""}`}
                 >
                   <span className="session-item-more-icon" aria-hidden="true">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                      <circle cx="5" cy="12" r="1.7" />
-                      <circle cx="12" cy="12" r="1.7" />
-                      <circle cx="19" cy="12" r="1.7" />
-                    </svg>
+                    <AtelierIcon kind="more" size={14} />
                   </span>
                 </button>
               ) : null}
@@ -3239,9 +3164,7 @@ function SessionItem({
                   fontSize: "var(--fs-body)", textAlign: "left",
                 }}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                  <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
-                </svg>
+                <AtelierIcon kind="pencil" size={14} style={{ flexShrink: 0 }} />
                 {t("sidebar.rename")}
               </button>
               {onFork && (
@@ -3256,10 +3179,7 @@ function SessionItem({
                     fontSize: "var(--fs-body)", textAlign: "left",
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                    <circle cx="6" cy="5" r="2" /><circle cx="18" cy="5" r="2" /><circle cx="12" cy="19" r="2" />
-                    <path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5" />
-                  </svg>
+                  <AtelierIcon kind="fork" size={14} style={{ flexShrink: 0 }} />
                   {t("sidebar.fork")}
                 </button>
               )}
@@ -3275,9 +3195,7 @@ function SessionItem({
                     fontSize: "var(--fs-body)", textAlign: "left",
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                    <path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z" />
-                  </svg>
+                  <AtelierIcon kind="pin" size={14} active={pin.pinned} style={{ flexShrink: 0 }} />
                   {t(pin.pinned ? "sidebar.unpinChat" : "sidebar.pinChat")}
                 </button>
               )}
@@ -3293,9 +3211,7 @@ function SessionItem({
                     fontSize: "var(--fs-body)", textAlign: "left",
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-                  </svg>
+                  <AtelierIcon kind="folder" size={14} style={{ flexShrink: 0 }} />
                   {t("sidebar.continueInProject")}
                 </button>
               )}
@@ -3311,10 +3227,7 @@ function SessionItem({
                     fontSize: "var(--fs-body)", textAlign: "left",
                   }}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                    <rect x="3" y="4" width="18" height="4" rx="1" />
-                    <path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4" />
-                  </svg>
+                  <AtelierIcon kind="archive" size={14} style={{ flexShrink: 0 }} />
                   {t(archive.archived ? "sidebar.unarchiveChat" : "sidebar.archiveChat")}
                 </button>
               )}
@@ -3335,12 +3248,7 @@ function SessionItem({
                   fontSize: "var(--fs-body)", textAlign: "left",
                 }}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                  <polyline points="3 6 5 6 21 6" />
-                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                  <path d="M10 11v6M14 11v6" />
-                  <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                </svg>
+                <AtelierIcon kind="trash" size={14} style={{ flexShrink: 0 }} />
                 {t("sidebar.delete")}
               </button>
               <div style={{ height: 1, margin: "4px 3px", background: "var(--border)" }} />
@@ -3353,12 +3261,7 @@ function SessionItem({
                 )}
                 {session.worktreeBranch && (
                   <div title={`Worktree: ${session.cwd}`} style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--accent)", minWidth: 0 }}>
-                    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                      <line x1="6" y1="3" x2="6" y2="15" />
-                      <circle cx="18" cy="6" r="3" />
-                      <circle cx="6" cy="18" r="3" />
-                      <path d="M18 9a9 9 0 0 1-9 9" />
-                    </svg>
+                    <AtelierIcon kind="git" size={9} style={{ flexShrink: 0 }} />
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{session.worktreeBranch}</span>
                   </div>
                 )}

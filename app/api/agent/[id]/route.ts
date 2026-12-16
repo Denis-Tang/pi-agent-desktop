@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { resolveSessionPath } from "@/lib/session-reader";
+import { readSessionHeader, resolveSessionPath } from "@/lib/session-reader";
+import { isCloudCwd } from "@/lib/cloud-cwd";
+import { isLocalRequest } from "@/lib/remote-access";
 import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
 import { getComposerQueueVersion, getPendingComposerMessages } from "@/lib/composer-queue";
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
@@ -27,6 +29,15 @@ export async function POST(
 
     // Fast path: already-running session
     const existing = getRpcSession(id);
+    // An already-bound task must not become a way to control the worker over
+    // the relay or a network-origin request after its local-only creation.
+    if (!isLocalRequest(req)) {
+      const path = existing?.cwd ? null : await resolveSessionPath(id);
+      const cwd = existing?.cwd || (path && readSessionHeader(path)?.cwd);
+      if (existing?.isCloudSession?.() || isCloudCwd(cwd)) {
+        return NextResponse.json({ error: "Cloud tasks require a local desktop", code: "prompt_rejected", accepted: false }, { status: 403 });
+      }
+    }
     if (body.type === "set_tools") {
       const filePath = existing?.sessionFile || await resolveSessionPath(id) || undefined;
       if (!existing?.isAlive() && !filePath) {

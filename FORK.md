@@ -1,54 +1,58 @@
-# Denis-Tang/pi-agent-desktop
+# Pi Agent — Denis-Tang/pi-agent-desktop
 
-This fork is [abcwyc/pi-agent-desktop](https://github.com/abcwyc/pi-agent-desktop)
-with as few differences as possible. Everything else, version numbers included,
-follows upstream as it is.
+`main` is the release line for one Windows desktop app. Review fixes from
+[abcwyc/pi-agent-desktop](https://github.com/abcwyc/pi-agent-desktop) and
+[agegr/pi-web](https://github.com/agegr/pi-web) on a branch. Select the change
+and its regression test; do not reset to upstream, adopt its version or replace
+our installer. Review product, privacy and permission changes separately.
 
-## What differs from upstream
+## What must survive a sync
 
-1. **App icon**: the nine icon files (`app/favicon.ico`, `public/icons/apple-touch-icon.png`,
-   `public/icons/icon-192.png`, `public/icons/icon-512.png`, `src-tauri/icons/32x32.png`,
-   `src-tauri/icons/128x128.png`, `src-tauri/icons/128x128@2x.png`, `src-tauri/icons/icon.ico`,
-   `src-tauri/icons/icon.icns`).
-2. **Update channel**: the in-app updater and Settings › Updates read this repository's
-   releases, tagged `desktop-v<version>` (`src-tauri/tauri.conf.json` updater endpoint,
-   `lib/app-updates.ts` repository and tag prefix, `APP_RELEASES_URL` in `lib/branding.ts`).
-   Without this, the first in-app update would install upstream's build and its icon.
-3. **Security fix** not yet upstream: terminal and project-command shells do not inherit
-   `PI_DESKTOP_API_TOKEN` / `PI_DESKTOP_INSTANCE_ID`, and the save route re-checks
-   (`lib/terminal-manager.ts`, `lib/project-command-env.ts`, `app/api/desktop/save/route.ts`).
-   Drop it once upstream has an equivalent.
-4. **Release script** (new files only): `npm run desktop:release`
-   (`scripts/desktop-release-windows.mjs`, `scripts/updater-signature.mjs`,
-   `scripts/windows-trace-shim.cjs`). Upstream builds in CI; the script gives the local
-   Windows build a larger Node heap and an EPERM shim through `NODE_OPTIONS`, so
-   upstream's build scripts stay untouched. It also drops Next's `*.nft.json` build
-   traces from the payload (they list paths under the builder's home directory) and
-   remaps that directory out of the Rust binary, failing if either still names it.
+- Windows keeps **Pi Agent**, `pi-agent-desktop.exe`, `com.abcwyc.pi-agent`, the
+  existing per-user NSIS installation, single-instance handoff and nine fork
+  icons. The identifier is a compatibility key, not the release repository.
+- Use the Pi SDK profile (`~/.pi/agent` by default, or the inherited
+  `PI_CODING_AGENT_DIR`). Do not set a desktop-only profile. WebView preferences
+  are separate: preserve application identity and origin as well. Do not copy
+  credentials, merge histories or remove profiles during installation.
+- Studio was a separate installation. Leave its files and `~/.pi-studio/agent`
+  alone. The file API must protect both profiles' credential files. A Pi Agent
+  upgrade replaces Pi Agent, **not** Studio. Do not run both against one profile.
+- Keep the Cloud workspace picker, server settings and local draft restoration.
+  A new Windows remote session can start a trusted GitHub branch on `honor-dev`
+  with **Debian**. Keep local-only request checks and SDK tool isolation. See
+  [Native Debian tasks](docs/agents/native-debian.md) for setup, recovery and limits.
+- Terminal and project commands must not inherit desktop tokens or instance IDs;
+  the native save route must recheck access. Keep Windows trace cleanup, heap
+  and EPERM workarounds, Rust path remapping and installer signature verification.
 
-Anything else that differs from upstream is a mistake: check with
-`git diff upstream/main -- . ':!FORK.md'`.
+## Checks before merging
 
-## Syncing with upstream
+Run `npm test` (includes `scripts/desktop-fork.test.mjs` and
+`scripts/desktop-continuity.test.mjs`), `node_modules/.bin/tsc --noEmit` and
+`npm run release:verify -- --local`. Before publishing, also run the online
+`npm run release:verify` against the proposed new version. For the Cloud composer run `node e2e/work-location.mjs`
+and `node e2e/servers-settings.mjs`. These use fixtures and do not certify a real
+upgrade or remote task execution.
 
-```bash
-git fetch upstream --tags
-git merge upstream/main        # conflicts can only touch the four items above
-npm ci && npm test
-```
+## Windows release and upgrade acceptance
 
-If upstream changes an icon file, keep ours (`git checkout --ours <file>` during the merge).
-
-## Releasing (Windows x64)
-
-Release the version upstream released; the version number is upstream's.
-
-```bash
-npm run desktop:release -- --notes-file notes.md
-gh release create desktop-v<version> -R Denis-Tang/pi-agent-desktop --target <commit> \
-  --title "Pi Agent Desktop <version>" --notes-file notes.md --latest <three staged files>
-```
-
-The script prints the exact `gh` line. The updater private key lives at
-`~/.tauri/pi-agent-desktop.key` (never in the repository) and must be backed up:
-without it, every installed copy has to be reinstalled by hand once.
+1. Choose a stable version greater than every supported installed version and
+   previous desktop release, including historical `desktop-v1.0.2`. Run
+   `node scripts/bump-pi-agent-desktop-version.mjs <version>` explicitly. A
+   no-argument component sync must not bump the desktop. Check the desktop JSON,
+   Cargo manifest, lockfile and component manifest together. Run the checks above.
+2. Use `npm run desktop:release -- --notes-file notes.md` on the signing machine.
+   Keep the existing updater key outside Git. The script stages the installer,
+   `.sig` and `latest.json` locally. Do not use inherited upstream release jobs.
+3. In a disposable Windows user/VM, install the previous Pi Agent, set a sample
+   preference, create a project and a session, then exit fully (including tray).
+   Run the new installer over the old one without uninstalling. Confirm one Pi
+   Agent uninstall entry at the previous path, correct version, saved project,
+   settings and history, and that a second launch brings forward the same window.
+   Repeat with a custom profile. Check Studio remains untouched. A change of
+   signing key or updater endpoint may require a manual first installation;
+   matching application IDs alone do not prove updater compatibility.
+4. Only after acceptance and explicit approval publish the three staged files to
+   `Denis-Tang/pi-agent-desktop` as `desktop-v<version>` using the release script's
+   printed command. Check GitHub Latest serves the intended signed `latest.json`.

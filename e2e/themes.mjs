@@ -149,9 +149,8 @@ export async function checkThemes({ browser, base }) {
       });
       assert.deepEqual(darkSurfaces, {
         bg: "#19191a", "workbench-bg": "#242424",
-        "surface-elevated": "#262626", "menu-selection-color": darkSurfaces["menu-selection-color"],
+        "surface-elevated": "#262626", "menu-selection-color": "#ececec",
       }, "The palette keeps its neutral graphite surfaces in dark mode");
-      assert.ok(["#6b93ff", "AccentColor"].includes(darkSurfaces["menu-selection-color"]), "Selection colour is the system accent or its blue fallback");
     }
     assert.deepEqual(errors, []);
     console.log(`PASS ${width}px: palettes, contrast, persistence, system preference, keyboard navigation`);

@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url";
 
 export const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
+const desktopTagPrefix = "desktop-v";
+
 export const componentRepositories = {
-  "pi-agent-desktop": "abcwyc/pi-agent-desktop",
+  "pi-agent-desktop": "Denis-Tang/pi-agent-desktop",
   pi: "earendil-works/pi",
   "pi-web": "agegr/pi-web",
 };
@@ -51,28 +53,12 @@ export function compareVersions(left, right) {
   return 0;
 }
 
-export function nextPatchVersion(value) {
-  const { numbers } = versionParts(value);
-  return `${numbers[0]}.${numbers[1]}.${numbers[2] + 1}`;
-}
-
-/**
- * Choose the desktop version for the next release. A version that already has
- * a GitHub Release (stable or prerelease) must never be reused, while a local
- * version that has not been released yet stays as-is so repeated component
- * syncs do not skip a patch number.
- */
-export function nextDesktopVersion(current, releasedVersions) {
-  const normalizedCurrent = normalizeVersion(current);
-  const released = (releasedVersions ?? []).map(normalizeVersion);
-  if (!released.some((version) => compareVersions(version, normalizedCurrent) === 0)) {
-    return normalizedCurrent;
+export function desktopReleaseTag(version) {
+  if (typeof version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)
+    || !version.split(".").every((part) => Number.isSafeInteger(Number(part)))) {
+    throw new Error(`Invalid Pi Agent version: ${version}; expected a stable version (major.minor.patch).`);
   }
-  const newest = released.reduce(
-    (highest, version) => (compareVersions(version, highest) > 0 ? version : highest),
-    normalizedCurrent,
-  );
-  return nextPatchVersion(newest);
+  return `${desktopTagPrefix}${version}`;
 }
 
 /**
@@ -91,23 +77,49 @@ async function readJson(path) {
   return JSON.parse(await readFile(path, "utf8"));
 }
 
-export async function readLocalComponentVersions() {
-  const [desktopPackage, appPackage, piPackage, cargoManifest] = await Promise.all([
-    readJson(join(rootDir, "src-tauri", "pi-agent-desktop-package.json")),
+export const desktopVersionPaths = {
+  package: join(rootDir, "src-tauri", "pi-agent-desktop-package.json"),
+  cargo: join(rootDir, "src-tauri", "Cargo.toml"),
+  lock: join(rootDir, "src-tauri", "Cargo.lock"),
+};
+
+// Only edit the desktop package, not a workspace or dependency version.
+export const cargoVersionPattern = /^(\[package\][ \t]*\r?\n(?:(?![ \t]*\[)[^\r\n]*\r?\n)*?[ \t]*version[ \t]*=[ \t]*")([^"\r\n]+)(")/m;
+export const desktopLockVersionPattern = /^(\[\[package\]\]\r?\nname = "pi-agent-desktop"\r?\nversion = ")([^"\r\n]+)(")/m;
+
+export async function readLocalDesktopVersionFiles() {
+  const [desktopPackage, cargo, lock] = await Promise.all([
+    readJson(desktopVersionPaths.package),
+    readFile(desktopVersionPaths.cargo, "utf8"),
+    readFile(desktopVersionPaths.lock, "utf8"),
+  ]);
+  const { version } = desktopPackage;
+  desktopReleaseTag(version);
+  for (const [filename, fileVersion] of [
+    ["Cargo.toml", cargoVersionPattern.exec(cargo)?.[2]],
+    ["Cargo.lock", desktopLockVersionPattern.exec(lock)?.[2]],
+  ]) {
+    if (fileVersion !== version) {
+      throw new Error(`${filename} version ${fileVersion ?? "missing"} does not match Pi Agent ${version}.`);
+    }
+  }
+  return { desktopPackage, cargo, lock };
+}
+
+export async function readLocalUpstreamVersions() {
+  const [appPackage, piPackage] = await Promise.all([
     readJson(join(rootDir, "package.json")),
     readJson(join(rootDir, "node_modules", "@earendil-works", "pi-coding-agent", "package.json")),
-    readFile(join(rootDir, "src-tauri", "Cargo.toml"), "utf8"),
   ]);
-  const cargoVersion = /^version\s*=\s*"([^"]+)"/m.exec(cargoManifest)?.[1];
-  const versions = {
-    "pi-agent-desktop": normalizeVersion(desktopPackage.version),
-    pi: normalizeVersion(piPackage.version),
-    "pi-web": normalizeVersion(appPackage.version),
-  };
-  if (cargoVersion !== versions["pi-agent-desktop"]) {
-    throw new Error(`Cargo version ${cargoVersion ?? "missing"} does not match pi-agent-desktop ${versions["pi-agent-desktop"]}.`);
-  }
-  return versions;
+  return { pi: normalizeVersion(piPackage.version), "pi-web": normalizeVersion(appPackage.version) };
+}
+
+export async function readLocalComponentVersions() {
+  const [{ desktopPackage }, upstream] = await Promise.all([
+    readLocalDesktopVersionFiles(),
+    readLocalUpstreamVersions(),
+  ]);
+  return { "pi-agent-desktop": desktopPackage.version, ...upstream };
 }
 
 export async function fetchLatestRelease(repository, options = {}) {
@@ -124,57 +136,38 @@ export async function fetchLatestRelease(repository, options = {}) {
   if (response.status === 404 && options.allowMissing) return null;
   if (!response.ok) throw new Error(`${repository} release request failed with HTTP ${response.status}.`);
   const release = await response.json();
-  if (typeof release.tag_name !== "string" || typeof release.html_url !== "string") {
-    throw new Error(`${repository} returned an invalid release payload.`);
+  if (!release || release.draft === true || release.prerelease === true
+    || typeof release.tag_name !== "string" || typeof release.html_url !== "string") {
+    throw new Error(`${repository} returned an invalid stable release payload.`);
   }
   return {
-    version: normalizeVersion(release.tag_name),
+    version: (options.versionFromTag ?? normalizeVersion)(release.tag_name),
     tag: release.tag_name,
     url: release.html_url,
   };
 }
 
-/** Every published release, including prereleases, newest first as returned by GitHub. */
-export async function fetchRecentReleases(repository, options = {}) {
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "pi-agent-desktop-release-automation",
-  };
-  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const response = await (options.fetcher ?? fetch)(
-    `https://api.github.com/repos/${repository}/releases?per_page=100`,
-    { headers },
-  );
-  if (response.status === 404 && options.allowMissing) return [];
-  if (!response.ok) throw new Error(`${repository} release list request failed with HTTP ${response.status}.`);
-  const releases = await response.json();
-  if (!Array.isArray(releases)) {
-    throw new Error(`${repository} returned an invalid release list payload.`);
-  }
-  return releases.flatMap((release) => {
-    if (!release || release.draft === true || typeof release.tag_name !== "string") return [];
-    try {
-      return [{
-        version: normalizeVersion(release.tag_name),
-        tag: release.tag_name,
-        prerelease: release.prerelease === true,
-        url: typeof release.html_url === "string" ? release.html_url : "",
-      }];
-    } catch {
-      // A non-version tag is not one of this repository's release versions.
-      return [];
-    }
+export function fetchDesktopRelease(fetcher = fetch) {
+  return fetchLatestRelease(componentRepositories["pi-agent-desktop"], {
+    allowMissing: true,
+    fetcher,
+    versionFromTag(tag) {
+      if (!tag.startsWith(desktopTagPrefix)) {
+        throw new Error(`Pi Agent's latest release has tag ${tag}; expected desktop-v<version>.`);
+      }
+      const version = tag.slice(desktopTagPrefix.length);
+      desktopReleaseTag(version);
+      return version;
+    },
   });
 }
 
-export async function readRemoteComponentVersions() {
-  const [piAgentDesktop, pi, piWeb] = await Promise.all([
-    fetchLatestRelease(componentRepositories["pi-agent-desktop"], { allowMissing: true }),
-    fetchLatestRelease(componentRepositories.pi),
-    fetchLatestRelease(componentRepositories["pi-web"]),
+export async function readRemoteComponentVersions(fetcher = fetch) {
+  const [pi, piWeb] = await Promise.all([
+    fetchLatestRelease(componentRepositories.pi, { fetcher }),
+    fetchLatestRelease(componentRepositories["pi-web"], { fetcher }),
   ]);
-  return { "pi-agent-desktop": piAgentDesktop, pi, "pi-web": piWeb };
+  return { pi, "pi-web": piWeb };
 }
 
 export function createComponentManifest(versions) {

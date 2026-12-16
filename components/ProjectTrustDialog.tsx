@@ -24,6 +24,7 @@ import {
   revealHiddenCharacters,
 } from "@/lib/mcp-server-display";
 import { openStackedDialog } from "@/lib/stacked-dialog";
+import { AtelierIcon } from "./AtelierIcon";
 
 /** How long the dialog waits for the listing before it stops holding Trust back. */
 export const MCP_LISTING_TIMEOUT_MS = 10_000;
@@ -225,21 +226,7 @@ export function ProjectTrustDialogView({
         className="project-trust-dialog"
       >
         <div className="project-trust-body">
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="var(--warning)"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            className="project-trust-icon"
-          >
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
-            <path d="m9 12 2 2 4-4" />
-          </svg>
+          <AtelierIcon kind="shield" size={20} className="project-trust-icon" />
           <div className="project-trust-content">
             <div id="project-trust-title" className="project-trust-title">
               {t("trust.dialogTitle")}
