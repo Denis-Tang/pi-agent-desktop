@@ -41,7 +41,7 @@ test("the nine desktop and web icons match the fork artwork", () => {
     "src-tauri/icons/32x32.png", "src-tauri/icons/128x128.png", "src-tauri/icons/128x128@2x.png",
     "src-tauri/icons/icon.ico", "src-tauri/icons/icon.icns",
   ]) hash.update(read(path));
-  assert.equal(hash.digest("hex"), "7207b82b1cc44d4833a1e9c63b2508a236570d40c8a7675f6228f23b41ea9832");
+  assert.equal(hash.digest("hex"), "26e8c8e6bb70fb7fbf966e2f92fbd8dab5b134b74ef0e7492e1d990dd4f43a27");
 });
 
 test("Windows release keeps the local build, trace cleanup and signature checks", () => {
