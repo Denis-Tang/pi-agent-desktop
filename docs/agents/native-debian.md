@@ -2,7 +2,7 @@
 
 ## 使用
 
-1. Windows 需有 Python 3.11+、Git、已登录的 GitHub CLI、OpenSSH 和已配对的 `honor-dev`。控制器 `cloud.py` 与 `github_source.py` 一起留在电脑上；启动桌面端前须将 `PI_WEB_CLOUD_CONTROLLER` 设为可信 `cloud.py` 的绝对路径。安装包不分发控制器或个人配置。
+1. Windows 需有 Python 3.11+、Git、已登录的 GitHub CLI、OpenSSH 和已配对的 `honor-dev`。控制器 `cloud.py` 与 `github_source.py` 一起留在电脑上；启动桌面端前须将 `PI_WEB_CLOUD_CONTROLLER` 设为可信 `cloud.py` 的绝对路径。安装包不分发控制器或个人配置。使用支持模板过滤的控制器时，任务快照会省略普通文件 `.env.example`，导出补丁不会因此删除原仓库的模板。
 2. 在设置 → 开发服务器添加或启用 `honor-dev`，测试 SSH、Worker、VPN 和 Debian。仅本机可创建和管理任务。Docker、其他主机执行和打开远程已有目录尚未接通。
 3. 在新项目会话里选设备 → 从 GitHub 开发 → 仓库 → 分支，明确选择 Debian 和模型后发送。仅使用可信代码：Debian 各任务有单独源码和任务目录，但共享系统用户；shell 不是容器沙箱。不要在提示、命令或源码中包含凭据。
 4. 回到原会话继续同一任务。任务栏可暂停、恢复和导出补丁；暂停尝试保存检查点，失败时单独导出。补丁保存在 Windows 控制器的任务目录，界面显示路径。先确认基线，在干净工作树审阅并 `git apply --check`。不会自动应用、推送、清理任务或迁移已有本地会话。删除会话前先保存补丁和任务 ID。

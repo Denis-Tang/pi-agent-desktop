@@ -205,9 +205,9 @@ test("forking stays available during a run while in-session branch switches wait
     source.indexOf("  const handleModelChange = useCallback"),
   );
 
-  // Fork copies into a new file, so only a shell command blocks it; the
-  // in-session edit still waits because pi refuses navigate_tree mid-run.
-  assert.match(chatWindowSource, /onFork=\{bashRunning \|\| isNew \? undefined : handleFork\}/);
+  // Fork copies an existing local session into a new file, so streaming does
+  // not block it; the in-session edit still waits for navigate_tree.
+  assert.match(chatWindowSource, /onFork=\{remoteTask \|\| bashRunning \|\| isNew \? undefined : handleFork\}/);
   assert.match(chatWindowSource, /onEditContent=\{handleEditContent\}/);
   assert.match(chatWindowSource, /editDisabled=\{sessionBusy\}/);
   assert.match(messageViewSource, /disabled=\{editBlocked\}/);
@@ -226,13 +226,13 @@ test("forking stays available during a run while in-session branch switches wait
   assert.equal((appShellSource.match(/locked=\{branchSwitchLocked\}/g) ?? []).length, 1);
 });
 
-test("first user messages expose both branch actions and edit before their own entry", () => {
+test("first user messages in local sessions expose both branch actions and edit before their own entry", () => {
   const navigateSource = source.slice(
     source.indexOf("  const handleNavigate = useCallback"),
     source.indexOf("  const handleLeafChange = useCallback"),
   );
 
-  assert.match(chatWindowSource, /onFork=\{bashRunning \|\| isNew \? undefined : handleFork\}/);
+  assert.match(chatWindowSource, /onFork=\{remoteTask \|\| bashRunning \|\| isNew \? undefined : handleFork\}/);
   assert.doesNotMatch(chatWindowSource, /idx === 0 && msg\.role === "user"/);
   assert.doesNotMatch(chatWindowSource, /prevAssistantEntryId/);
   assert.match(navigateSource, /type: "navigate_tree",\s*targetId: entryId/);

@@ -643,7 +643,7 @@ html.dark .web-login-error {
   --terminal-muted: #9ca3af;
   --terminal-strong: #e5e7eb;
   --terminal-key: #d7dce5;
-  --terminal-accent: #dedede;
+  --terminal-accent: #60a5fa;
   --terminal-error-border: #5f2424;
   --terminal-error-bg: #321b1b;
   --terminal-error-text: #fca5a5;
@@ -667,7 +667,7 @@ html.dark .web-login-error {
   --terminal-muted: #6b7280;
   --terminal-strong: #111827;
   --terminal-key: #1f2937;
-  --terminal-accent: #303030;
+  --terminal-accent: #2563eb;
   --terminal-error-border: #fecaca;
   --terminal-error-bg: #fef2f2;
   --terminal-error-text: #b91c1c;
@@ -803,6 +803,11 @@ html[data-keyboard-open] .terminal-extra-keys {
 
 .terminal-extra-keys button:active {
   background: var(--terminal-hover-bg);
+}
+
+.terminal-extra-keys .is-rotated {
+  display: inline-block;
+  transform: rotate(90deg);
 }
 
 .terminal-extra-keys button.is-active {

@@ -13,8 +13,8 @@ const { ConfigDetailNavigationContext, ConfigSplitView } = await jiti.import("./
 
 const h = React.createElement;
 const noop = () => {};
-const uiSource = await readFile(new URL("./SettingsUi.tsx", import.meta.url), "utf8");
-const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
+const uiSource = (await readFile(new URL("./SettingsUi.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const panelSource = (await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 
 const splitView = (navigation) => renderToStaticMarkup(navigation
@@ -44,7 +44,7 @@ test("a phone's Settings levels live in the history: Back goes up one, closing d
   assert.match(hook, /window\.history\.pushState\(window\.history\.state, ""\)/);
   assert.match(hook, /if \(pushedRef\.current > 0\) window\.history\.back\(\);/);
   assert.match(hook, /if \(pushed > 0\) window\.history\.go\(-pushed\);/);
-  assert.match(panelSource, /const onClose = useCallback\(\(\) => \{\s*dropHistory\(\);\s*closeSettings\(\);/);
+  assert.match(panelSource, /const onClose = useCallback\(\(\) => \{\s*if \(busy\) return;\s*dropHistory\(\);\s*closeSettings\(\);/);
   // A desktop is always on the section, so narrowing the window keeps it.
   assert.match(hook, /if \(!isPhone && level !== "section"\) setLevel\("section"\);/);
 });

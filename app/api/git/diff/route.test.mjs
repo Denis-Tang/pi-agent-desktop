@@ -74,6 +74,8 @@ test("refuses missing descendants of an outside or dangling junction", async () 
 test("allows a Windows junction after its target is explicitly allowed", { skip: process.platform !== "win32" }, async () => {
   const root = fixture();
   const outside = fs.mkdtempSync(path.join(base, "allowed-outside-"));
+  // The grant authorizes reading the target, but diff still needs a Git checkout.
+  git(outside, "init", "--quiet");
   fs.writeFileSync(path.join(outside, "notes.txt"), "explicitly allowed text\n");
   directoryLink(outside, path.join(root, "linked"));
   const filePath = path.join(root, "linked", "notes.txt");

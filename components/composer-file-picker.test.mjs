@@ -9,11 +9,11 @@ const { englishMessages } = await jiti.import("../lib/i18n/locale-plugins.ts");
 const chatInputSource = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
 const chatWindowSource = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
 
-test("the desktop composer picker routes all picked files through ChatWindow", () => {
+test("the local composer picker routes all picked files through ChatWindow", () => {
   assert.match(chatInputSource, /onAttachFiles\?: \(files: File\[\]\) => void;/);
   assert.match(chatInputSource, /accept=\{!onAttachFiles \? "image\/\*" : undefined\}/);
   assert.match(chatInputSource, /if \(onAttachFiles\) onAttachFiles\(files\);/);
-  assert.match(chatWindowSource, /<ChatInput[\s\S]*?onAttachFiles=\{onAttachFiles\}/);
+  assert.match(chatWindowSource, /<ChatInput[\s\S]*?onAttachFiles=\{remoteTask \? undefined : onAttachFiles\}/);
 });
 
 test("plus picks split images from project imports in ChatWindow", () => {
