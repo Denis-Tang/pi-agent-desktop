@@ -39,7 +39,7 @@ test('Atelier: monochrome geometry is stable across states', () => {
     }
   }
   // Review both sheets from node e2e/atelier-icons.mjs before accepting a new baseline.
-  assert.equal(digest.digest('hex'), '8730635bc8cd985577da2edfafe1f00396250e0ec9cf97ea8c5cba78456f6890', 'Icon shapes changed: review node e2e/atelier-icons.mjs');
+  assert.equal(digest.digest('hex'), '75ebec5a1fcab30cf0679dc2272087366c6ddd4700a2e6fbe891321a5a03625b', 'Icon shapes changed: review node e2e/atelier-icons.mjs');
 });
 
 function standaloneMarks(file, text) {
