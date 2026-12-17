@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -82,11 +82,12 @@ test("no test file is left out of npm test", async () => {
     .split("\n")
     .filter(Boolean);
 
-  const covered = tracked.filter((file) => /^(app|lib|scripts|components|hooks|relay|relay-shell|telemetry-server|public)\//.test(file));
+  const { scripts } = JSON.parse(await readText(join(root, "package.json"), "utf8"));
+  const patterns = Array.from(scripts.test.matchAll(/"([^"\s]+\.test\.mjs)"/g), match => match[1]);
   assert.deepEqual(
-    tracked.filter((file) => !covered.includes(file)),
+    tracked.filter(file => !patterns.some(pattern => posix.matchesGlob(file, pattern))),
     [],
-    "a .test.mjs file lives outside app/, lib/, scripts/, components/, hooks/, relay/, relay-shell/, telemetry-server/ and public/ — extend npm test",
+    "Tracked test files are missing from the npm test globs",
   );
 });
 
