@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: 'automatic' } });
-const { AtelierIcon, atelierKinds } = await jiti.import('./AtelierIcon.tsx');
+const { agentMark, AtelierIcon, atelierKinds } = await jiti.import('./AtelierIcon.tsx');
 const render = (kind, state = {}) => renderToStaticMarkup(createElement(AtelierIcon, { kind, ...state }));
 
 test('only the message bulb lights up when expanded; the reasoning picker uses monochrome steps', async () => {
@@ -22,6 +22,13 @@ test('only the message bulb lights up when expanded; the reasoning picker uses m
   assert.equal(steps.match(/<rect /g)?.length, 3);
   assert.match(await readFile(new URL('./MessageView.tsx', import.meta.url), 'utf8'), /<ThinkingIcon active=\{expanded\}/);
   assert.match(await readFile(new URL('./ChatInput.tsx', import.meta.url), 'utf8'), /<AtelierIcon kind="thinking"/);
+});
+
+test('subagent icons distinguish cloud workspaces from local sessions', () => {
+  assert.equal(agentMark(), 'agent');
+  assert.equal(agentMark('/projects/cloud-workspaces/demo'), 'agent');
+  assert.equal(agentMark('/agent/cloud-workspaces/0123456789abcdef'), 'cloudAgent');
+  assert.equal(agentMark('D:\\agent\\cloud-workspaces\\0123456789abcdef'), 'cloudAgent');
 });
 
 function checkMark(svg) {
@@ -39,7 +46,7 @@ test('Atelier: monochrome geometry is stable across states', () => {
     }
   }
   // Review both sheets from node e2e/atelier-icons.mjs before accepting a new baseline.
-  assert.equal(digest.digest('hex'), '75ebec5a1fcab30cf0679dc2272087366c6ddd4700a2e6fbe891321a5a03625b', 'Icon shapes changed: review node e2e/atelier-icons.mjs');
+  assert.equal(digest.digest('hex'), 'ca1b33af8cd32faba676ee622043d16aa96862638397653354b2cd7f83050618', 'Icon shapes changed: review node e2e/atelier-icons.mjs');
 });
 
 function standaloneMarks(file, text) {

@@ -22,7 +22,7 @@ import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { useI18n } from "@/hooks/useI18n";
 import { formatCompactRelativeTime, formatRelativeTime } from "@/lib/i18n/format";
 import { createPortal } from "react-dom";
-import { AtelierIcon } from "./AtelierIcon";
+import { agentMark, AtelierIcon } from "./AtelierIcon";
 import { ProjectPicker, selectProjectDirectoryNative } from "./ProjectPicker";
 import {
   ProjectContextMenu,
@@ -3036,7 +3036,7 @@ function SessionItem({
           ) : isUnread ? (
             <UnreadSessionIndicator />
           ) : isSubagentChild ? (
-            <AtelierIcon kind="agent" size={12} style={{ flexShrink: 0, color: "var(--accent)" }} />
+            <AtelierIcon kind={agentMark(session.cwd)} size={12} style={{ flexShrink: 0, color: "var(--accent)" }} />
           ) : isFork ? (
             <AtelierIcon
               kind="fork"
@@ -3089,7 +3089,7 @@ function SessionItem({
               aria-label={t(collapsed ? "sidebar.expandSubagentsCount" : "sidebar.collapseSubagentsCount", { count: childCount })}
               aria-expanded={!collapsed}
             >
-              <AtelierIcon kind="agent" size={11} className="session-item-children-glyph" />
+              <AtelierIcon kind={agentMark(session.cwd)} size={11} className="session-item-children-glyph" />
               <span className="session-item-children-count">{childCount}</span>
               <AtelierIcon kind="down" size={10} className="session-item-children-chevron" />
             </button>

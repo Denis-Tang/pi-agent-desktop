@@ -2648,7 +2648,7 @@ export function AppShell() {
                             className="app-topbar-more-icon"
                             style={{ color: activeTopPanel === "agents" ? "var(--accent)" : "var(--text-muted)" }}
                           >
-                            <AtelierIcon kind="agent" size={14} />
+                            <AtelierIcon kind={isRemoteTask ? "cloudAgent" : "agent"} size={14} />
                           </span>
                           <span className="app-topbar-more-copy">
                             <span>{translate("agentSwitcher.title")}</span>

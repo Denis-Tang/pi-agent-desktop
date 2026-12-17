@@ -5,7 +5,7 @@ import { sideChatTitle } from "@/lib/session-family";
 import { useI18n } from "@/hooks/useI18n";
 import type { SessionInfo, SubagentSessionStatus } from "@/lib/types";
 import { isImeComposing } from "@/lib/ime";
-import { AtelierIcon } from "./AtelierIcon";
+import { agentMark, AtelierIcon } from "./AtelierIcon";
 
 interface Props {
   rootSession: SessionInfo;
@@ -139,7 +139,7 @@ function AgentRow({
       }}
     >
       <span style={{ width: 28, height: 28, display: "grid", placeItems: "center", color: main ? "var(--text-muted)" : "var(--accent)" }}>
-        <AtelierIcon kind={main ? "user" : side ? "chat" : "agent"} size={16} aria-hidden="true" />
+        <AtelierIcon kind={main ? "user" : side ? "chat" : agentMark(session.cwd)} size={16} aria-hidden="true" />
       </span>
       <span style={{ minWidth: 0 }}>
         <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--fs-caption)", fontWeight: selected ? 600 : 500 }} title={primary}>
