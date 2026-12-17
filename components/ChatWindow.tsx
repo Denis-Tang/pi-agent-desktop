@@ -29,6 +29,7 @@ import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { NewSessionWelcome } from "./NewSessionWelcome";
 import { ComposerWorkLocation, useCloudServerCatalog, type CloudLocationPicker, type RemoteTarget } from "./ComposerWorkLocation";
 import { RemoteComposer } from "./RemoteComposer";
+import { WorkerTaskPanel } from "./WorkerTaskPanel";
 import { ConversationNavigator, type ConversationTurnLocation } from "./ConversationNavigator";
 import { ExtensionWidgets } from "./ExtensionWidgets";
 import { ExtensionStatusLine, formatExtensionStatusLine } from "./ExtensionStatusLine";
@@ -308,12 +309,14 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
 
 export function ChatWindow(props: Props) {
   const [remote, setRemote] = useState<{ key: string; target: RemoteTarget } | null>(null);
+  const [workerKey, setWorkerKey] = useState<string | null>(null);
   const fallbackInputRef = useRef<ChatInputHandle>(null);
   const chatInputRef = props.chatInputRef ?? fallbackInputRef;
   const { catalog, openCatalog } = useCloudServerCatalog();
   const key = !props.session && props.newSessionCwd && props.workspaceKind === "project" && !props.panel
     ? props.newSessionDraftKey : null;
   if (remote && remote.key !== key) setRemote(null);
+  if (workerKey && workerKey !== key) setWorkerKey(null);
   const picker: CloudLocationPicker = {
     cwd: props.newSessionCwd ?? "",
     projects: props.projectOptions ?? [],
@@ -344,7 +347,12 @@ export function ChatWindow(props: Props) {
         }, remote.key);
       })} />;
   }
-  return <LocalChatWindow {...props} chatInputRef={chatInputRef} locationPicker={key ? picker : undefined} />;
+  if (workerKey && workerKey === key) {
+    return <WorkerTaskPanel key={workerKey} picker={picker} onBack={() => setWorkerKey(null)} />;
+  }
+  return <LocalChatWindow {...props} chatInputRef={chatInputRef} locationPicker={key ? {
+    ...picker, openWorker: () => { openCatalog(); setWorkerKey(key); },
+  } : undefined} />;
 }
 
 function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
@@ -435,10 +443,12 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
     localExecutionAllowed.current = true;
     return () => { localExecutionAllowed.current = false; };
   }, []);
+  const workerTransition = useRef<object | null>(null);
+  useLayoutEffect(() => () => { workerTransition.current = null; }, [newSessionDraftKey, session?.id]);
   const handleSend = useCallback((...args: Parameters<typeof sendLocal>) => {
     // A local reference expansion may resolve after switching away from its composer.
     if (readOnlyCloudChild || (remoteTask && cloudPromptTextError(args[0]))) return;
-    if (localExecutionAllowed.current) return sendLocal(...args);
+    if (localExecutionAllowed.current && !workerTransition.current) return sendLocal(...args);
   }, [localExecutionAllowed, readOnlyCloudChild, remoteTask, sendLocal]);
   const chatAccess = useChatAccess(session?.id, chatOnly && Boolean(session) && !isNew, handleChatAccessRebuilt);
   const handleToggleChatUnlocked = useCallback((nextUnlocked: boolean) => {
@@ -1340,10 +1350,24 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
       projectOptions={chatOnly ? [] : projectOptions}
       onProjectChange={chatOnly ? undefined : onProjectChange}
       workLocationControl={isEmptyNew && !panel && workspaceKind === "project" && locationPicker
-        ? <ComposerWorkLocation {...locationPicker} selected={null} choose={(target) => {
+        ? <ComposerWorkLocation {...locationPicker} selected={null} openWorker={locationPicker.openWorker && (() => {
+          if (!localExecutionAllowed.current || workerTransition.current) return;
+          const transition = {};
+          workerTransition.current = transition;
+          const open = () => {
+            // A navigation while the draft flushed must not reopen an old project.
+            if (workerTransition.current !== transition) return;
+            localExecutionAllowed.current = false;
+            keepNewDraftOnUnmount.current = true;
+            locationPicker.openWorker?.();
+          };
+          const pending = chatInputRef?.current?.flushDraft();
+          if (pending) void pending.then(open);
+          else open();
+        })} choose={(target) => {
           if (!target) return locationPicker.choose(null);
           const chooseRemote = () => {
-            if (!localExecutionAllowed.current) return;
+            if (!localExecutionAllowed.current || workerTransition.current) return;
             localExecutionAllowed.current = false;
             keepNewDraftOnUnmount.current = true;
             locationPicker.choose(target);

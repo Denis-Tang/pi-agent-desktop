@@ -1,0 +1,92 @@
+// Wire contract for the independent SSH Worker, not the Debian session API.
+const taskStates = ["starting", "running", "completed", "failed", "stopped"] as const;
+export type WorkerTask = {
+  id: string; repo: string; base: string; branch: string; state: (typeof taskStates)[number];
+  output: string; error?: string; model: string;
+};
+export type WorkerProbe = { installed: boolean; github: boolean; authorized: boolean; models: string[] };
+export type WorkerReview = { diff: string; head: string; reviewId: string };
+export type WorkerPR = { number: number; url: string; head: string; state: string };
+export type WorkerStart = { repo: string; base: string; branch?: string; prompt: string; model: string };
+
+type Actions = {
+  probe: [Record<string, never>, WorkerProbe];
+  list: [Record<string, never>, { tasks: WorkerTask[] }];
+  start: [WorkerStart & { id: string }, WorkerTask];
+  status: [{ id: string }, WorkerTask];
+  stop: [{ id: string }, WorkerTask];
+  send: [{ id: string; prompt: string; requestId: string }, WorkerTask];
+  diff: [{ id: string }, WorkerReview];
+  pr: [{ id: string; title: string; body?: string; branch?: string; expectedHead: string; reviewId: string }, WorkerPR];
+  prStatus: [{ id: string }, WorkerPR | { state: "none" }];
+  merge: [{ id: string; number: number; expectedHead: string }, WorkerPR];
+};
+
+const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+const text = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+export const isWorkerModel = (value: unknown): value is string => typeof value === "string" && /^[^/\s]+\/[^\s]+$/.test(value);
+export const workerTaskActive = (task: WorkerTask) => task.state === "starting" || task.state === "running";
+const isTask = (data: unknown): data is WorkerTask => record(data) && text(data.id) && text(data.repo) && text(data.base)
+  && typeof data.branch === "string" && taskStates.some((state) => state === data.state)
+  && typeof data.output === "string" && (data.error === undefined || typeof data.error === "string") && isWorkerModel(data.model);
+const isPR = (data: Record<string, unknown>) => Number.isSafeInteger(data.number) && Number(data.number) > 0
+  && text(data.url) && text(data.head) && text(data.state) && data.state !== "none";
+
+function validResult(action: keyof Actions, data: unknown, fields: Actions[keyof Actions][0]) {
+  if (!record(data)) return false;
+  switch (action) {
+    case "probe": return typeof data.installed === "boolean" && typeof data.github === "boolean" && typeof data.authorized === "boolean"
+      && Array.isArray(data.models) && data.models.every((model) => typeof model === "string");
+    case "list": return Array.isArray(data.tasks) && data.tasks.every(isTask);
+    case "diff": return typeof data.diff === "string" && text(data.head) && text(data.reviewId);
+    case "prStatus": return data.state === "none" || isPR(data);
+    case "pr": return isPR(data);
+    case "merge": return isPR(data) && "number" in fields && data.number === fields.number;
+    default: return isTask(data) && data.id === fields.id;
+  }
+}
+
+export class WorkerResponseError extends Error {}
+
+export async function requestWorker<A extends keyof Actions>(serverId: string, action: A, fields: Actions[A][0], signal: AbortSignal): Promise<Actions[A][1]> {
+  const response = await fetch("/api/cloud/worker", {
+    method: "POST", cache: "no-store", headers: { "x-pi-cloud": "status", "Content-Type": "application/json" },
+    body: JSON.stringify({ serverId, action, ...fields }), signal: AbortSignal.any([signal, AbortSignal.timeout(65_000)]),
+  });
+  const data: unknown = await response.json().catch(() => null);
+  signal.throwIfAborted();
+  if (!response.ok || !validResult(action, data, fields)) {
+    throw new WorkerResponseError(!response.ok && record(data) && text(data.error) ? data.error : "");
+  }
+  return data as Actions[A][1];
+}
+
+export function workerErrorDetail(error: unknown) {
+  return error instanceof WorkerResponseError ? error.message : "";
+}
+
+// Only explicit standalone commands may dispatch a merge. A recognizable merge
+// instruction with extra arguments or in a larger prompt is never sent to Pi.
+export function workerMergeIntent(prompt: string): { number?: number } | "blocked" | null {
+  const value = prompt.trim();
+  if (value === "/merge" || /^(?:帮我|幫我)?合[并併]\s*PR$/i.test(value)) return {};
+  const number = /^合并 PR #([1-9]\d*)$/.exec(value)?.[1] ?? /^合併 PR #([1-9]\d*)$/.exec(value)?.[1];
+  if (number && Number.isSafeInteger(Number(number))) return { number: Number(number) };
+  const normalized = value.normalize("NFKC");
+  if (/(?:^|[\s`'"(])\/merge\b|\bgh\s+pr\s+merge\b/i.test(normalized)
+    || (/(?:\bmerg(?:e|ing)\b|\bsquash\b|合[并併])/i.test(normalized)
+      && /(?:\bPRs?\b|\bpull[ -]requests?\b|拉取請求|拉取请求|\/pull\/\d+|#\s*\d+)/i.test(normalized))) return "blocked";
+  return null;
+}
+
+export function sameOpenWorkerPR(current: WorkerPR | null, latest: WorkerPR | null) {
+  return current !== null && latest !== null && current.state.toLowerCase() === "open" && latest.state.toLowerCase() === "open"
+    && current.number === latest.number && current.head === latest.head;
+}
+
+export function workerPRUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return url.origin === "https://github.com" && !url.username && !url.password ? url.href : undefined;
+  } catch { return undefined; }
+}

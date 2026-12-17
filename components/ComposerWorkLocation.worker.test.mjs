@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createJiti } from "jiti";
+
+const { requestWorker, sameOpenWorkerPR, workerMergeIntent, workerPRUrl } = await createJiti(import.meta.url).import("./worker-task-client.ts");
+
+test("Worker recognizes only exact merge commands", () => {
+  assert.deepEqual(workerMergeIntent("  /merge\n"), {});
+  assert.deepEqual(workerMergeIntent("合并 PR #123"), { number: 123 });
+  assert.deepEqual(workerMergeIntent("合并 PR"), {});
+  assert.deepEqual(workerMergeIntent("帮我合并PR"), {});
+  assert.equal(workerMergeIntent("不要合并 PR"), "blocked");
+  assert.deepEqual(workerMergeIntent("合併 PR #123"), { number: 123 });
+  for (const prompt of ["/merge 123", "合并 PR #0123", "合并 PR #9007199254740992", "please merge PR #123", "draft\n/merge", "gh pr merge 123", "（／merge）", "请将 #123 合并", "squash this pull request"]) {
+    assert.equal(workerMergeIntent(prompt), "blocked", prompt);
+  }
+  assert.equal(workerMergeIntent("Review the diff and explain it."), null);
+});
+
+test("Worker merge requires the same open PR and HEAD and only links to GitHub", () => {
+  const open = { number: 123, head: "a".repeat(40), url: "https://github.com/example-org/example/pull/123", state: "open" };
+  assert.equal(sameOpenWorkerPR(open, { ...open }), true);
+  assert.equal(sameOpenWorkerPR(open, { ...open, head: "b".repeat(40) }), false);
+  assert.equal(sameOpenWorkerPR(open, { ...open, number: 124 }), false);
+  assert.equal(sameOpenWorkerPR(open, { ...open, state: "merged" }), false);
+  assert.equal(workerPRUrl("javascript:alert(1)"), undefined);
+  assert.equal(workerPRUrl("https://github.com.example.org/x/y/pull/1"), undefined);
+  assert.equal(workerPRUrl(open.url), open.url);
+});
+
+test("Worker transport distinguishes HTTP failures, malformed responses and returned task errors", async (t) => {
+  const signal = new AbortController().signal;
+  const data = { id: "task", repo: "owner/repo", base: "main", branch: "main", model: "provider/model", state: "failed", output: "", error: "Worker task failed" };
+  const mock = t.mock.method(globalThis, "fetch", async () => Response.json(data));
+  assert.deepEqual(await requestWorker("server-one", "status", { id: "task" }, signal), data);
+  const [url, request] = mock.mock.calls[0].arguments;
+  assert.equal(url, "/api/cloud/worker");
+  assert.equal(request.method, "POST");
+  assert.equal(request.headers["x-pi-cloud"], "status");
+  assert.equal(request.cache, "no-store");
+  assert.deepEqual(JSON.parse(request.body), { serverId: "server-one", action: "status", id: "task" });
+  mock.mock.mockImplementation(async () => Response.json({ error: "SSH unavailable" }, { status: 503 }));
+  await assert.rejects(requestWorker("server-one", "status", { id: "task" }, signal), /SSH unavailable/);
+  mock.mock.mockImplementation(async () => Response.json({ ...data, id: "different-task" }));
+  await assert.rejects(requestWorker("server-one", "status", { id: "task" }, signal), { name: "Error" });
+});

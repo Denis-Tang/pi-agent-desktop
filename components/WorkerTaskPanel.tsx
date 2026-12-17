@@ -1,0 +1,210 @@
+"use client";
+
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { AppSelect } from "./AppSelect";
+import { AtelierIcon } from "./AtelierIcon";
+import type { CloudLocationPicker } from "./ComposerWorkLocation";
+import { localProjectKey, readCloudProjectChoices } from "./composer-cloud-projects";
+import { WorkerTaskDetail } from "./WorkerTaskDetail";
+import { isWorkerModel, requestWorker, workerErrorDetail, workerMergeIntent, type WorkerProbe, type WorkerStart, type WorkerTask } from "./worker-task-client";
+import { useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
+
+// Serialize mutations in a server view. Leaving the view cancels the HTTP
+// wait, not the remote task; re-entering always recovers via list/status.
+function useWorkerAction() {
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useLayoutEffect(() => () => { pending.current?.abort(); }, []);
+  const run = async (work: (signal: AbortSignal) => Promise<void>) => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setError(null);
+    try { await work(controller.signal); }
+    catch (error) { if (!controller.signal.aborted) setError(workerErrorDetail(error)); }
+    finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+  return { pending, busy, error, clearError: () => setError(null), run };
+}
+export type WorkerAction = ReturnType<typeof useWorkerAction>;
+
+export function WorkerTaskPanel({ picker, onBack }: { picker: CloudLocationPicker; onBack: () => void }) {
+  const tr = useWorkerTaskText();
+  const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [serverId, setServerId] = useState("");
+  const [repoHint] = useState(() => new Map(readCloudProjectChoices().bindings).get(localProjectKey(picker.cwd)) ?? "");
+  const enabled = picker.catalog?.servers.filter((server) => server.enabled) ?? [];
+  // Default to the first enabled device only on first entry, never silently
+  // switch to another server after the selected device becomes unavailable.
+  const selected = serverId || enabled[0]?.id || "";
+  if (!serverId && selected) setServerId(selected);
+  const available = enabled.some((server) => server.id === selected);
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+  return <section className="worker-task-panel" aria-labelledby={headingId}>
+    <div className="worker-task-layout">
+      <header className="worker-task-header">
+        <div className="worker-task-actions">
+          <button type="button" className="worker-task-button" onClick={onBack}>{tr("workerTask.back")}</button>
+          <button type="button" className="worker-task-button" onClick={picker.manageServers}>{tr("workerTask.manage")}</button>
+        </div>
+        <h1 id={headingId} tabIndex={-1} ref={heading}><AtelierIcon kind="cloud" size={20} />{tr("workerTask.title")}</h1>
+        <p>{tr("workerTask.description")}</p>
+      </header>
+      <div className="worker-task-field">
+        <span>{tr("workerTask.server")}</span>
+        <AppSelect aria-label={tr("workerTask.server")} value={available ? selected : ""} onValueChange={setServerId}
+          placeholder={tr("workerTask.chooseServer")} disabled={!enabled.length} options={enabled.map(({ id, name }) => ({ value: id, label: name }))} />
+      </div>
+      {picker.catalog === undefined ? <p role="status">{tr("workerTask.loading")}</p>
+        : picker.catalog === null ? <div role="alert" className="worker-task-error">{tr("workerTask.serversError")} <button type="button" className="worker-task-button" onClick={picker.openCatalog}>{tr("workerTask.retry")}</button></div>
+          : !enabled.length ? <p>{tr("workerTask.serversEmpty")}</p> : null}
+      {available && <WorkerServerView key={JSON.stringify([selected, picker.catalog?.revision])} serverId={selected} repoHint={repoHint} tr={tr} />}
+    </div>
+  </section>;
+}
+
+function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHint: string; tr: WorkerTaskText }) {
+  const [probe, setProbe] = useState<WorkerProbe>();
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [probeVersion, recheckProbe] = useState(0);
+  const [list, setList] = useState<WorkerTask[]>();
+  const [listError, setListError] = useState<string | null>(null);
+  const [listVersion, refreshList] = useState(0);
+  const [loadingList, setLoadingList] = useState(true);
+  const [selected, select] = useState<WorkerTask | null>(null);
+  const updatesDuringList = useRef(new Map<string, WorkerTask>());
+  const action = useWorkerAction();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void requestWorker(serverId, "probe", {}, controller.signal).then(setProbe).catch((error) => {
+      if (!controller.signal.aborted) setProbeError(workerErrorDetail(error));
+    });
+    return () => controller.abort();
+  }, [serverId, probeVersion]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    updatesDuringList.current.clear();
+    void requestWorker(serverId, "list", {}, controller.signal).then((result) => {
+      if (!controller.signal.aborted) {
+        // A list snapshot requested before start/status must not overwrite a
+        // newer task from that action when the list responds out of order.
+        const tasks = new Map(result.tasks.map((task) => [task.id, task]));
+        for (const [id, task] of updatesDuringList.current) tasks.set(id, task);
+        setList([...tasks.values()]);
+      }
+    }).catch((error) => { if (!controller.signal.aborted) setListError(workerErrorDetail(error)); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingList(false); });
+    return () => controller.abort();
+  }, [serverId, listVersion]);
+
+  const updateTask = useCallback((task: WorkerTask) => {
+    updatesDuringList.current.set(task.id, task);
+    setList((previous) => {
+      if (!previous?.some((item) => item.id === task.id)) return [task, ...(previous ?? [])];
+      return previous.map((item) => item.id === task.id ? task : item);
+    });
+  }, []);
+  // Model authorization and GitHub CLI sign-in on the Worker are independent.
+  const canUseModel = Boolean(probe?.installed && probe.authorized);
+  const canPublish = Boolean(probe?.installed && probe.github);
+  const models = [...new Set(probe?.models.filter(isWorkerModel))];
+  return <>
+    <div className="worker-task-connection">
+      <div role="status">
+        <strong>{probe?.installed ? tr("workerTask.ready") : probe ? tr("workerTask.notInstalled")
+          : probeError === null ? tr("workerTask.checking") : null}</strong>
+        {probe?.installed && <>
+          <p>{tr(canPublish ? "workerTask.ghReady" : "workerTask.ghSignIn")}</p>
+          {!canUseModel && <p>{tr("workerTask.modelSignIn")}</p>}
+        </>}
+      </div>
+      {probeError !== null && <p role="alert" className="worker-task-error">{probeError || tr("workerTask.readFailed")}</p>}
+      <button type="button" className="worker-task-button" disabled={action.busy || (!probe && probeError === null)} onClick={() => {
+        setProbe(undefined); setProbeError(null); recheckProbe((n) => n + 1);
+      }}>{tr("workerTask.recheck")}</button>
+    </div>
+    <div className="worker-task-history">
+      <div className="worker-task-field">
+        <span>{tr("workerTask.tasks")}</span>
+        <AppSelect aria-label={tr("workerTask.tasks")} value={selected?.id ?? ""} disabled={action.busy}
+          onValueChange={(id) => {
+            if (action.pending.current) return;
+            select(list?.find((item) => item.id === id) ?? null);
+            action.clearError();
+          }} options={[{ value: "", label: tr("workerTask.new") }, ...[...new Map(list?.map((item) => [item.id, item])).values()].map((item) => ({ value: item.id,
+            label: tr("workerTask.taskOption", { repo: item.repo, branch: item.branch || item.base, state: tr(`workerTask.state.${item.state}`), id: item.id.slice(0, 8) }),
+          }))]} />
+      </div>
+      <button type="button" className="worker-task-button" disabled={loadingList || action.busy} onClick={() => {
+        setLoadingList(true); setListError(null); refreshList((n) => n + 1);
+      }}>{tr("workerTask.refreshList")}</button>
+      {loadingList && <p role="status">{tr("workerTask.loading")}</p>}
+      {listError !== null && <p role="alert" className="worker-task-error">{listError || tr("workerTask.readFailed")}</p>}
+      {list?.length === 0 && !loadingList && listError === null && <p>{tr("workerTask.noTasks")}</p>}
+    </div>
+    <div className="worker-task-card">
+      {selected ? <WorkerTaskDetail key={selected.id} initial={selected} serverId={serverId} action={action}
+        canPublish={canPublish} canUseModel={canUseModel} updateTask={updateTask} tr={tr} />
+        : <WorkerStartForm key="new" serverId={serverId} repoHint={repoHint} ready={canUseModel} models={models} action={action} tr={tr}
+          onStarted={(task) => { updateTask(task); select(task); }} />}
+      {action.busy && <p role="status">{tr("workerTask.pending")}</p>}
+      {action.error !== null && <p role="alert" className="worker-task-error">{action.error || tr("workerTask.requestFailed")}</p>}
+    </div>
+  </>;
+}
+
+function WorkerStartForm({ serverId, repoHint, ready, models, action, tr, onStarted }: {
+  serverId: string; repoHint: string; ready: boolean; models: string[]; action: WorkerAction; tr: WorkerTaskText; onStarted: (task: WorkerTask) => void;
+}) {
+  const [repo, setRepo] = useState(repoHint);
+  const [base, setBase] = useState("");
+  const [branch, setBranch] = useState("");
+  const [model, setModel] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [blocked, setBlocked] = useState(false);
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const canStart = ready && /^[\w.-]+\/[\w.-]+$/.test(repo.trim()) && Boolean(base.trim() && prompt.trim())
+    && branch.trim() !== base.trim() && models.includes(model);
+  const start = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canStart || action.pending.current) return;
+    action.clearError();
+    if (workerMergeIntent(prompt)) { setBlocked(true); return; }
+    const input: WorkerStart = { repo: repo.trim(), base: base.trim(), ...(branch.trim() ? { branch: branch.trim() } : {}), model, prompt };
+    const key = JSON.stringify(input);
+    void action.run(async (signal) => {
+      // Retries of the same form keep the same UUID, including when the first
+      // response was lost after the Worker accepted it.
+      const id = attempt.current?.key === key ? attempt.current.id : crypto.randomUUID();
+      attempt.current = { key, id };
+      onStarted(await requestWorker(serverId, "start", { id, ...input }, signal));
+    });
+  };
+  return <form className="worker-task-form" onSubmit={start}>
+    <h2>{tr("workerTask.new")}</h2>
+    <fieldset disabled={action.busy} className="worker-task-form">
+      <label className="worker-task-field">{tr("workerTask.repo")}<input value={repo} onChange={(event) => setRepo(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
+      <div className="worker-task-grid">
+        <label className="worker-task-field">{tr("workerTask.base")}<input value={base} onChange={(event) => setBase(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
+        <label className="worker-task-field">{tr("workerTask.branch")}<input value={branch} onChange={(event) => setBranch(event.target.value)} autoComplete="off" spellCheck={false} /></label>
+      </div>
+      <div className="worker-task-field">
+        <span>{tr("workerTask.model")}</span>
+        <AppSelect aria-label={tr("workerTask.model")} value={models.includes(model) ? model : ""} onValueChange={setModel}
+          placeholder={tr(ready && !models.length ? "workerTask.noModels" : "workerTask.modelChoose")} disabled={action.busy || !models.length}
+          options={models.map((value) => ({ value, label: value }))} />
+      </div>
+      <label className="worker-task-field">{tr("workerTask.prompt")}<textarea value={prompt} onChange={(event) => { setPrompt(event.target.value); setBlocked(false); }} required rows={5} /></label>
+      {blocked && <p role="alert" className="worker-task-error">{tr("workerTask.mergeBlocked")}</p>}
+      <div className="worker-task-actions"><button type="submit" className="worker-task-button worker-task-primary" disabled={!canStart || action.busy}>{tr("workerTask.start")}</button></div>
+    </fieldset>
+  </form>;
+}

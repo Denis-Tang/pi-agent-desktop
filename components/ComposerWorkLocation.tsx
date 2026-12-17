@@ -168,6 +168,7 @@ export interface CloudLocationPicker {
   catalog: CloudServerCatalog | null | undefined;
   openCatalog: () => void;
   choose: (target: RemoteTarget | null) => void;
+  openWorker?: () => void;
   manageServers: () => void;
 }
 

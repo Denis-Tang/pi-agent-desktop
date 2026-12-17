@@ -10,6 +10,7 @@ import {
   rememberRemoteProject, resolveRemoteBranch, type GithubPage,
 } from "./composer-cloud-projects";
 import type { CloudLocationPicker, CloudServer, ComposerGitPage, RemoteTarget } from "./ComposerWorkLocation";
+import { useWorkerTaskText } from "./worker-task-text";
 
 export function WorkLocationIcon({ kind, active }: { kind: "local" | "server" | "cloud" | "branch" | "folder"; active?: boolean }) {
   return <AtelierIcon kind={kind === "branch" ? "git" : kind} active={active} open={kind === "folder" && active} size={16} />;
@@ -23,11 +24,15 @@ export function WorkLocationChoices({ picker, selected, selectLocal, selectServe
   close: () => void;
 }) {
   const { t } = useI18n();
+  const tr = useWorkerTaskText();
   const servers = picker.catalog?.servers.filter((item) => item.enabled);
   return <div className="workspace-pane">
     <button type="button" role="menuitemradio" aria-checked={!selected} className="app-menu-option" onClick={selectLocal}>
       <WorkLocationIcon kind="local" active={!selected} /><span className="app-menu-copy">{t("chat.locationLocal")}</span>
     </button>
+    {picker.openWorker && <button type="button" role="menuitem" className="app-menu-option" onClick={() => { close(); picker.openWorker?.(); }}>
+      <WorkLocationIcon kind="cloud" /><span className="app-menu-copy">{tr("workerTask.entry")}</span>
+    </button>}
     <div className="composer-location-separator" role="separator" />
     {servers?.map((server) => <button key={server.id} type="button" role="menuitemradio" className="app-menu-option"
       aria-checked={server.id === selected?.server.id} onClick={() => selectServer(server)} title={server.name}>

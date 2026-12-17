@@ -1,4 +1,20 @@
-# 原生 Debian 远程任务
+# 独立 Worker 与原生 Debian 远程任务
+
+## 独立 Worker（不依赖下方 Windows 控制器）
+
+- 仅用于本人管理的可信 Linux 账号和可信仓库。前提：SSH 主机密钥已经核对、可无交互登录，Node ≥22.19、npm、Git、`flock`、`/proc` 可用。设置 → 开发服务器 → 保存并启用 SSH 别名 → 部署 Worker。部署用锁文件安装依赖，在 `~/.pi-worker` 原子切换 `current`，重新部署不覆盖任务和登录。首次安装缺少 `gh` 时尝试下载校验过的 Linux x64/arm64 版到私有 `bin/`，需 curl、tar、sha256sum。若下载失败，仍可用公开仓库，请自行安装 GitHub CLI。
+- 检测 Worker → 连接 ChatGPT。用浏览器授权，在设置页粘贴最终回调地址（不要发到会话）。这是节点独立的 OAuth 注册和刷新会话，不复制本地登录。GitHub 是另一次授权：在服务器用户的终端运行 `PATH="$HOME/.pi-worker/bin:$PATH" gh auth login --hostname github.com --git-protocol https --web`。私有仓库和发布需要相应权限。GitHub 与模型授权都由节点保管，目录隔离和命令限制不是同 UID 沙箱。
+- 项目新会话 → 工作位置 → 云开发 · 独立 Worker。任务按服务器保存和重新打开，不通过本机 AgentSession。分支留空使用所选源码分支；也可以指定新分支。后台执行由独立 Node 进程负责，电脑可离线，服务器必须保持运行。进程被杀不会自动重放任务。任务状态展示最近输出，完整 SDK 会话保留于节点。审查 Diff 后才可点击推送并创建 PR；工作分支为 main 时需指定新分支，否则快进对应分支，目标为 main。刷新当前 PR 后，按钮、`合并 PR`、`合并 PR #123` 或 `/merge` 操作只针对当前 PR，提交前复核 head。远端结果不明时先刷新，不盲目重试。
+- 通信只通过 SSH 标准输入输出，不开公网端口。`app/api/cloud/worker/route.ts` 仅接收本地显式请求；`lib/worker-ssh.ts` 固定部署文件和远端命令。`worker/main.mjs` 分派任务、授权及 Git 操作。单任务 RPC 用 `flock` 串行化。
+- **每次 SSH 都启动并销毁 PRoot 的设备**：仅 `detached` 不足以保活。需在外层宿主常驻启动 `worker/bridge.mjs`，它仅通过私有 Unix socket 接收请求。荣耀手机已在 Termux 端启动；手机重启或 Termux 被系统清理后，重新执行以下命令。普通 Linux 无需此步骤。不要在有任务执行时重启服务。
+
+```sh
+ssh -T honor-fast 'nohup setsid proot-distro login --user dev debian -- sh -lc "umask 077; cd ~/.pi-worker && exec flock -n -o bridge.lock node current/bridge.mjs --serve" </dev/null >/dev/null 2>&1 &'
+```
+
+验证：`node --experimental-strip-types --test worker/*.test.mjs app/api/cloud/worker/route.test.mjs components/ComposerWorkLocation.worker.test.mjs`。OAuth、推理和 GitHub 写操作使用测试替身；真机授权、真实模型调用和发布需单独验证。
+
+## 原生 Debian 远程任务（旧入口）
 
 ## 使用
 
