@@ -42,6 +42,7 @@ import { ArtifactsSettingRow, AutoTitleSettingRow } from "./ArtifactsSettingRow"
 import { RemoteAccessSection } from "./RemoteAccessSection";
 import { RelaySection } from "./RelaySection";
 import { NetworkProxySection } from "./NetworkProxySection";
+import { TelemetrySettingsSection } from "./TelemetrySettingsSection";
 import { ChatsSettingsSection } from "./ChatsSettingsSection";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { TerminalSettingsSection } from "./TerminalSettingsSection";
@@ -411,6 +412,8 @@ function GeneralSettings({
             <RelaySection />
 
             <RemoteAccessSection />
+
+            <TelemetrySettingsSection />
           </div>
         </div>
       </div>

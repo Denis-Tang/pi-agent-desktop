@@ -23,6 +23,9 @@ process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_OFFLINE = "1";
 
 await mkdir(agentDir, { recursive: true });
+// The SDK also discovers providers from the host environment, even offline.
+// Scope both requests to the fixture's provider so the exact list is reproducible.
+await writeFile(join(agentDir, "settings.json"), JSON.stringify({ enabledModels: ["acme/*"] }));
 await writeFile(join(agentDir, "models.json"), JSON.stringify({
   providers: {
     acme: {

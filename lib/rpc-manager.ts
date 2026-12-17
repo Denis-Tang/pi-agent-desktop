@@ -3,12 +3,14 @@ import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "fs";
-import { dirname, resolve } from "path";
+import { dirname, join, resolve } from "path";
 import { isDeepStrictEqual } from "util";
 import { validateAgentImages } from "./image-attachments";
 import { userImageDisplayText, userMessageImageCount } from "./user-image-display";
 import { cwdMissingError } from "./missing-cwd";
+import { recordUsage } from "./telemetry/store";
 import { invalidateModelsCache } from "./models-cache";
+import { createAppModelRuntime } from "./app-model-runtime";
 import { invalidateModelRuntimeWithExtensions } from "./model-runtime";
 import { llamaCppExtension } from "./pi-sdk-internals";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
@@ -483,6 +485,17 @@ function isCompactionInProgressError(error: unknown): boolean {
 // AgentSessionWrapper
 // Wraps AgentSession with the same interface the rest of the app expects
 // ============================================================================
+
+
+/**
+ * Commands a person chose to run, counted per day for "Send error reports and
+ * usage data" (lib/telemetry/). Status reads and dialog plumbing are left out.
+ */
+const COUNTED_COMMAND_TYPES = new Set([
+  "prompt", "steer", "follow_up", "abort", "bash", "compact", "fork", "fork_branch", "clone",
+  "navigate_tree", "set_model", "set_thinking_level", "set_tools", "set_session_name", "reload",
+  "set_auto_compaction", "set_auto_retry",
+]);
 
 export class AgentSessionWrapper {
   // A Set, not an array: an SSE stream unsubscribes from inside emit() when it
@@ -1776,6 +1789,7 @@ export class AgentSessionWrapper {
       this.lastCommandType = typeof type === "string" ? type : null;
       this.lastCommandAt = Date.now();
     }
+    if (COUNTED_COMMAND_TYPES.has(type)) recordUsage(`cmd.${type}`);
     const allowedDuringReplacement = COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT.has(type);
     if (this.sessionReplacement && !allowedDuringReplacement) {
       throw new Error("Session is being copied to a new session");
@@ -2315,7 +2329,7 @@ export class AgentSessionWrapper {
           (!cloud || active.has(t.name)) && t.exposure !== "hidden" && !(this.chatWorkspace && chatBlockedToolNames(this.chatFolder).has(t.name))
         ));
         // The definition's description is not always what the model gets: `prepareLoadout`
-        // hooks rewrite the declared ones (codemode lists its nested tools and the MCP types).
+        // hooks rewrite the declared ones (codemode adds what a script's call resolves to).
         const declared = new Map((this.inner.agent.state?.tools ?? []).map((t) => [t.name, t.description]));
         // Active and callable, but requests leave the declaration out: codemode's "only" mode
         // does this to active `direct` tools. The set is private to pi 0.99's AgentSession.
@@ -4123,7 +4137,6 @@ export async function startRpcSession(
   cwd: string | undefined,
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
-  const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
   const reservation = !sessionFile && cwd ? cloudCwdIdentity(cwd) : undefined;
   if (!sessionFile && options.cloudTask !== reservation?.task) {
     throw new Error("New cloud task sessions require a matching cloud task binding");
@@ -4146,6 +4159,28 @@ export async function startRpcSession(
     locks.set(sessionId, waiting);
     return waiting;
   }
+
+  // Hold the lock from here on: the start awaits (a chat's folder) before it can
+  // publish its own promise, and a second request for the same id in that gap
+  // (the page's event stream and a send) would otherwise build a second wrapper.
+  const reserved = startUnlockedRpcSession(sessionId, sessionFile, cwd, options, reservation);
+  locks.set(sessionId, reserved);
+  reserved.catch(() => {
+    if (locks.get(sessionId) === reserved) locks.delete(sessionId);
+  });
+  return reserved;
+}
+
+/** The start itself, run only under the lock `startRpcSession` holds for it. */
+async function startUnlockedRpcSession(
+  sessionId: string,
+  sessionFile: string,
+  cwd: string | undefined,
+  options: RpcSessionStartOptions,
+  reservation: ReturnType<typeof cloudCwdIdentity> | undefined,
+): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
+  const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
+  const locks = getLocks();
 
   let sessionManager: SessionManager;
   if (sessionFile) {
@@ -4331,7 +4366,7 @@ export async function startRpcSession(
     const services = cloudServices ?? await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
-      ...(parentModelRuntime ? { modelRuntime: parentModelRuntime } : {}),
+      modelRuntime: parentModelRuntime ?? await createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") }),
       settingsManager,
       resourceLoaderOptions: subagentResources
         ? {

@@ -14,6 +14,7 @@ const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { ChatInput, ModelErrorBanner, ModelScopeWarningBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, cycleListIndex, filterModelOptions, getTopbarBoundary, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, replaceLinksWithMarkdown, shouldCompressImageFile, offersBuiltinSlashCommandWhileStreaming, submitsSlashCommandOnEnter} = await jiti.import("./ChatInput.tsx");
 
 const { isBareMcpCommand } = await jiti.import("@/lib/mcp-command.ts");
+const { choosePasteRoute } = await jiti.import("@/lib/paste-route.ts");
 const { cloudPromptTextError, cloudSwarmSubmissionError, isCloudSwarmBoardCommand, isCloudSwarmPrompt } = await jiti.import("@/lib/cloud-prompt.ts");
 const { MAX_ATTACHED_IMAGES, MAX_ATTACHED_IMAGE_BYTES } = await jiti.import("@/lib/image-attachments.ts");
 const { composeMessageWithAttachedFiles } = await jiti.import("@/lib/chat-attachments.ts");
@@ -664,6 +665,7 @@ function chatInputCallback(name, context) {
   return new Script(ts.transpileModule(findCallback(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText).runInNewContext({ remoteStart: undefined, remoteTask: false, cloudPromptTextError,
+    choosePasteRoute, isTauriDesktop: () => false,
     cloudSwarmSubmissionError, isCloudSwarmBoardCommand, isCloudSwarmPrompt, openSwarmBoardFromInput: () => false,
     imageReadsRef: { current: new Set() }, ...context });
 }

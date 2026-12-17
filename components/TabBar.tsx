@@ -25,6 +25,8 @@ export interface Tab {
 }
 
 interface Props {
+  /** The tab list's accessible name. */
+  label?: string;
   tabs: Tab[];
   activeTabId: string;
   onSelectTab: (id: string) => void;
@@ -34,7 +36,7 @@ interface Props {
   onReorderTab?: (source: string, target: string, after: boolean) => void;
 }
 
-export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onNewTerminal, onReorderTab }: Props) {
+export function TabBar({ label = "Open files", tabs, activeTabId, onSelectTab, onCloseTab, onNewTerminal, onReorderTab }: Props) {
   const { t } = useI18n();
   const barRef = useRef<HTMLDivElement>(null);
   const draggedId = useRef<string | null>(null);
@@ -87,7 +89,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onNewTermin
   }, []);
 
   return (
-    <div ref={barRef} className="file-tab-bar" role="tablist" aria-label="Open files">
+    <div ref={barRef} className="file-tab-bar" role="tablist" aria-label={label}>
       {tabs.map((tab) => {
         const isActive = tab.id === activeTabId;
         return (

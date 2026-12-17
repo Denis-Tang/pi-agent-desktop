@@ -65,8 +65,9 @@ export interface CodemodeSelfTestOptions {
 
 /**
  * The SDK's codemode tool definition, taken from its public extension factory.
- * The factory also registers a prompt hook; this probe has no prompt, so it
- * only needs the tool definition and the API used by a standalone script.
+ * While loading it registers the tool and, since pi 1.9, the handler that writes
+ * the prompt's `codemode` section, which never runs here; the other stubs cover
+ * what a script without tool calls, store writes, or `models` reaches at run time.
  */
 async function sdkCodemodeDefinition(): Promise<ToolDefinition> {
   let definition: ToolDefinition | undefined;

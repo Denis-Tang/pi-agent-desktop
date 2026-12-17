@@ -3,12 +3,13 @@ import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import {
   createAgentSessionFromServices,
   DefaultResourceLoader,
-  ModelRuntime,
+  type ModelRuntime,
   SettingsManager,
   type AgentSessionServices,
   type CreateAgentSessionFromServicesOptions,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { createAppModelRuntime } from "./app-model-runtime";
 import { cloudPromptTextError } from "./cloud-prompt";
 
 export const CLOUD_SWARM_RUN = "swarm_run";
@@ -41,10 +42,9 @@ class CloudResourceLoader extends DefaultResourceLoader {
 
 export async function createCloudSessionServices(cwd: string, agentDir: string, member?: { modelRuntime?: ModelRuntime }): Promise<AgentSessionServices> {
   const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
-  const modelRuntime = member?.modelRuntime ?? await ModelRuntime.create({
+  const modelRuntime = member?.modelRuntime ?? await createAppModelRuntime({
     authPath: join(agentDir, "auth.json"),
     modelsPath: join(agentDir, "models.json"),
-    allowModelNetwork: false,
   });
   // An un-reloaded loader exposes empty extensions, skills, templates, themes and context files.
   const resourceLoader = new CloudResourceLoader({ cwd, agentDir, settingsManager, noContextFiles: true });

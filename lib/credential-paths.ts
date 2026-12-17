@@ -24,8 +24,16 @@ const CREDENTIAL_PATHS = [
   ".git-credentials",
   ".pgpass",
   ".npmrc",
-  ".pi/agent/auth.json",
-  ".pi-studio/agent/auth.json",
+  // pi's own stores of provider keys, MCP secrets and tokens, and private keys.
+  ...[".pi", ".pi-studio"].flatMap((profile) => [
+    "auth.json",
+    "models.json",
+    "mcp.json",
+    "mcp-auth.json",
+    "web-push.json",
+    "web-search.json",
+    "pi-web/relay-identity.json",
+  ].map((file) => `${profile}/agent/${file}`)),
 ] as const;
 
 // Default macOS and Windows volumes are case-insensitive: `~/.SSH/id_rsa` opens the key.

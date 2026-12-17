@@ -66,6 +66,7 @@ import { ComposerProjectChip, getProjectLabel } from "./ComposerProjectChip";
 import { ComposerOutbox, type ComposerQueueAction } from "./ComposerOutbox";
 import { useSessionMentionPalette } from "@/hooks/useSessionMentionPalette";
 import { isTauriDesktop, readClipboardImageFileNative } from "@/lib/desktop-native";
+import { choosePasteRoute } from "@/lib/paste-route";
 
 
 export interface AttachedImage {
@@ -2091,7 +2092,20 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items ?? []);
     const clipboardFiles = Array.from(e.clipboardData?.files ?? []);
-    if (!compact) {
+    // Remote tasks leave text to the editor and must not read file path fallbacks.
+    // Only an empty WebKitGTK item list needs a text check before a native image read.
+    const remote = remoteTask || remoteStart;
+    const readText = !remote || (!items.length && !clipboardFiles.length);
+    const html = readText ? e.clipboardData?.getData("text/html") ?? "" : "";
+    const text = readText ? e.clipboardData?.getData("text/plain") ?? "" : "";
+    const route = choosePasteRoute({
+      compact,
+      itemTypes: [...items, ...clipboardFiles].map((item) => item.type),
+      text,
+      html,
+      desktop: isTauriDesktop(),
+    });
+    if (route === "image-items") {
       const itemImages = items.filter(item => item.type.startsWith("image/"))
         .map(item => item.getAsFile()).filter((file): file is File => file !== null);
       const images = itemImages.length ? itemImages : clipboardFiles.filter(file => file.type.startsWith("image/"));
@@ -2104,8 +2118,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     // WebKitGTK (Linux) delivers an empty clipboardData.items list on paste
     // even when the clipboard holds an image (WebKit bug 320303). Fall back to
     // the Tauri clipboard-manager readImage() only in the desktop shell, and
-    // only when the browser gave us nothing, so plain-text paste is untouched.
-    if (!compact && items.length === 0 && clipboardFiles.length === 0 && isTauriDesktop()) {
+    // only when the browser gave us neither items nor text: WebKitGTK also
+    // reports empty items for text another process wrote (#294).
+    if (route === "native-image") {
       e.preventDefault();
       const clearVersion = attachmentClearVersionRef.current;
       const startedIn = draftKeyRef.current;
@@ -2116,15 +2131,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }));
       return;
     }
-    if (remoteTask || remoteStart) {
+    if (remote) {
       // Clipboard file selections can also carry a fallback text path. Do not
       // let that path get pasted when the purported attachment was not an image.
       if (items.some(item => item.kind === "file") || clipboardFiles.length) e.preventDefault();
       return;
     }
 
-    const html = e.clipboardData.getData("text/html");
-    const text = e.clipboardData.getData("text/plain");
     if (!compact && text.length >= LONG_PASTE_MIN_CHARACTERS) {
       e.preventDefault();
       const result = createPastedTextAttachment(text, attachedFilesRef.current, t("chat.pastedTextName"));

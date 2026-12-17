@@ -18,17 +18,23 @@ import {
 import type { TerminalEvent } from "@/lib/terminal-manager";
 import { AtelierIcon } from "./AtelierIcon";
 import { TerminalExtraKeys, useTerminalExtraKeysVisible } from "./TerminalExtraKeys";
-import type { TerminalTab } from "./terminal-tab-state";
+import { TerminalMenu } from "./TerminalMenu";
+import type { TerminalPosition, TerminalTab } from "./terminal-tab-state";
 
 interface Props {
   tab: TerminalTab;
   active: boolean;
+  /** Bumped when the user opens, reveals or moves the terminal: the active one takes the focus again. */
+  focusRequest?: number;
+  position?: TerminalPosition;
+  /** Moves every terminal; absent where there is only one position (mobile). */
+  onPositionChange?: (position: TerminalPosition) => void;
   onRestart: () => void;
   onClosed: () => void;
   onCloseError: () => void;
 }
 
-export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }: Props) {
+export function TerminalPanel({ tab, active, focusRequest = 0, position = "right", onPositionChange, onRestart, onClosed, onCloseError }: Props) {
   const { t } = useI18n();
   const { id, cwd, restored } = tab;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -229,7 +235,7 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
 
   useEffect(() => {
     if (active) terminalRef.current?.focus();
-  }, [active]);
+  }, [active, focusRequest]);
 
   useEffect(() => {
     if (!tab.closing) return;
@@ -249,22 +255,32 @@ export function TerminalPanel({ tab, active, onRestart, onClosed, onCloseError }
     return () => { cancelled = true; };
   }, [id, tab.closing]);
 
+  // Below the chat the dock's tab row carries the menu and the tab the path,
+  // so the header only comes back to offer a reconnect.
+  const showHeader = position === "right" || status === "error";
   return (
-    <section className="terminal-panel" aria-label={t("terminal.title")}>
-      <header className="terminal-panel-header">
-        <div className="terminal-panel-path">
-          <span className={`terminal-status-dot is-${status}`} title={t(`terminal.${status}`)} />
-          <span title={cwd}>{cwd}</span>
-        </div>
-        {status === "error" && (
-          <button type="button" onClick={() => setReconnectKey((key) => key + 1)} disabled={Boolean(tab.closing)} title={t("terminal.reconnect")} aria-label={t("terminal.reconnect")}>
-            <AtelierIcon kind="link" size={14} />
-          </button>
-        )}
-        <button type="button" onClick={onRestart} disabled={Boolean(tab.closing)} title={t("terminal.restart")} aria-label={t("terminal.restart")}>
-          <AtelierIcon kind="refresh" size={14} />
-        </button>
-      </header>
+    <section className={`terminal-panel${showHeader ? "" : " is-headerless"}`} data-status={status} aria-label={t("terminal.title")}>
+      {showHeader && (
+        <header className="terminal-panel-header">
+          <div className="terminal-panel-path">
+            <span className={`terminal-status-dot is-${status}`} title={t(`terminal.${status}`)} />
+            <span title={cwd}>{cwd}</span>
+          </div>
+          {status === "error" && (
+            <button type="button" onClick={() => setReconnectKey((key) => key + 1)} disabled={Boolean(tab.closing)} title={t("terminal.reconnect")} aria-label={t("terminal.reconnect")}>
+              <AtelierIcon kind="link" size={14} />
+            </button>
+          )}
+          {position === "right" && (
+            <TerminalMenu
+              position={position}
+              onPositionChange={onPositionChange}
+              onRestart={onRestart}
+              restartDisabled={Boolean(tab.closing)}
+            />
+          )}
+        </header>
+      )}
       <div>
         {error && <div className="terminal-panel-error" role="alert">{error}</div>}
         {status === "exited" && <div className="terminal-panel-exit" role="status">{exitCode === null ? t("terminal.exited") : t("terminal.exitCode", { code: exitCode })}</div>}

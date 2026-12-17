@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import { homedir } from "os";
 import type { IPty } from "node-pty";
+import { isDesktopServerEnvironment, isDesktopServerVariable, isHostSecretVariable } from "./host-env.ts";
 import { samePath } from "./paths";
 import { resolveTerminalShell } from "./terminal-settings";
 import type { DebugServerGlobal } from "./debug-types";
@@ -51,15 +52,13 @@ function registry(): Map<string, TerminalRecord> {
 
 function shellEnvironment(): Record<string, string> {
   const env: Record<string, string> = {};
+  // A web server's environment is the user's own shell, so the terminal keeps it;
+  // the desktop app's server variables were set by the app, not the user.
+  const desktop = isDesktopServerEnvironment(process.env);
   for (const [key, value] of Object.entries(process.env)) {
-    // The browser login password guards this server, not the shells it starts;
-    // the desktop token guards the native-dialog/save routes, and a shell that
-    // holds it can call them back over loopback (or leak it into scripts/logs).
-    const comparableKey = process.platform === "win32" ? key.toUpperCase() : key;
-    if (value === undefined) continue;
-    if (comparableKey === "PI_WEB_PASSWORD"
-      || comparableKey === "PI_DESKTOP_API_TOKEN"
-      || comparableKey === "PI_DESKTOP_INSTANCE_ID") continue;
+    // The login password and the desktop token guard this server, not the shells it starts.
+    if (value === undefined || isHostSecretVariable(key)) continue;
+    if (desktop && isDesktopServerVariable(key)) continue;
     env[key] = value;
   }
   env.TERM = "xterm-256color";

@@ -1,5 +1,6 @@
 "use client";
 
+import { setTelemetryEnabledOnPage } from "@/lib/telemetry/client";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, useImperativeHandle, type ReactNode, type Ref } from "react";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
@@ -931,7 +932,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [selectedSessionId]);
 
   useEffect(() => {
-    fetch("/api/home").then((r) => r.json()).then((d: { home?: string }) => {
+    fetch("/api/home").then((r) => r.json()).then((d: { home?: string; telemetryEnabled?: boolean }) => {
+      setTelemetryEnabledOnPage(d.telemetryEnabled === true);
       if (d.home) setHomeDir(d.home);
     }).catch(() => {});
   }, []);

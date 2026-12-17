@@ -8,6 +8,7 @@ import { startRpcSession } from "@/lib/rpc-manager";
 import { ensureChatWorkspace, isChatWorkspacePath } from "@/lib/chat-workspace";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { isCloudCwd } from "@/lib/cloud-cwd";
+import { recordUsage } from "@/lib/telemetry/store";
 
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -100,6 +101,7 @@ export async function POST(req: Request) {
 
     const result = await session.send(promptCommand);
     promptAccepted = promptCommand.type === "prompt";
+    recordUsage(chatWorkspace ? "session.new.chat" : "session.new.project");
 
     return NextResponse.json({
       success: true,

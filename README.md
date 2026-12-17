@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-`pi-agent-desktop` is a local AI agent desktop app for macOS and Windows. It packages the agent capabilities of [pi](https://github.com/earendil-works/pi) into a standalone, installable application.
+`pi-agent-desktop` is a Windows desktop fork of Pi Agent. It packages the agent capabilities of [pi](https://github.com/earendil-works/pi) into a standalone, installable application.
 
 ## Features
 
@@ -14,47 +14,18 @@
 - Scheduled tasks: run a saved prompt in a new session on a schedule (hourly, daily, weekly, a custom cron expression, or once). They run while the app is open, even with its window hidden, default to read-only tools, catch up once after a sleep, and notify you when a run succeeds or fails.
 - Preview source code, diffs, Markdown, images, audio, PDF, and DOCX files.
 - Dark mode, automatic session naming, a completion sound, and restored run state.
-- A weekly check of the latest stable `pi-agent-desktop` GitHub Release, with an in-app notice only when the installed app is older.
+- A daily check of the latest stable `pi-agent-desktop` GitHub Release, with an in-app notice only when the installed app is older.
 - One upgrade button installs a complete, signed new build of Pi Agent and restarts automatically.
 
 ![Pi Agent light mode](./docs/screenshots/pi-agent-light.webp)
 
 ![Pi Agent dark mode](./docs/screenshots/pi-agent-dark.webp)
 
-**[⬇️ Download Pi Agent (macOS / Windows)](https://github.com/abcwyc/pi-agent-desktop/releases)**
-
-Repository: [abcwyc/pi-agent-desktop](https://github.com/abcwyc/pi-agent-desktop)
+**[Download Pi Agent for Windows x64](https://github.com/Denis-Tang/pi-agent-desktop/releases)**
 
 ## Installation And Usage
 
-### Install The Desktop App
-
-Builds are available from [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases):
-
-- Mac: download the `aarch64.dmg` on Apple Silicon or the `x64.dmg` on an Intel Mac, open it, and drag the app into `Applications`. Intel builds start with 0.8.5; earlier releases are Apple Silicon only.
-- Mac with [Homebrew](https://brew.sh): install from this repository's tap. The tap is added from the repo URL, so the first command is needed once:
-
-  ```bash
-  brew tap abcwyc/pi-agent-desktop https://github.com/abcwyc/pi-agent-desktop
-  brew install --cask pi-agent
-  ```
-
-  The app upgrades itself from Settings, so `brew upgrade` leaves it alone unless you pass `--greedy`. `brew uninstall --cask --zap pi-agent` removes the app and its window state but never `~/.pi`, which the pi CLI shares.
-- Linux x64: download the `.deb` package and install it with your distribution's package manager. A community-maintained Flatpak is also available at [flatpark.org](https://flatpark.org/apps/io.github.abcwyc.pi-agent-desktop/) — not an official release, but Flatpak works across most distributions and handles updates for you.
-
-- Windows x64: download the installer whose name ends in `x64-setup.exe` and run it. The installer pulls in Microsoft WebView2 when it is missing.
-
-Official releases support Macs (Apple Silicon or Intel) running macOS 11 or later, Windows 10/11 x64, and Linux x64 distributions with WebKitGTK 4.1 and GTK 3. The desktop package bundles the Next.js server, the Node.js runtime, and the current Pi SDK, so the local server starts with the app — no separate terminal, Node.js installation, or manually started web server is required.
-
-> Installing Pi Agent gives you the agent inside the app, but it does not install a global `pi` command. If you also want the Pi CLI in your terminal, install it separately by following the [pi project](https://github.com/earendil-works/pi) instructions.
-
-> **macOS blocks the first launch**: the macOS build is not yet signed with an Apple Developer ID or notarized, so Gatekeeper may say the developer cannot be verified or that the app "is damaged and can't be opened" (Homebrew installs included). Click "Open Anyway" in System Settings › Privacy & Security, or run:
->
-> ```bash
-> xattr -dr com.apple.quarantine "/Applications/Pi Agent.app"
-> ```
-
-Before signed auto-updates can be used for the first time, an older build without the updater has to be replaced by manually installing a signed one. Upgrades then happen from Settings.
+Run the NSIS installer from a `desktop-v*` release of this fork. It includes Node.js, the local server and the Pi SDK. Install the Pi CLI separately if you need it in a terminal.
 
 ### Use Existing Pi Data
 
@@ -76,25 +47,7 @@ Model keys and session data stay on your machine. The file-browsing API only all
 
 ## Update Checks And Upgrades
 
-Pi Agent checks the latest stable release of `abcwyc/pi-agent-desktop` at most once every seven days:
-
-- `abcwyc/pi-agent-desktop`
-- `earendil-works/pi`
-- `agegr/pi-web`
-
-The versioning and upgrade rules are:
-
-1. The latest stable `pi-agent-desktop` release is the only source used for update reminders.
-2. The upgrade button in Settings becomes enabled only when the installed desktop app version is older.
-3. When several components need updating, the release automation syncs and verifies them in the order `pi → pi-web → pi-agent-desktop`.
-4. Nothing patches an individual JavaScript package inside an installed app. The app downloads one complete signed build containing all three components at their latest versions.
-5. The app restarts after installation, so all three components land in the same verified release state at once.
-
-This keeps the components in a desktop install consistent, and avoids the runtime incompatibilities that come from swapping `pi` or `pi-web` on their own.
-
-If a new upstream version has been detected but the signed `pi-agent-desktop` release containing it is not published yet, Settings says that no signed complete build is installable for now. The app never falls back to downloading unsigned files or partially overwriting dependencies.
-
-The full sync, signing, and release configuration is described in [Desktop updates and releases](./docs/desktop-updates.md).
+The app checks [Denis-Tang/pi-agent-desktop](https://github.com/Denis-Tang/pi-agent-desktop/releases) daily for the latest stable release. Settings upgrades the complete signed desktop app. See [FORK.md](./FORK.md) for versioning and signing requirements.
 
 ## HTTP Proxy
 
@@ -108,6 +61,20 @@ HTTPS_PROXY=http://127.0.0.1:7890 \
 NO_PROXY=localhost,127.0.0.1 \
 npm run dev
 ```
+
+## Error Reports And Usage Data
+
+**Off by default, with no built-in receiver.** Set `PI_WEB_TELEMETRY_URL` to the full HTTPS receiver URL including its path before starting the server, then enable **Settings › General › Privacy › Send error reports and usage data**. HTTP is allowed only on loopback. Without a valid URL the app collects and queues nothing and sends no previously saved reports.
+
+When enabled, the app sends the following data for completed days to your configured receiver.
+
+- **Errors** the app did not catch, on the server and in the page: error type, the first line of the message, stack frames, where it happened (a route pattern or page name), and how often and when (first and last time) it occurred that day. Paths are cut to the app's own files (`node_modules/…`, `.next/…`, `<app>/…`); every other path, the home directory, URL queries, email addresses and anything that looks like a key or token is replaced before the report is stored.
+- **Feature counts** per day, such as `cmd.prompt: 12`, `session.new.project: 2`, `page.tasks: 1` or `settings.mcp: 1`.
+- A random install ID (generated on this computer, not tied to any account or device serial), the app version, the OS and CPU architecture, and whether it is the desktop app or a web server.
+
+Reports have no fields for conversations, files or keys. Use a trusted receiver, which can see the connection’s source IP address.
+
+Waiting reports are kept in `~/.pi/agent/pi-web/telemetry.json` (14 days at most). Turning the switch off deletes them. Setting `DO_NOT_TRACK=1` or `PI_WEB_TELEMETRY=0` in the environment turns it off for that machine; it is also off under `CI`.
 
 ## Local Development
 
@@ -190,26 +157,9 @@ The desktop build:
 
 On Linux, the package requires a WebKitGTK 4.1 runtime and GTK 3. It includes the Node.js runtime, so users do not need to install Node.js separately.
 
-Local builds do not register the production updater and cannot accept official updates. Official releases must inject the updater public key through GitHub Actions and sign with the matching private key.
-
 ## Upstream Sync And Releases
 
-The repository contains two chained automation workflows:
-
-- [`component-updates.yml`](./.github/workflows/component-updates.yml): checks the stable releases of `pi` and `pi-web` daily. When a new version appears, it **first** intersects the incoming upstream changeset with the "upstream files this fork has modified" recorded in [`scripts/fork-ownership.json`](./scripts/fork-ownership.json), then merges the tag, updates dependencies and the component manifest, and runs the full gate (`npm test`, `tsc`, `lint`, a real standalone build).
-  - Empty intersection → commits to `main` and triggers a release.
-  - High or medium risk files hit → pushes a `sync/pi-web-<tag>` branch and opens a PR with the boundary report, and does **not** trigger a release. Merging that PR is what ships a version.
-- [`release.yml`](./.github/workflows/release.yml): after an explicit trigger from the component sync workflow, serially builds the Apple Silicon (`aarch64`) DMG, the Intel Mac (`x64`) DMG (cross-compiled on the Apple Silicon runner with an x64 Node), the Linux x64 `.deb`, and the Windows x64 NSIS `-setup.exe`. The release stays a draft until the updater signature files, `latest.json`, and the component manifest for all platforms are uploaded — the `manifest` job depends on the **entire** build matrix, so a failure on any platform keeps it from being published. Build failures create or update a `release-failure` issue.
-
-Upstream sync uses a Git merge, so this fork's Pi Agent branding, settings entry points, and upgrade logic survive as local modifications. Merge conflicts stop the workflow, which is the safe failure mode. The genuinely dangerous case is a **conflict-free but semantically wrong** merge: upstream changed a region this fork also changed, Git merged it cleanly, and the tests still pass. The boundary intersection above exists for exactly that case; the rules are in [Ownership boundaries](./docs/ownership-boundaries.md).
-
-A failed sync creates or updates a `component-sync-failure` issue, so nothing piles up silently.
-
-An official release additionally requires:
-
-- Tauri updater key pair.
-- Apple Developer ID signing and notarization for distribution to external users.
-- Authenticode code signing is recommended for Windows distribution to external users; an unsigned `.exe` can trigger SmartScreen warnings.
+Review the [ownership boundaries](./docs/ownership-boundaries.md) when merging upstream. This fork builds the signed Windows installer locally and uses the `desktop-v*` channel. Upstream release jobs are restricted to their own repository. See [FORK.md](./FORK.md).
 
 ## Project Structure
 
@@ -224,7 +174,7 @@ src-tauri/
   capabilities/         Tauri permission configuration
   resources/            Desktop resources and the component version manifest
   src/                  Desktop window, local server, and updater registration
-.github/workflows/      Daily component sync and desktop release automation
+.github/workflows/      Component sync and desktop release automation
 instrumentation.ts     Next.js server-side HTTP proxy initialization
 ```
 

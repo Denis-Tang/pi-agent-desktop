@@ -64,7 +64,9 @@ await symlink(linkedDir, join(skillsDir, "linked"));
 
 const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
 const { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed } = await jiti.import("../../../../lib/file-access.ts");
-allowFileRoot(process.cwd());
+const project = join(root, "project");
+await mkdir(project);
+allowFileRoot(project);
 const { GET } = await jiti.import("./route.ts");
 
 after(async () => {
@@ -73,7 +75,7 @@ after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function contentUrl(filePath = skillPath, { cwd = process.cwd(), document } = {}) {
+function contentUrl(filePath = skillPath, { cwd = project, document } = {}) {
   const url = new URL("http://localhost/api/skills/content");
   url.searchParams.set("cwd", cwd);
   url.searchParams.set("filePath", filePath);
@@ -190,7 +192,7 @@ test("filePath must identify an exact runtime-loaded skill, even with document",
 
 test("requires cwd and filePath and retains cwd authorization", async () => {
   const withoutCwd = await GET(new Request(`http://localhost/api/skills/content?filePath=${encodeURIComponent(skillPath)}`));
-  const withoutFile = await GET(new Request(`http://localhost/api/skills/content?cwd=${encodeURIComponent(process.cwd())}&document=SKILL.md`));
+  const withoutFile = await GET(new Request(`http://localhost/api/skills/content?cwd=${encodeURIComponent(project)}&document=SKILL.md`));
   await assertError(withoutCwd, 400);
   await assertError(withoutFile, 400);
   await assertError(await getContent(skillPath, { cwd: outsideDir, document: "SKILL.md" }), 403);
