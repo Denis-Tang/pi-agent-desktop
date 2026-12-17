@@ -55,6 +55,9 @@ async function fixture({ width, theme, locale, home = false, failLoad = false })
     assert.equal(route.request().method(), "GET");
     state.probes.push(new URL(route.request().url()).searchParams.get("server"));
     if (state.failStatus) return route.fulfill({ status: 503, json: { error: secret } });
+    if (state.controllerIssue) return route.fulfill({ json: {
+      online: false, worker: false, vpn: false, debian: false, docker: false, controllerIssue: state.controllerIssue,
+    } });
     return route.fulfill({ json: { online: true, worker: false, vpn: false, debian: true, docker: false } });
   });
   await page.goto(home ? `${url}/?home` : url);
@@ -88,6 +91,11 @@ try {
   await expect(start.getByText("Could not complete the connection test.", { exact: false })).toBeVisible();
   await expect(page.getByText(secret)).toHaveCount(0);
   state.failStatus = false;
+  state.controllerIssue = "not-configured";
+  await button("Test connection", start).click();
+  await expect(start.getByText(/SSH not tested.*PI_WEB_CLOUD_CONTROLLER/)).toBeVisible();
+  await expect(start.locator("dl")).toHaveCount(0);
+  state.controllerIssue = null;
 
   await button("Add server").click();
   await expect(name).toBeFocused();

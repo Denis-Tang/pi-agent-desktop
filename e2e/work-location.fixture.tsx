@@ -34,9 +34,17 @@ function Fixture() {
       <ChatWindow session={selected} workspaceKind={workspaceKind} newSessionCwd={selected ? null : cwd}
         newSessionDraftKey={selected ? null : `fixture-draft:${cwd}`} soundEnabled={false}
         projectOptions={[project, "D:/fixture/other"]} onProjectChange={setCwd}
+        onSelectProject={() => setSettingsSection("select-project")}
         composerBranch={branch?.cwd === cwd ? branch.name : null}
         onOpenBranches={(page, path) => openBranches.current?.(page, path)} onOpenSettings={setSettingsSection}
-        onRemoteSessionCreated={setSelected} />
+        onRemoteSessionCreated={setSelected}
+        onOpenSession={(id) => {
+          void fetch(`/api/sessions/${encodeURIComponent(id)}`).then(async (response) => {
+            if (!response.ok) return;
+            const { info } = await response.json() as { info?: SessionInfo };
+            if (info) setSelected(info);
+          });
+        }} />
     </div>
     <nav hidden>
       <output id="fixture-settings">{settingsSection}</output>

@@ -162,6 +162,11 @@ export function clearDraft(key: string): void {
   schedulePersist(key);
 }
 
+/** Remote startup shares only the text/images; local files never leave the local draft. */
+export function setRemoteDraft(key: string, value: string, images: ChatDraftImage[]): void {
+  setDraft(key, { value, images, files: drafts.get(key)?.files });
+}
+
 export function mergeRestoredSubmissionText(submitted: string, current: string): string {
   if (!submitted.trim()) return current;
   if (!current.trim()) return submitted;

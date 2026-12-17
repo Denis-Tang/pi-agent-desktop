@@ -6,6 +6,7 @@ import type { SkillsResponse } from "@/lib/api-types";
 import type { ModelScopeWarning } from "@/lib/model-scope-warnings";
 import type { UnavailableWorkspaceNotice } from "@/lib/workspace-availability";
 import type { TextContent, UserMessage } from "@/lib/types";
+import { CLOUD_SWARM_COMMAND, cloudPromptTextError, cloudSwarmSubmissionError, isCloudSwarmBoardCommand, isCloudSwarmPrompt } from "@/lib/cloud-prompt";
 import {
   clearDraft,
   getDraft,
@@ -13,6 +14,7 @@ import {
   mergeRestoredSubmissionText,
   rekeyDraft as rekeyStoredDraft,
   setDraft,
+  setRemoteDraft,
   type ChatDraftImage,
 } from "@/lib/draft-store";
 import type { ComposerHistoryEntry } from "@/lib/composer-history";
@@ -78,7 +80,7 @@ interface Props {
   onSend: (message: string, images?: AttachedImage[]) => void;
   /** Files picked with "+": images and other files. Without it the picker takes images only. */
   onAttachFiles?: (files: File[]) => void;
-  onAbort: () => void;
+  onAbort?: () => void;
   onSteer?: (message: string, images?: AttachedImage[]) => void;
   /** C1: while a run streams, send the draft to a new side chat instead (no images, as `/side`). */
   onSideChat?: (message: string) => void;
@@ -165,14 +167,17 @@ interface Props {
   extensionUiWaiting?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
   onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
+  onOpenSwarmBoard?: () => void;
   onAudioUnlock?: () => void;
   draftKey?: string;
   /** Session working directory — enables the @ file autocomplete menu */
   cwd?: string | null;
   /** The hidden model-only chat workspace: images only, no file/shell mentions. */
   chatOnly?: boolean;
-  /** Existing remote task: text only, without local shell or session expansion. */
+  /** Existing remote task: text and images only, without local shell, files or reference expansion. */
   remoteTask?: boolean;
+  /** First prompt on a remote target. The cloud POST owns admission and clears the draft only on success. */
+  remoteStart?: { controls: ReactNode; blocked: boolean; sending: boolean; sendLabel: string };
   /** A chat's folder and computer access (null while unknown or for a legacy chat). */
   chatAccess?: ChatAccessControls | null;
   /** The user flipped "let this chat use my computer"; the parent confirms and applies it. */
@@ -197,7 +202,7 @@ interface Props {
 }
 
 export interface ChatInputHandle {
-  insertText: (text: string) => void;
+  insertText: (text: string, source?: "local-file") => void;
   /** An extension's `setEditorText()`: the draft becomes `text`, as pi's editor `setText()` does. */
   setText: (text: string) => void;
   /** An extension's `pasteToEditor()`: `text` at the caret as typed, like a paste. */
@@ -211,6 +216,7 @@ export interface ChatInputHandle {
   /** Chats only: read text files into chips that travel inside the next message. */
   addTextFiles: (files: File[]) => Promise<ChatAttachmentRejection[]>;
   focus: () => void;
+  flushDraft: () => void | Promise<void>;
   rekeyDraft: (previousKey: string, nextKey: string) => void;
   restoreSubmission: (text: string, images?: ChatDraftImage[], targetDraftKey?: string) => void;
 }
@@ -386,6 +392,11 @@ type BuiltinSlashCommand = {
   description: string;
   source: "builtin";
   availableWhileStreaming?: boolean;
+  requiresArguments?: boolean;
+};
+
+const CLOUD_SWARM_PALETTE_ITEM: BuiltinSlashCommand = {
+  name: CLOUD_SWARM_COMMAND, description: "chat.commandSwarm", source: "builtin", requiresArguments: true,
 };
 
 type SlashCommandPaletteItem = SlashCommandInfo | BuiltinSlashCommand;
@@ -439,7 +450,7 @@ export function isExactSlashCommand(message: string, command: SlashCommandPalett
  */
 export function submitsSlashCommandOnEnter(message: string, command: SlashCommandPaletteItem, isStreaming: boolean): boolean {
   if (command.source === "builtin") {
-    return isExactSlashCommand(message, command) && (!isStreaming || command.availableWhileStreaming === true);
+    return !command.requiresArguments && isExactSlashCommand(message, command) && (!isStreaming || command.availableWhileStreaming === true);
   }
   return isBuiltinMcpCommand(command) && isBareMcpCommand(message);
 }
@@ -837,12 +848,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
   extensionUiOpen = false, extensionUiWaiting = false,
   onBuiltinCommand,
+  onOpenSwarmBoard,
   onAudioUnlock,
   onPromptWithStreamingBehavior,
   draftKey,
   cwd,
   chatOnly = false,
   remoteTask = false,
+  remoteStart,
   chatAccess = null,
   onToggleChatUnlocked,
   projectPath,
@@ -904,7 +917,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     draftKey ? draftImagesToAttachedImages(getDraft(draftKey)?.images) : []
   ));
   const [attachedFiles, setAttachedFiles] = useState<ChatTextAttachment[]>(() => (
-    draftKey ? getDraft(draftKey)?.files ?? [] : []
+    draftKey && !remoteTask && !remoteStart ? getDraft(draftKey)?.files ?? [] : []
   ));
   const [pasteNotice, setPasteNotice] = useState<{ draftKey: string | undefined; message: string } | null>(null);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
@@ -912,7 +925,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   attachedFilesRef.current = attachedFiles;
   const projectLabel = getProjectLabel(projectPath, projectOptions);
   const trimmedValue = value.trimStart();
-  const bashMode = !remoteTask && !chatOnly && attachedImages.length === 0 && attachedFiles.length === 0 && trimmedValue.startsWith("!");
+  const bashMode = !remoteTask && !remoteStart && !chatOnly && attachedImages.length === 0 && attachedFiles.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
@@ -958,6 +971,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const valueRef = useRef(value);
   const attachedImagesRef = useRef(attachedImages);
   const pendingImageCountRef = useRef(0);
+  const imageReadsRef = useRef(new Set<Promise<void>>());
+  const [readingImages, setReadingImages] = useState(false);
   // Explicit clearing invalidates attachment reads already in flight, so a late
   // image conversion/Word import cannot repopulate the cleared draft.
   const attachmentClearVersionRef = useRef(0);
@@ -1047,8 +1062,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       const restoredImages = draftImagesToAttachedImages(getUserMessageDraftImages(message));
       valueRef.current = restoredText;
       attachedImagesRef.current = restoredImages;
-      attachedFilesRef.current = split.files;
-      setAttachedFiles(split.files);
+      attachedFilesRef.current = remoteTask || remoteStart ? [] : split.files;
+      setAttachedFiles(attachedFilesRef.current);
       setValue(restoredText);
       setAtQuery(null);
       setHashQuery(null);
@@ -1110,7 +1125,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       const movedImages = draftImagesToAttachedImages(moved.images);
       valueRef.current = moved.value;
       attachedImagesRef.current = movedImages;
-      attachedFilesRef.current = moved.files ?? [];
+      attachedFilesRef.current = remoteTask || remoteStart ? [] : moved.files ?? [];
       setAttachedFiles(attachedFilesRef.current);
       setValue(moved.value);
       setAttachedImages((current) => {
@@ -1122,15 +1137,16 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     },
     restoreSubmission(text: string, images?: ChatDraftImage[], targetDraftKey?: string) {
       // A queued or rejected message carries its files as markup; they return as attachments.
-      const { text: typedText, files: submittedFiles } = splitMessageForComposer(text);
+      const { text: typedText, files } = splitMessageForComposer(text);
+      const currentDraftKey = draftKeyRef.current;
+      const destinationDraftKey = targetDraftKey ?? currentDraftKey;
+      const targetsCurrentComposer = destinationDraftKey === currentDraftKey;
+      const submittedFiles = targetsCurrentComposer && (remoteTask || remoteStart) ? [] : files;
       if (!typedText.trim() && !images?.length && !submittedFiles.length) return;
 
       // clearInput is queued before the submission handler runs. Compose with
       // that queued state so a fast rejection cannot observe stale DOM text and
       // then get overwritten by the clear.
-      const currentDraftKey = draftKeyRef.current;
-      const destinationDraftKey = targetDraftKey ?? currentDraftKey;
-      const targetsCurrentComposer = destinationDraftKey === currentDraftKey;
       const storedDraft = !targetsCurrentComposer && destinationDraftKey
         ? getDraft(destinationDraftKey)
         : null;
@@ -1190,7 +1206,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
     },
-    insertText(text: string) {
+    insertText(text: string, source?: "local-file") {
+      // A file viewer or a late local upload must not inject host paths into a
+      // cloud draft. The same syntax typed by the user is ordinary prompt text.
+      if ((remoteTask || remoteStart) && source === "local-file") return;
       const ta = textareaRef.current;
       if (!ta) {
         setValue((v) => v + (v ? " " : "") + text);
@@ -1243,7 +1262,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       processImageFiles(files);
     },
     async addTextFiles(files: File[]) {
-      if (remoteTask) return [];
+      if (remoteTask || remoteStart) return [];
       // Reading a Word file asks the server, so the user may have moved to another chat by
       // the time it answers: the files belong to the chat they were attached in.
       const startedIn = draftKeyRef.current;
@@ -1265,6 +1284,20 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     focus() {
       textareaRef.current?.focus();
     },
+    flushDraft() {
+      const key = draftKeyRef.current;
+      const save = () => {
+        if (!key || draftKeyRef.current !== key || !textareaRef.current) return;
+        const images = attachedImagesRef.current.map(imageToDraftImage);
+        if (remoteStart) setRemoteDraft(key, valueRef.current, images);
+        else setDraft(key, { value: valueRef.current, images, files: attachedFilesRef.current });
+      };
+      if (!imageReadsRef.current.size) return save();
+      return (async () => {
+        while (imageReadsRef.current.size) await Promise.allSettled(imageReadsRef.current);
+        save();
+      })();
+    },
   }));
 
   // Activate the composer so New task / remounted chats are immediately typable
@@ -1279,15 +1312,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [autoFocus, isMobile, draftKey]);
 
   const appendAttachedImages = useCallback((newImages: AttachedImage[]) => {
-    setAttachedImages((prev) => {
-      const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - prev.length));
-      newImages.slice(accepted.length).forEach(revokeImagePreview);
-      return [...prev, ...accepted];
-    });
+    const previous = attachedImagesRef.current;
+    const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - previous.length));
+    newImages.slice(accepted.length).forEach(revokeImagePreview);
+    attachedImagesRef.current = [...previous, ...accepted];
+    setAttachedImages(attachedImagesRef.current);
   }, []);
 
-  const processImageFiles = useCallback(async (files: File[]) => {
-    if (compact || remoteTask) return;
+  const readImageFiles = useCallback(async (files: File[]) => {
+    if (compact || remoteStart?.sending) return;
     const remaining = Math.max(
       0,
       MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImageCountRef.current,
@@ -1297,20 +1330,35 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       .slice(0, remaining);
     if (!imageFiles.length) return;
     const clearVersion = attachmentClearVersionRef.current;
+    const startedIn = draftKeyRef.current;
     pendingImageCountRef.current += imageFiles.length;
     try {
-      const newImages = await Promise.all(
-        imageFiles.map(async (file) => ({
-          ...await compressImageFile(file),
-          previewUrl: URL.createObjectURL(file),
-        }))
-      );
-      if (clearVersion !== attachmentClearVersionRef.current) newImages.forEach(revokeImagePreview);
-      else appendAttachedImages(newImages);
+      const reads = await Promise.allSettled(imageFiles.map(async (file) => ({
+        ...await compressImageFile(file),
+        previewUrl: URL.createObjectURL(file),
+      })));
+      const newImages = reads.flatMap(read => read.status === "fulfilled" ? [read.value] : []);
+      if (clearVersion !== attachmentClearVersionRef.current || draftKeyRef.current !== startedIn || !textareaRef.current) {
+        newImages.forEach(revokeImagePreview);
+      } else if (newImages.length) appendAttachedImages(newImages);
     } finally {
       pendingImageCountRef.current -= imageFiles.length;
     }
-  }, [appendAttachedImages, compact, remoteTask]);
+  }, [appendAttachedImages, compact, remoteStart?.sending]);
+
+  const trackImageRead = useCallback((work: Promise<void>) => {
+    imageReadsRef.current.add(work);
+    setReadingImages(true);
+    const finish = () => {
+      imageReadsRef.current.delete(work);
+      if (!imageReadsRef.current.size) setReadingImages(false);
+    };
+    void work.then(finish, finish);
+  }, []);
+
+  const processImageFiles = useCallback((files: File[]) => {
+    trackImageRead(readImageFiles(files));
+  }, [readImageFiles, trackImageRead]);
 
   const removeImage = useCallback((index: number) => {
     setAttachedImages((prev) => {
@@ -1349,41 +1397,41 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     setAtQuery(null);
     setHashQuery(null);
     setHistoryMenuOpen(false);
-    if (draftKey) clearDraft(draftKey);
-    if (draftKeyRef.current && draftKeyRef.current !== draftKey) clearDraft(draftKeyRef.current);
+    const clearStored = (key: string) => {
+      if (remoteStart) setRemoteDraft(key, "", []);
+      else clearDraft(key);
+    };
+    if (draftKey) clearStored(draftKey);
+    if (draftKeyRef.current && draftKeyRef.current !== draftKey) clearStored(draftKeyRef.current);
     clearImages();
     clearAttachedFiles();
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
-  }, [clearAttachedFiles, clearImages, draftKey, setHashQuery]);
+  }, [clearAttachedFiles, clearImages, draftKey, remoteStart, setHashQuery]);
 
   useEffect(() => {
     if (!draftKey || draftKeyRef.current !== draftKey) return;
-    setDraft(draftKey, {
-      value,
-      images: attachedImages.map(imageToDraftImage),
-      files: attachedFiles,
-    });
-  }, [attachedFiles, attachedImages, draftKey, value]);
+    const images = attachedImages.map(imageToDraftImage);
+    if (remoteStart) setRemoteDraft(draftKey, value, images);
+    else setDraft(draftKey, { value, images, files: attachedFiles });
+  }, [attachedFiles, attachedImages, draftKey, remoteStart, value]);
 
   useEffect(() => {
     const previousDraftKey = draftKeyRef.current;
     if (previousDraftKey === draftKey) return;
 
     if (previousDraftKey) {
-      setDraft(previousDraftKey, {
-        value: valueRef.current,
-        images: attachedImagesRef.current.map(imageToDraftImage),
-        files: attachedFilesRef.current,
-      });
+      const images = attachedImagesRef.current.map(imageToDraftImage);
+      if (remoteStart) setRemoteDraft(previousDraftKey, valueRef.current, images);
+      else setDraft(previousDraftKey, { value: valueRef.current, images, files: attachedFilesRef.current });
     }
 
     const draft = draftKey ? getDraft(draftKey) : null;
     draftKeyRef.current = draftKey;
     const nextValue = draft?.value ?? "";
     const nextImages = draftImagesToAttachedImages(draft?.images);
-    const nextFiles = draft?.files ?? [];
+    const nextFiles = remoteTask || remoteStart ? [] : draft?.files ?? [];
     valueRef.current = nextValue;
     attachedImagesRef.current = nextImages;
     attachedFilesRef.current = nextFiles;
@@ -1396,7 +1444,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       prev.forEach(revokeImagePreview);
       return nextImages;
     });
-  }, [draftKey, setHashQuery]);
+  }, [draftKey, remoteTask, remoteStart, setHashQuery]);
 
   const resizeTextarea = useCallback(() => {
     const ta = textareaRef.current;
@@ -1479,7 +1527,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   ) => {
     if (submissionPendingRef.current || draftKeyRef.current !== draftKey) return;
     const files = attachedFilesRef.current;
-    if (remoteTask && (msg.trimStart().startsWith("!") || images.length || files.length)) return;
+    if (remoteTask && (files.length || cloudPromptTextError(msg) || cloudSwarmSubmissionError(msg)
+      || (images.length && !modelSupportsImageInput(model, modelList)))) return;
     submissionPendingRef.current = true;
     const generation = submissionGenerationRef.current;
     const clearVersion = attachmentClearVersionRef.current;
@@ -1493,31 +1542,50 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         && attachedFilesRef.current === files;
       // Queue handlers can synchronously restore a rejected submission.
       if (clearBeforeSubmit && unchanged()) clearInput();
-      submit(composeMessageWithAttachedFiles(resolved, files), images.length ? images : undefined);
+      submit(remoteTask ? resolved : composeMessageWithAttachedFiles(resolved, files), images.length ? images : undefined);
       if (!clearBeforeSubmit && unchanged()) clearInput();
     } finally {
       if (generation === submissionGenerationRef.current) submissionPendingRef.current = false;
     }
-  }, [draftKey, clearInput, remoteTask, sessionMentionTargetsRef]);
+  }, [draftKey, clearInput, remoteTask, model, modelList, sessionMentionTargetsRef]);
+
+  const openSwarmBoardFromInput = useCallback((message: string) => {
+    if (!remoteTask || !onOpenSwarmBoard || !isCloudSwarmBoardCommand(message)) return false;
+    onOpenSwarmBoard();
+    // A board command never submits attachments. Do not discard them either.
+    if (!attachedImagesRef.current.length && !attachedFilesRef.current.length && !imageReadsRef.current.size) clearInput();
+    return true;
+  }, [clearInput, onOpenSwarmBoard, remoteTask]);
 
   const handleSend = useCallback(async () => {
-    const msg = value.trim();
-    if (!msg && !attachedImages.length && !attachedFilesRef.current.length) return;
+    if (remoteTask && openSwarmBoardFromInput(value)) return;
+    const msg = (remoteTask || remoteStart) && isCloudSwarmPrompt(value) ? value : value.trim();
+    if ((!msg && !attachedImages.length && !attachedFilesRef.current.length) || imageReadsRef.current.size) return;
+    if (remoteStart) {
+      if (remoteStart.blocked || remoteStart.sending || cloudPromptTextError(msg) || cloudSwarmSubmissionError(msg)
+        || (attachedImages.length && !modelSupportsImageInput(model, modelList))) return;
+      onAudioUnlock?.();
+      onSend(msg, attachedImages.length ? attachedImages : undefined);
+      return;
+    }
     onAudioUnlock?.();
     const builtinAllowed = !isStreaming || offersBuiltinSlashCommandWhileStreaming(msg);
-    if (builtinAllowed && await runBuiltinCommand(msg)) return;
+    if (!remoteTask && builtinAllowed && await runBuiltinCommand(msg)) return;
     if (isStreaming) return;
     // A run cannot start in a cwd that is gone; keep the draft until it is back or another project is picked.
     if (workspaceUnavailable) return;
     await submitResolvedMessage(msg, attachedImages, onSend);
-  }, [value, attachedImages, workspaceUnavailable, isStreaming, runBuiltinCommand, onSend, onAudioUnlock, submitResolvedMessage]);
+  }, [value, attachedImages, openSwarmBoardFromInput, remoteTask, remoteStart, model, modelList, workspaceUnavailable, isStreaming, runBuiltinCommand, onSend, onAudioUnlock, submitResolvedMessage]);
 
-  const slashQuery = !compact && value.startsWith("/") && !/\s/.test(value.slice(1))
-    ? value.slice(1).toLowerCase()
-    : null;
+  const cloudComposer = Boolean(remoteTask || remoteStart);
+  const slashValue = cloudComposer ? value.trimStart() : value;
+  const slashPrefix = slashValue.startsWith("/") && !/\s/.test(slashValue.slice(1)) ? slashValue.slice(1).toLowerCase() : null;
+  const slashQuery = !compact && slashPrefix !== null && (!cloudComposer || CLOUD_SWARM_COMMAND.startsWith(slashPrefix))
+    ? slashPrefix : null;
 
   const filteredSlashCommands = (() => {
     if (slashQuery === null) return [];
+    if (cloudComposer) return [CLOUD_SWARM_PALETTE_ITEM];
     const builtinCommands = isStreaming
       ? BUILTIN_SLASH_COMMANDS.filter((command) => command.availableWhileStreaming)
       : BUILTIN_SLASH_COMMANDS;
@@ -1544,17 +1612,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const slashCommandCountLabel = filteredSlashCommands.length === 1
     ? t(slashQuery ? "chat.match" : "chat.command")
     : t(slashQuery ? "chat.matches" : "chat.commands", { count: filteredSlashCommands.length });
-  const hasInputText = Boolean(value.trim());
-  const canQueueStreamingMessage = (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0)
-    && !(remoteTask && (trimmedValue.startsWith("!") || attachedImages.length || attachedFiles.length));
-  const canSend = canQueueStreamingMessage && !workspaceUnavailable;
-  const showStop = isStreaming && !canQueueStreamingMessage;
+  const hasDraft = Boolean(value.trim() || attachedImages.length || attachedFiles.length);
+  const opensSwarmBoard = remoteTask && Boolean(onOpenSwarmBoard) && isCloudSwarmBoardCommand(value);
+  const remoteTextError = cloudComposer && !opensSwarmBoard
+    ? cloudPromptTextError(value) ?? cloudSwarmSubmissionError(value) : null;
+  const hasUnsupportedImages = attachedImages.length > 0 && !modelSupportsImageInput(model, modelList);
+  const canQueueStreamingMessage = hasDraft && (!remoteTask || opensSwarmBoard
+    || (!remoteTextError && !attachedFiles.length && !hasUnsupportedImages));
+  const canSend = canQueueStreamingMessage && !workspaceUnavailable && !readingImages && (!remoteStart || (
+    !remoteStart.blocked && !remoteStart.sending && !remoteTextError && !hasUnsupportedImages
+  ));
+  const showStop = isStreaming && !(remoteTask ? hasDraft : canQueueStreamingMessage);
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
   const showImageUnsupportedWarning = (
-    attachedImages.length > 0
-    && !modelSupportsImageInput(model, modelList)
-    && !imageWarningDismissed
+    hasUnsupportedImages && !imageWarningDismissed
   );
   useEffect(() => {
     if (attachedImages.length === 0) setImageWarningDismissed(false);
@@ -1719,7 +1791,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const ta = textareaRef.current;
     const current = ta ? ta.value : value;
     if (!canRestoreUserMessage(current, attachedImagesRef.current.length + attachedFilesRef.current.length, pendingImageCountRef.current)) return;
-    const { text: restoredText, files: restoredFiles } = splitMessageForComposer(entry.text);
+    const { text: restoredText, files } = splitMessageForComposer(entry.text);
+    const restoredFiles = remoteTask || remoteStart ? [] : files;
     const restoredImages = draftImagesToAttachedImages(entry.images);
     attachmentClearVersionRef.current += 1;
     valueRef.current = restoredText;
@@ -1743,7 +1816,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       area.style.height = "auto";
       area.style.height = `${Math.min(area.scrollHeight, 200)}px`;
     });
-  }, [setHashQuery, value]);
+  }, [remoteTask, remoteStart, setHashQuery, value]);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
     const nextValue = `/${command.name} `;
@@ -1768,13 +1841,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [value, attachedImages, onSideChat, clearInput]);
 
   const sendQueued = useCallback(async (mode: "steer" | "followup") => {
-    const msg = value.trim();
-    if (!msg && !attachedImages.length && !attachedFilesRef.current.length) return;
+    if (remoteTask && openSwarmBoardFromInput(value)) return;
+    const msg = remoteTask && isCloudSwarmPrompt(value) ? value : value.trim();
+    if ((!msg && !attachedImages.length && !attachedFilesRef.current.length) || imageReadsRef.current.size) return;
     onAudioUnlock?.();
     const hasFiles = attachedFilesRef.current.length > 0;
     const queue = () => submitResolvedMessage(msg, attachedImages, (resolvedMessage, images) => {
       const streamingBehavior = mode === "steer" ? "steer" : "followUp";
-      if (mode === "steer" && msg.startsWith("/") && !hasFiles && onPromptWithStreamingBehavior) {
+      if (mode === "steer" && msg.trimStart().startsWith("/") && !hasFiles && onPromptWithStreamingBehavior) {
         onPromptWithStreamingBehavior(resolvedMessage, streamingBehavior, images);
       } else if (mode === "steer" && onSteer) {
         onSteer(resolvedMessage, images);
@@ -1782,11 +1856,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         onFollowUp(resolvedMessage, images);
       }
     }, true);
-    if (!attachedImages.length && !attachedFilesRef.current.length && onBuiltinCommand && canRunBuiltinSlashCommandWhileStreaming(msg)) {
+    if (!remoteTask && !attachedImages.length && !attachedFilesRef.current.length && onBuiltinCommand && canRunBuiltinSlashCommandWhileStreaming(msg)) {
       void runBuiltinCommand(msg);
       return;
     }
-    if (!attachedImages.length && !attachedFilesRef.current.length && onBuiltinCommand && isBareMcpCommand(msg)) {
+    if (!remoteTask && !attachedImages.length && !attachedFilesRef.current.length && onBuiltinCommand && isBareMcpCommand(msg)) {
       // Settings > MCP opens when pi's built-in MCP extension owns /mcp; another
       // extension's /mcp is queued as before. The composer is disabled meanwhile.
       void runBuiltinCommand(msg).then((handled) => {
@@ -1795,7 +1869,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return;
     }
     void queue();
-  }, [value, attachedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, onAudioUnlock, runBuiltinCommand, submitResolvedMessage]);
+  }, [value, attachedImages, remoteTask, openSwarmBoardFromInput, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, onAudioUnlock, runBuiltinCommand, submitResolvedMessage]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = displayedSlashCommands.length - 1;
@@ -2015,28 +2089,37 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, []);
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (remoteTask) return; // Leave ordinary text paste to the textarea.
     const items = Array.from(e.clipboardData?.items ?? []);
-    const imageItems = items.filter((item) => item.type.startsWith("image/"));
-    if (!compact && imageItems.length) {
-      e.preventDefault();
-      const files = imageItems.map((item) => item.getAsFile()).filter((f): f is File => f !== null);
-      processImageFiles(files);
-      return;
+    const clipboardFiles = Array.from(e.clipboardData?.files ?? []);
+    if (!compact) {
+      const itemImages = items.filter(item => item.type.startsWith("image/"))
+        .map(item => item.getAsFile()).filter((file): file is File => file !== null);
+      const images = itemImages.length ? itemImages : clipboardFiles.filter(file => file.type.startsWith("image/"));
+      if (images.length) {
+        e.preventDefault();
+        processImageFiles(images);
+        return;
+      }
     }
     // WebKitGTK (Linux) delivers an empty clipboardData.items list on paste
     // even when the clipboard holds an image (WebKit bug 320303). Fall back to
     // the Tauri clipboard-manager readImage() only in the desktop shell, and
     // only when the browser gave us nothing, so plain-text paste is untouched.
-    if (!compact && items.length === 0 && isTauriDesktop()) {
+    if (!compact && items.length === 0 && clipboardFiles.length === 0 && isTauriDesktop()) {
       e.preventDefault();
-      void readClipboardImageFileNative()
-        .then((file) => {
-          if (file) processImageFiles([file]);
-        })
-        .catch(() => {
-          /* nothing to paste */
-        });
+      const clearVersion = attachmentClearVersionRef.current;
+      const startedIn = draftKeyRef.current;
+      trackImageRead(readClipboardImageFileNative().then((file) => {
+        if (file && textareaRef.current && draftKeyRef.current === startedIn && attachmentClearVersionRef.current === clearVersion) {
+          return readImageFiles([file]);
+        }
+      }));
+      return;
+    }
+    if (remoteTask || remoteStart) {
+      // Clipboard file selections can also carry a fallback text path. Do not
+      // let that path get pasted when the purported attachment was not an image.
+      if (items.some(item => item.kind === "file") || clipboardFiles.length) e.preventDefault();
       return;
     }
 
@@ -2092,7 +2175,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ta.focus();
       ta.setSelectionRange(start + markdown.length, start + markdown.length);
     });
-  }, [compact, remoteTask, processImageFiles, updateAtQuery, draftKey, t, setHashMenuOpen]);
+  }, [compact, remoteTask, remoteStart, processImageFiles, readImageFiles, trackImageRead, updateAtQuery, draftKey, t, setHashMenuOpen]);
 
   const restoreAttachmentAsText = useCallback((file: ChatTextAttachment) => {
     const ta = textareaRef.current;
@@ -2122,13 +2205,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     }
     setSlashMenuOpen(true);
     setSlashActiveIndex(0);
-    if (!slashCommandsRequestedRef.current && onLoadSlashCommands) {
+    if (!cloudComposer && !slashCommandsRequestedRef.current && onLoadSlashCommands) {
       slashCommandsRequestedRef.current = true;
       Promise.resolve(onLoadSlashCommands()).catch(() => {
         slashCommandsRequestedRef.current = false;
       });
     }
-  }, [slashQuery, onLoadSlashCommands]);
+  }, [cloudComposer, slashQuery, onLoadSlashCommands]);
 
   // Lazy-load skill dormancy (disable-model-invocation) each time the slash
   // palette opens, so toggles made in the skills panel are reflected on the
@@ -2310,8 +2393,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   return (
     <fieldset
-      disabled={builtinCommandPending}
-      aria-busy={builtinCommandPending}
+      disabled={builtinCommandPending || remoteStart?.sending}
+      aria-busy={builtinCommandPending || remoteStart?.sending}
       className={compact ? undefined : "chat-input-shell"}
       style={{
         flexShrink: 0,
@@ -2325,15 +2408,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }}
     >
       {/* Hidden file input */}
-      {!compact && !remoteTask && <input
+      {!compact && <input
         ref={fileInputRef}
         type="file"
-        accept={!onAttachFiles ? "image/*" : undefined}
+        accept={remoteTask || remoteStart || !onAttachFiles ? "image/*" : undefined}
         multiple
         style={{ display: "none" }}
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
-          if (onAttachFiles) onAttachFiles(files);
+          if (onAttachFiles && !remoteTask && !remoteStart) onAttachFiles(files);
           else processImageFiles(files);
           e.target.value = "";
         }}
@@ -2677,7 +2760,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   flexShrink: 0,
                 }}
               >
-                 <span>{slashCommandsLoading ? t("chat.loadingCommands") : t("chat.slashCommands", { label: slashCommandCountLabel })}</span>
+                 <span>{!cloudComposer && slashCommandsLoading ? t("chat.loadingCommands") : t("chat.slashCommands", { label: slashCommandCountLabel })}</span>
                  <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
               </div>
               <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 10 }}>
@@ -2935,12 +3018,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           >
           {/* Attaching is a content action, so it lives in the card with the
               text it goes with; the row below holds only session context. */}
-          {!compact && !remoteTask && (
+          {!compact && (
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title={t(!onAttachFiles ? "chat.attachImage" : "chat.attachFiles")}
-              aria-label={t(!onAttachFiles ? "chat.attachImage" : "chat.attachFiles")}
+              title={t(remoteTask || remoteStart || !onAttachFiles ? "chat.attachImage" : "chat.attachFiles")}
+              aria-label={t(remoteTask || remoteStart || !onAttachFiles ? "chat.attachImage" : "chat.attachFiles")}
               className="native-toolbar-button composer-attach-button"
               data-active={attachedImages.length > 0 || attachedFiles.length > 0 || undefined}
             >
@@ -2951,7 +3034,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             ref={textareaRef}
             className="chat-input-textarea"
             dir="auto"
-            aria-label={compact ? t("chat.quoteQuestion") : undefined}
+            aria-label={compact ? t("chat.quoteQuestion") : remoteStart ? t("chat.cloudPrompt") : undefined}
+            maxLength={remoteStart ? 200_000 : undefined}
+            readOnly={remoteStart?.sending}
             value={value}
             onChange={(e) => {
               valueRef.current = e.target.value;
@@ -2979,7 +3064,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             onInput={handleInput}
             onPaste={handlePaste}
             placeholder={
-              isStreaming && (onSteer || onFollowUp)
+              cloudComposer && !isStreaming ? t("chat.cloudSwarmPrompt")
+                : isStreaming && (onSteer || onFollowUp)
                 ? t("chat.queuePlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
                 : isNarrow
@@ -3007,7 +3093,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
           {/* The / @ # triggers, kept out of the placeholder: shown faintly
               beside Send only while the card is focused and empty. */}
-          {!compact && !remoteTask && !isNarrow && !isStreaming && value.length === 0 && (
+          {!compact && !remoteTask && !remoteStart && !isNarrow && !isStreaming && value.length === 0 && (
             <span className="composer-trigger-hint" aria-hidden="true">
               {t(chatOnly ? "chat.composerHintChatOnly" : "chat.composerHint")}
             </span>
@@ -3043,8 +3129,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             data-action={showStop ? "stop" : isStreaming ? "queue" : "send"}
             onClick={showStop ? onAbort : isStreaming ? () => void sendQueued(onFollowUp ? "followup" : "steer") : handleSend}
             disabled={!showStop && (!canSend || (isStreaming && !onFollowUp && !onSteer))}
-            title={t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
-            aria-label={t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
+            title={(!showStop && remoteTextError) || remoteStart?.sendLabel || t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
+            aria-label={remoteStart?.sendLabel ?? t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
             style={{ flexShrink: 0, alignSelf: "flex-end", ...(compact ? { display: "flex", alignItems: "center", gap: 6 } : null) }}
           >
             <AtelierIcon kind={showStop ? "stop" : "send"} size={16} aria-hidden="true" />
@@ -3062,7 +3148,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         )}
 
         {/* Bottom bar: left | center (context) | right */}
-        {!compact && <div className="chat-composer-controls" style={{
+        {remoteStart && <div className="chat-composer-controls composer-remote-controls" style={{ marginTop: 6 }}>
+          {remoteStart.controls}
+        </div>}
+        {!compact && !remoteStart && <div className="chat-composer-controls" style={{
           marginTop: 6,
           display: isNarrow ? "grid" : "flex",
           gridTemplateColumns: isNarrow ? "auto minmax(0, 1fr) auto" : undefined,

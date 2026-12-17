@@ -1,10 +1,49 @@
 import assert from "node:assert/strict";
 import {mkdir} from 'node:fs/promises';
 
-export async function checkComposerGeometry(page) {
+// Compare the same focused editor across execution modes. Ignore its absolute
+// position, the translated placeholder and the enabled/disabled send color.
+export async function captureEditor(page) {
+  const input = page.locator('.chat-composer textarea');
+  await input.focus();
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const snapshot = await input.evaluate(text => {
+    const card = text.closest('.chat-composer');
+    const outer = card.getBoundingClientRect();
+    const bounds = node => {
+      const r = node.getBoundingClientRect();
+      return [r.x - outer.x, r.y - outer.y, r.width, r.height].map(Math.round);
+    };
+    const field = getComputedStyle(text), shell = getComputedStyle(card);
+    return {
+      focused: text === document.activeElement, coarse: matchMedia('(pointer: coarse)').matches,
+      outline: field.outlineStyle, border: field.borderStyle, resize: field.resize,
+      font: [field.fontFamily, field.fontSize, field.lineHeight, field.color],
+      card: bounds(card), radius: shell.borderRadius, stroke: shell.borderWidth,
+      background: shell.backgroundColor, shadow: shell.boxShadow,
+      // Local-only / @ # shortcuts reserve horizontal space when empty.
+      text: bounds(text).filter((_, axis) => axis !== 2),
+      attach: bounds(card.querySelector('.composer-attach-button svg')),
+      send: bounds(card.querySelector('.composer-send-button')),
+    };
+  });
+  assert.ok(snapshot.focused, 'Check the focus-visible state, not a blurred field');
+  assert.equal(snapshot.outline, 'none', 'No inner focus rectangle');
+  assert.equal(snapshot.border, 'none', 'Only the rounded composer has a border');
+  assert.equal(snapshot.resize, 'none', 'No native resize grip');
+  const size = snapshot.coarse ? 44 : 36;
+  assert.equal(snapshot.radius, `${size / 2 + 11}px`);
+  assert.equal(snapshot.stroke, '1px');
+  assert.deepEqual(snapshot.send.slice(2), [size, size]);
+  return snapshot;
+}
+
+export async function checkComposerGeometry(page, suite = 'composer') {
   await mkdir('test-results/ui-send', {recursive:true});
   const input = page.locator(".chat-input-textarea");
   const previousDraft = await input.inputValue();
+  await captureEditor(page);
   const card = page.locator('.chat-composer');
   const previousSize = await card.evaluate(el => el.style.getPropertyValue('--chat-content-font-size'));
   const heights = [];
@@ -29,7 +68,7 @@ export async function checkComposerGeometry(page) {
         if (size === 14) {
           const theme=await page.locator('html').evaluate(el=>el.classList.contains('dark')?'dark':'light');
           const width=page.viewportSize().width;
-          await card.screenshot({path:`test-results/ui-send/composer-alignment-${theme}-${width}-${draft.includes('\n')?'multiline':draft?'text':'empty'}.png`});
+          await card.screenshot({path:`test-results/ui-send/${suite}-alignment-${theme}-${width}-${draft.includes('\n')?'multiline':draft?'text':'empty'}.png`});
         }
       }
     }

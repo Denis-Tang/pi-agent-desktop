@@ -233,7 +233,8 @@ test("labels agent profiles as sub-agents", () => {
 
 test("uses the child-session robot glyph for the sub-agents tab", () => {
   assert.match(panelSource, /agents: "agent"/);
-  assert.match(sidebarSource, /isSubagentChild \? \(\s*<AtelierIcon\s+kind=\{agentMark\(session\.cwd\)\}/);
+  assert.match(sidebarSource, /isSubagentChild && !cloud \? \(\s*<AtelierIcon\s+kind=\{agentMark\(session\.cwd\)\}/);
+  assert.match(sidebarSource, /cloud && <AtelierIcon kind=\{isSubagentChild \? "cloudAgent" : "cloud"\}/);
   assert.match(panelSource, /<AtelierIcon\s+kind=\{SETTINGS_SECTION_ICONS\[section\]\}\s+size=\{size\}/);
 });
 

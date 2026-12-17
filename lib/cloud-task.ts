@@ -328,12 +328,12 @@ print(json.dumps(result))
 `;
 
 declare global {
-  var __piCloudTaskExecutions: Map<string, number> | undefined;
+  var __piCloudTaskExecQueues: Map<string, Array<() => void>> | undefined;
 }
 
-// Tracks this server process's exec bridges, not a remote liveness guarantee.
+// Tracks this server process's running/queued exec work, not remote liveness.
 export function cloudTaskExecuting(task: string): boolean {
-  return globalThis.__piCloudTaskExecutions?.has(task) ?? false;
+  return globalThis.__piCloudTaskExecQueues?.has(task) ?? false;
 }
 
 function abortError() {
@@ -343,25 +343,15 @@ function abortError() {
 function runController(request: Request, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const { controller, env } = honorControllerOptions();
   return new Promise((resolve, reject) => {
-    const task = request.action === "exec" ? request.binding.task : undefined;
-    const active = globalThis.__piCloudTaskExecutions ??= new Map<string, number>();
-    const abort = () => {
-      child.stdin?.end();
-      reject(abortError());
-    };
+    const abort = () => child.stdin?.end();
     const unconfirmed = () => new Error("Cloud operation not confirmed; check the existing task before retrying");
     const child = execFile("python", ["-IBS", "-X", "utf8", "-c", bridge, controller, bindingRoot()], {
       cwd: homedir(), env, windowsHide: true, maxBuffer: 1024 * 1024,
       timeout: request.action === "create" ? 20 * 60_000 : 8 * 60_000,
     }, (error, stdout) => {
-      // The caller may have stopped waiting; only the controller releases
-      // its lease, after the SSH worker settles or the deadline is reached.
+      // Even after caller abort, settle the bridge promise only here. The
+      // FIFO must not advance while this controller could still own its lease.
       signal?.removeEventListener("abort", abort);
-      if (task) {
-        const remaining = (active.get(task) ?? 1) - 1;
-        if (remaining) active.set(task, remaining);
-        else active.delete(task);
-      }
       if (error) { reject(unconfirmed()); return; }
       try {
         const result = object(JSON.parse(stdout));
@@ -385,8 +375,7 @@ function runController(request: Request, signal?: AbortSignal): Promise<Record<s
     });
     const line = JSON.stringify(request) + "\n";
     child.stdin?.on("error", () => { /* The callback handles a stopped controller. */ });
-    if (task) {
-      active.set(task, (active.get(task) ?? 0) + 1);
+    if (request.action === "exec") {
       child.stdin?.write(line, "utf8");
       signal?.addEventListener("abort", abort, { once: true });
       if (signal?.aborted) abort();
@@ -433,13 +422,43 @@ export async function execCloudTask(task: string, command: string, signal?: Abor
     throw new Error("Invalid cloud command");
   }
   const binding = readBinding(task);
-  await requireServer(binding.serverId);
-  checkAbort(signal);
-  const result = await runController({ action: "exec", binding, command }, signal);
-  const { stdout, stderr, exitCode } = result;
-  if (typeof stdout !== "string" || typeof stderr !== "string" || typeof exitCode !== "number"
-    || !Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255) throw new Error("Invalid cloud command result");
-  return { stdout, stderr, exitCode };
+  // SDK tool sequencing is per AgentSession. Serialize at the shared bridge
+  // entry point, across sessions and hot reloads, but never across tasks.
+  const queues = globalThis.__piCloudTaskExecQueues ??= new Map();
+  const queue = queues.get(task) ?? [];
+  queues.set(task, queue);
+  return new Promise<ExecResult>((resolve, reject) => {
+    function abort() {
+      const index = queue.indexOf(start);
+      if (index > 0) queue.splice(index, 1);
+      // The head keeps its slot even if the caller stops waiting.
+      reject(abortError());
+    }
+
+    async function start() {
+      try {
+        checkAbort(signal);
+        // Check host settings at dispatch, not just when the tool was queued.
+        await requireServer(binding.serverId);
+        checkAbort(signal);
+        const { stdout, stderr, exitCode } = await runController({ action: "exec", binding, command }, signal);
+        if (typeof stdout !== "string" || typeof stderr !== "string" || typeof exitCode !== "number"
+          || !Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255) throw new Error("Invalid cloud command result");
+        resolve({ stdout, stderr, exitCode });
+      } catch (error) {
+        reject(error);
+      } finally {
+        signal?.removeEventListener("abort", abort);
+        queue.shift();
+        if (queue.length) queueMicrotask(queue[0]);
+        else queues.delete(task);
+      }
+    }
+
+    queue.push(start);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (queue.length === 1) void start();
+  });
 }
 
 export async function cloudTaskAction(task: string, action: Action): Promise<unknown> {

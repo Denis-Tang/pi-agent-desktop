@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
 import { createJiti } from 'jiti';
-import { checkComposerGeometry } from './composer-geometry.mjs';
+import { captureEditor, checkComposerGeometry } from './composer-geometry.mjs';
 
 const dir = 'test-results/composer-outbox';
 await mkdir(dir, { recursive: true });
@@ -74,7 +74,16 @@ try {
     await main.getAttribute('data-action').then(action => assert.equal(action, 'stop'));
     assert.equal(await page.locator('[data-action="stop"]').count(), 1);
     assert.equal(await page.locator('.composer-stop-button,.composer-queue-button').count(), 0);
-    await checkComposerGeometry(page);
+    if (theme === 'light' && width === 1280) {
+      const before = await captureEditor(page);
+      for (const [rule, reason] of [['outline: 3px solid gray', /inner focus rectangle/], ['resize: vertical', /resize grip/]]) {
+        const bad = await page.addStyleTag({ content: `.chat-composer textarea:focus-visible { ${rule} !important }` });
+        try { await assert.rejects(captureEditor(page), reason); }
+        finally { await bad.evaluate(node => node.remove()); }
+      }
+      assert.deepEqual(await captureEditor(page), before);
+    }
+    await checkComposerGeometry(page, 'outbox');
     await editor.fill('做完之后再检查一下测试');
     assert.equal(await main.getAttribute('data-action'), 'queue');
     await main.click();

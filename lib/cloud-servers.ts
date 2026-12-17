@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, parse } from "node:path";
 import { promisify } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import type { CloudControllerIssue, CloudStatus } from "./cloud-status";
 import { readGlobalSettings, updateGlobalSettings } from "./global-settings-file";
 import { sanitizeProjectCommandEnvironment } from "./project-command-env";
 
@@ -67,11 +69,21 @@ const controllerEnvironmentKeys = new Set([
   "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
 ]);
 
-export function honorControllerOptions() {
+function honorControllerPath() {
   const controller = process.env.PI_WEB_CLOUD_CONTROLLER;
-  if (process.platform !== "win32" || !controller || !isAbsolute(controller) || !/\.py$/i.test(controller)) {
-    throw new Error("Cloud tasks require a Windows Honor Cloud controller");
-  }
+  if (process.platform === "win32" && controller && isAbsolute(controller)
+    && parse(controller).root.length > 1 && /\.py$/i.test(controller)) return controller;
+}
+
+export async function honorControllerIssue(): Promise<CloudControllerIssue | undefined> {
+  const path = honorControllerPath();
+  if (!path) return "not-configured";
+  if (!(await stat(path).catch(() => null))?.isFile()) return "unavailable";
+}
+
+export function honorControllerOptions() {
+  const controller = honorControllerPath();
+  if (!controller) throw new Error("Cloud tasks require a Windows Honor Cloud controller");
   // Only OS/lookup paths are inherited; gh uses its own local sign-in.
   const env = Object.fromEntries(Object.keys(process.env)
     .filter(key => controllerEnvironmentKeys.has(key.toUpperCase()))
@@ -97,14 +109,24 @@ def load_cloud(controller):
 
 const run = promisify(execFile);
 const marker = "pi-cloud-ssh-v1";
+const controllerFailed = "pi-cloud-controller-unavailable";
+const sshOffline = "pi-cloud-ssh-offline";
 const honorStatus = loadHonorController + String.raw`
 import json, os
 from contextlib import redirect_stderr, redirect_stdout
 
 try:
     with open(os.devnull, 'w') as sink, redirect_stdout(sink), redirect_stderr(sink):
-        info = load_cloud(Path(sys.argv[1])).status()
-    if info['ssh']['online'] is True:
+        try:
+            cloud = load_cloud(Path(sys.argv[1])) if sys.version_info >= (3, 11) else None
+        except Exception:
+            cloud = None
+        info = cloud.status() if cloud is not None else None
+    if cloud is None:
+        print('${controllerFailed}')
+    elif info['ssh']['online'] is False:
+        print('${sshOffline}')
+    elif info['ssh']['online'] is True:
         print('${marker}')
         vpn = info['health']['vpn_verified']
         debian = info['debian']['online']
@@ -133,17 +155,29 @@ export function parseProbe(stdout: string) {
   return { online: true, ...unavailable };
 }
 
-export async function probeServer(id: string, signal: AbortSignal) {
+export async function probeServer(id: string, signal: AbortSignal): Promise<CloudStatus | undefined> {
   const server = (await readServers()).servers.find(s => s.id === id && s.enabled);
   if (!server) return;
-  try {
-    if (server.sshHost === "honor-dev" && process.platform === "win32") {
+  if (server.sshHost === "honor-dev" && process.platform === "win32") {
+    const offline = { online: false, ...unavailable };
+    const controllerIssue = await honorControllerIssue();
+    if (controllerIssue) return { ...offline, controllerIssue };
+    try {
       const { controller, env } = honorControllerOptions();
       const { stdout } = await run("python", ["-IBS", "-X", "utf8", "-c", honorStatus, controller], {
         cwd: homedir(), env, signal, windowsHide: true, timeout: 50_000, maxBuffer: 4096,
       });
-      return parseProbe(stdout);
+      const result = stdout.trim();
+      if (result === controllerFailed) return { ...offline, controllerIssue: "unavailable" };
+      if (result === sshOffline) return offline;
+      const status = parseProbe(stdout);
+      return status.online ? status : undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...offline, controllerIssue: "unavailable" };
+      return;
     }
+  }
+  try {
     const { stdout } = await run("ssh", [
       "-T", "-n", "-oBatchMode=yes", "-oConnectTimeout=5", "-oStrictHostKeyChecking=yes",
       "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oRemoteCommand=none",

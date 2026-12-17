@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -14,7 +14,7 @@ process.env.PI_WEB_DISABLE_MCP = "1";
 const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
 const servers = await jiti.import("../servers/route.ts");
 const status = await jiti.import("./route.ts");
-const { parseProbe } = await jiti.import("../../../../lib/cloud-servers.ts");
+const { parseProbe, honorControllerOptions } = await jiti.import("../../../../lib/cloud-servers.ts");
 const row = { id: randomUUID(), name: "ARM server", sshHost: "test-device", enabled: false };
 function request(body, extra = {}, path = "servers") {
   return new Request(`http://localhost/api/cloud/${path}`, {
@@ -71,6 +71,42 @@ test("probe distinguishes SSH, worker, VPN and Docker policy without leaking rem
     { online: true, worker: true, vpn: false, debian: true, docker: false });
 });
 
+test("Windows requires an explicitly configured absolute Python controller, never a developer fallback", { skip: process.platform !== "win32" }, t => {
+  const previous = process.env.PI_WEB_CLOUD_CONTROLLER;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_WEB_CLOUD_CONTROLLER;
+    else process.env.PI_WEB_CLOUD_CONTROLLER = previous;
+  });
+  delete process.env.PI_WEB_CLOUD_CONTROLLER;
+  assert.throws(honorControllerOptions, /Cloud tasks require/);
+  for (const invalid of ["cloud.py", join(dir, "cloud.exe")]) {
+    process.env.PI_WEB_CLOUD_CONTROLLER = invalid;
+    assert.throws(honorControllerOptions, /Cloud tasks require/);
+  }
+  const controller = join(dir, "控制器.py");
+  process.env.PI_WEB_CLOUD_CONTROLLER = controller;
+  assert.equal(honorControllerOptions().controller, controller);
+});
+
+test("Windows honor-dev reports a local controller setup failure, not confirmed SSH downtime", { skip: process.platform !== "win32" }, async t => {
+  const previous = process.env.PI_WEB_CLOUD_CONTROLLER;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_WEB_CLOUD_CONTROLLER;
+    else process.env.PI_WEB_CLOUD_CONTROLLER = previous;
+  });
+  mkdirSync(join(dir, "pi-web"), { recursive: true });
+  writeFileSync(join(dir, "pi-web", "cloud-servers.json"), JSON.stringify({
+    revision: randomUUID(), servers: [{ ...row, sshHost: "honor-dev", enabled: true }],
+  }));
+  for (const [controller, controllerIssue] of [[undefined, "not-configured"], [join(dir, "missing.py"), "unavailable"]]) {
+    if (controller === undefined) delete process.env.PI_WEB_CLOUD_CONTROLLER;
+    else process.env.PI_WEB_CLOUD_CONTROLLER = controller;
+    const response = await status.GET(request(null, {}, `status?server=${row.id}`));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { online: false, worker: false, vpn: false, debian: false, docker: false, controllerIssue });
+  }
+});
+
 test("Windows honor-dev probe calls only the controller status, returning only readiness flags", { skip: process.platform !== "win32" }, async t => {
   if (spawnSync("python", ["-IBS", "-c", "pass"]).status !== 0) {
     t.skip("Windows Python is not on PATH");
@@ -86,8 +122,9 @@ test("Windows honor-dev probe calls only the controller status, returning only r
   writeFileSync(join(dir, "pi-web", "cloud-servers.json"), JSON.stringify({
     revision: randomUUID(), servers: [{ ...row, sshHost: "honor-dev", enabled: true }],
   }));
-  const probe = async (statusBody, expected) => {
+  const probe = async (statusBody, expected, preamble = "") => {
     writeFileSync(controller, `import sys
+${preamble}
 SSH = ['ssh']
 def status():
     assert '-oControlMaster=no' in SSH and '-oPermitLocalCommand=no' in SSH
@@ -96,8 +133,9 @@ def status():
     ${statusBody}
 `);
     const response = await status.GET(request(null, {}, `status?server=${row.id}`));
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), expected);
+    assert.equal(response.status, expected ? 200 : 503);
+    if (expected) assert.deepEqual(await response.json(), expected);
+    else assert.equal(await response.text(), "");
   };
   const noWorker = { online: true, worker: false, vpn: false, debian: false, docker: false };
   await probe(`return dict(ssh=dict(online=True, diagnostic='private IP'), health=dict(vpn_verified=True),
@@ -106,5 +144,6 @@ def status():
   { online: true, worker: true, vpn: true, debian: true, docker: false });
   await probe("return dict(ssh=dict(online=True), health=None)", noWorker);
   await probe("return dict(ssh=dict(online=False), tasks=['private task'])", { ...noWorker, online: false });
-  await probe("raise RuntimeError('private diagnostic')", { ...noWorker, online: false });
+  await probe("raise RuntimeError('private diagnostic')", null);
+  await probe("pass", { ...noWorker, online: false, controllerIssue: "unavailable" }, "raise RuntimeError('private import failure')");
 });
