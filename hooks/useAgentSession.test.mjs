@@ -208,7 +208,7 @@ test("forking stays available during a run while in-session branch switches wait
   // Fork copies an existing local session into a new file, so streaming does
   // not block it; the in-session edit still waits for navigate_tree.
   assert.match(chatWindowSource, /onFork=\{remoteTask \|\| bashRunning \|\| isNew \? undefined : handleFork\}/);
-  assert.match(chatWindowSource, /onEditContent=\{handleEditContent\}/);
+  assert.match(chatWindowSource, /onEditContent=\{readOnlyCloudChild \? undefined : handleEditContent\}/);
   assert.match(chatWindowSource, /editDisabled=\{sessionBusy\}/);
   assert.match(messageViewSource, /disabled=\{editBlocked\}/);
   assert.match(messageViewSource, /t\("i18n\.editFromHereBusyTitle"\)/);

@@ -8,6 +8,7 @@ import { createJiti } from "jiti";
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const draftStore = await jiti.import("@/lib/draft-store");
+const { isCloudWorkspaceHint } = await jiti.import("@/lib/cloud-workspace-hint");
 
 function callbackBody(name, nextName) {
   const start = source.indexOf(`const ${name} = useCallback`);
@@ -73,6 +74,7 @@ test("New restores the draft after session navigation and workspace auto-restore
       const session = { id: "remembered", cwd: rememberedCwd, projectKey: cwd };
       const response = Promise.withResolvers();
       const context = vm.createContext({
+        isCloudWorkspaceHint,
         ...draftStore,
         crypto: globalThis.crypto,
         queueMicrotask,
@@ -129,7 +131,8 @@ test("New restores the draft after session navigation and workspace auto-restore
         globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession };
       `), context);
       // Run the actual hook cleanup with the outgoing mount's captured draft key.
-      const makeCleanup = vm.runInContext(stripTypeScriptTypes(`((isNew, newSessionDraftKey) => {
+      const makeCleanup = vm.runInContext(stripTypeScriptTypes(`((isNew, newSessionDraftKey, keepNewDraft = false) => {
+        const opts = { keepNewDraftOnUnmount: { current: keepNewDraft } };
         const sessionHookMountedRef = { current: true };
         const newSessionPromotedRef = { current: false };
         const sessionIdRef = { current: null };
@@ -159,7 +162,15 @@ test("New restores the draft after session navigation and workspace auto-restore
       }
 
       const draft = { value: "unsent project draft", images: [{ data: "aGVsbG8=", mimeType: "image/png" }] };
-      draftStore.setDraft(context.activeNewSessionDraftKeyRef.current, draft);
+      const draftKey = context.activeNewSessionDraftKeyRef.current;
+      draftStore.setDraft(draftKey, draft);
+      makeCleanup(true, draftKey, true)();
+      await Promise.resolve();
+      assert.deepEqual(draftStore.getDraft(draftKey), draft, "a mode handoff is not an abandoned draft");
+      makeCleanup(true, draftKey)();
+      await Promise.resolve();
+      assert.equal(draftStore.getDraft(draftKey), null, "an abandoned draft still clears");
+      draftStore.setDraft(draftKey, draft);
       context.navigate.handleSelectSession({ ...session, cwd });
       await commit();
       context.navigate.handleNewSession("direct-return", cwd);

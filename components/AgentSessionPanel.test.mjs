@@ -55,6 +55,20 @@ test("running sub-agents expose steer and stop controls wired to the runtime rou
       onSelectSession() {},
     })));
 
+  const cwd = "D:/fixture/cloud-workspaces/0123456789abcdef";
+  const cloud = renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(AgentSessionPanel, {
+      rootSession: { ...root, cwd },
+      subagents: [{ ...runningSub, cwd }],
+      selectedSessionId: "sub1",
+      runningSessionIds: new Set(["sub1"]),
+      onSelectSession() {},
+      onNewSideChat: async () => null,
+    })));
+  assert.match(cloud, /data-mark="cloud"/);
+  assert.match(cloud, /role="option" aria-selected="true"[\s\S]*?data-mark="cloudAgent"[\s\S]*?data-mark="spinner"/);
+  assert.doesNotMatch(cloud, /aria-label="(?:Steer sub-agent|Stop sub-agent|New side chat)"/i);
+
   const runningRow = html.slice(html.indexOf("sub1") !== -1 ? html.indexOf("research") : 0);
   assert.match(html, /aria-label="Stop sub-agent"/);
   assert.match(html, /aria-label="Steer sub-agent"/);

@@ -828,13 +828,13 @@ export function AppShell() {
   // Same @mention format as the chat input's @ autocomplete, so the agent's
   // read tool resolves it the same way (it strips the @ prefix).
   const handleAtMention = useCallback((relativePath: string, isDir: boolean) => {
-    chatInputRef.current?.insertText(buildAtMentionText(relativePath, isDir));
+    chatInputRef.current?.insertText(buildAtMentionText(relativePath, isDir), "local-file");
     if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
   }, [isMobile]);
 
   const handleAtMentions = useCallback((relativePaths: string[]) => {
     const mentions = buildFileAtMentionsText(relativePaths);
-    if (mentions) chatInputRef.current?.insertText(mentions);
+    if (mentions) chatInputRef.current?.insertText(mentions, "local-file");
     if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
   }, [isMobile]);
 
@@ -847,7 +847,7 @@ export function AppShell() {
   const { state: connectionState, retry: retryConnection } = useDesktopConnection(desktopMode);
 
   const handleFileLineMention = useCallback((relativePath: string, startLine: number, endLine: number) => {
-    chatInputRef.current?.insertText(buildFileLineMentionText(relativePath, startLine, endLine));
+    chatInputRef.current?.insertText(buildFileLineMentionText(relativePath, startLine, endLine), "local-file");
     if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
   }, [isMobile]);
 
@@ -1214,6 +1214,8 @@ export function AppShell() {
     cwd: string,
     workspaceKind?: SessionWorkspaceKind,
   ) => {
+    // A cloud session's cwd is a local bookkeeping directory, not a project.
+    if (isCloudWorkspaceHint(cwd)) return;
     const resolvedWorkspaceKind = workspaceKind
       ?? (chatWorkspaceCwd && cwd === chatWorkspaceCwd ? "chat" : newSessionWorkspaceKind);
     setWorkspaceView(null);
@@ -1467,8 +1469,8 @@ export function AppShell() {
   const handleRemoteSessionCreated = useCallback((session: SessionInfo, sourceDraftKey: string) => {
     setRefreshKey((k) => k + 1);
     if (activeNewSessionDraftKeyRef.current !== sourceDraftKey) return;
-    // The cloud POST already sent the prompt. Use the existing-session path,
-    // including parking the unrelated local draft under its original cwd.
+    // The cloud POST already sent the shared text/images. The existing-session
+    // path parks any local-only attachments left under the original cwd.
     handleSelectSession(session);
     hydrateSelectedSession(session.id);
   }, [handleSelectSession, hydrateSelectedSession]);
@@ -2648,7 +2650,7 @@ export function AppShell() {
                             className="app-topbar-more-icon"
                             style={{ color: activeTopPanel === "agents" ? "var(--accent)" : "var(--text-muted)" }}
                           >
-                            <AtelierIcon kind="agent" size={14} />
+                            <AtelierIcon kind={isRemoteTask ? "cloudAgent" : "agent"} size={14} />
                           </span>
                           <span className="app-topbar-more-copy">
                             <span>{translate("agentSwitcher.title")}</span>
@@ -2725,7 +2727,7 @@ export function AppShell() {
                   onSelectSession={handleSelectSession}
                   openSideTabIds={new Set(rightPanelOpen ? visibleSideTabs.map((tab) => tab.sessionId) : [])}
                   onToggleSideTab={handleToggleSideTab}
-                  onNewSideChat={isChatWorkspaceActive ? undefined : handleNewSideChat}
+                  onNewSideChat={isChatWorkspaceActive || isRemoteTask ? undefined : handleNewSideChat}
                   onDeleteSideChat={handleDeleteSideChat}
                 />
               )}

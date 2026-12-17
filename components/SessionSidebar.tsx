@@ -17,12 +17,13 @@ import {
   subscribeExpandedSubagentRows,
 } from "@/lib/sidebar-subagent-expansion";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
+import { isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { useI18n } from "@/hooks/useI18n";
 import { formatCompactRelativeTime, formatRelativeTime } from "@/lib/i18n/format";
 import { createPortal } from "react-dom";
-import { AtelierIcon } from "./AtelierIcon";
+import { agentMark, AtelierIcon } from "./AtelierIcon";
 import { ProjectPicker, selectProjectDirectoryNative } from "./ProjectPicker";
 import {
   ProjectContextMenu,
@@ -1010,7 +1011,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // Load worktrees for the current effective cwd
   const [wtRefreshKey, setWtRefreshKey] = useState(0);
   useLayoutEffect(() => {
-    if (!selectedCwd || selectedCwdIsChat) {
+    if (!selectedCwd || selectedCwdIsChat || isCloudWorkspaceHint(selectedCwd)) {
       setWorktreeState(null);
       return;
     }
@@ -1059,7 +1060,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
   // Most-recent projects, deduped by projectRoot, used to pick the default
   // cwd when no session is selected yet.
-  const recentProjects = getRecentProjects(allSessions);
+  const recentProjects = getRecentProjects(allSessions.filter((session) => !isCloudWorkspaceHint(session.cwd)));
+  const newSessionDefaultCwd = isCloudWorkspaceHint(selectedCwd) ? recentProjects[0] ?? chatWorkspaceCwd : selectedCwd ?? chatWorkspaceCwd;
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
     if (loading || skipInitialProjectSelection) return;
@@ -1271,8 +1273,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [activateProject, handleSelectSessionFromList, loadSessions, projectRootFor, t]);
 
   const handleNewSession = useCallback((cwdOverride?: string, workspaceKindOverride?: SessionWorkspaceKind) => {
-    const cwd = cwdOverride ?? selectedCwd ?? chatWorkspaceCwd;
-    if (!cwd) return;
+    const cwd = cwdOverride ?? newSessionDefaultCwd;
+    if (!cwd || isCloudWorkspaceHint(cwd)) return;
     const workspaceKind = workspaceKindOverride ?? (isChatCwd(cwd) ? "chat" : "project");
     // An archived project's sessions stay readable, but a new one needs the
     // project restored to the list first (its row menu, or "Add project").
@@ -1290,7 +1292,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     onNewSession?.(tempId, cwd, workspaceKind);
-  }, [selectedCwd, chatWorkspaceCwd, archivedProjectRoots, onNewSession, projectRootFor, isChatCwd, t]);
+  }, [selectedCwd, newSessionDefaultCwd, archivedProjectRoots, onNewSession, projectRootFor, isChatCwd, t]);
 
   const handleAddProject = useCallback(async () => {
     if (!isTauriDesktop()) {
@@ -1370,7 +1372,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // One request per source at a time.
   const forkingIdsRef = useRef(new Set<string>());
   const forkSession = useCallback(async (source: SessionInfo) => {
-    if (source.transient || forkingIdsRef.current.has(source.id)) return;
+    if (source.transient || isCloudWorkspaceHint(source.cwd) || forkingIdsRef.current.has(source.id)) return;
     forkingIdsRef.current.add(source.id);
     try {
       const res = await fetch(`/api/sessions/${encodeURIComponent(source.id)}/fork`, {
@@ -1556,7 +1558,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     if (rootNode) timelineRootNodes.set(family.root.id, rootNode);
   }
   useEffect(() => {
-    const projectRoots = activeProjects.map((group) => group.projectRoot);
+    const projectRoots = activeProjects.map((group) => group.projectRoot).filter((root) => !isCloudWorkspaceHint(root));
     onProjectsChange?.(projectRoots);
   }, [activeProjects, onProjectsChange]);
   // Sessions of every worktree in the selected project are shown together
@@ -1629,6 +1631,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   });
 
   const renderProjectGroup = (group: ReturnType<typeof groupByProject>[number], archived = false) => {
+    const cloudGroup = isCloudWorkspaceHint(group.projectRoot);
     // Archived projects open folded and unfold only for this visit.
     const isCollapsed = !trimmedSessionQuery && (archived
       ? !expandedArchivedProjects.has(group.projectRoot)
@@ -1675,7 +1678,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       setProjectsShowingAllSessions((prev) => (
         prev.has(group.projectRoot) ? toggleId(prev, group.projectRoot) : prev
       ));
-      if (!isActive) setSelectedCwd(group.projectRoot);
+      if (!isActive && !cloudGroup) setSelectedCwd(group.projectRoot);
     };
 
     const isMenuOpen = projectMenu?.root === group.projectRoot;
@@ -1686,7 +1689,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       <div key={group.projectRoot} className={`sidebar-project-tree-group${isCollapsed ? " is-collapsed" : ""}${isActive ? " is-active" : ""}${archived ? " is-archived" : ""}`}>
         <div
           className={`sidebar-project-tree-row${isMenuOpen ? " is-menu-open" : ""}`}
-          onContextMenu={(e) => openProjectMenu(e, group.projectRoot, archived)}
+          onContextMenu={cloudGroup ? undefined : (e) => openProjectMenu(e, group.projectRoot, archived)}
         >
           <button
             type="button"
@@ -1734,7 +1737,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           </button>
           {/* Hover-only overlay at the row's trailing edge: it covers the tail of a
               long name instead of reserving width the rest of the time. */}
-          <div className="sidebar-project-tree-row-actions" data-no-drag>
+          {!cloudGroup && <div className="sidebar-project-tree-row-actions" data-no-drag>
             {/* No new session in an archived project until it is restored. */}
             {!archived && (
             <button
@@ -1758,7 +1761,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             >
               <AtelierIcon kind="more" size={14} />
             </button>
-          </div>
+          </div>}
         </div>
         {!isCollapsed && (
           <div className="sidebar-project-tree-children">
@@ -2083,9 +2086,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         <button
           className="sidebar-header-row sidebar-new-row"
           onClick={() => handleNewSession()}
-          disabled={!selectedCwd && !chatWorkspaceCwd}
-          title={
-            selectedCwd
+          disabled={!newSessionDefaultCwd}
+          title={isCloudWorkspaceHint(selectedCwd)
+            ? newSessionDefaultCwd && !isChatCwd(newSessionDefaultCwd)
+              ? t("sidebar.newSessionTitle", { path: newSessionDefaultCwd })
+              : newSessionDefaultCwd ? t("sidebar.newChatTitle") : t("sidebar.selectProject")
+            : selectedCwd
               ? `${selectedCwdIsChat
                 ? t("sidebar.newChatTitle")
                 : t("sidebar.newSessionTitle", { path: selectedCwd })} (⌘/Ctrl+N)`
@@ -2550,7 +2556,7 @@ function SessionFamilyItem({
           onContinueInProject={depth === 0 ? onContinueInProject : undefined}
           chatActions={depth === 0 ? chatActions : undefined}
           archiveActions={depth === 0 ? archiveActions : undefined}
-          onFork={depth === 0 ? onFork : undefined}
+          onFork={depth === 0 && !isCloudWorkspaceHint(node.session.cwd) ? onFork : undefined}
           sideTitle={node.session.relation?.kind === "side" ? sideChatTitle(node.session, t("sideChat.title"), sideFamily ?? familySessions ?? []) : undefined}
           hasChildren={hasChildren}
           childCount={childCount}
@@ -2763,6 +2769,8 @@ function SessionItem({
     setTouchMode(window.matchMedia?.("(hover: none)").matches ?? false);
   }, []);
 
+  const cloud = isCloudWorkspaceHint(session.cwd);
+
   // A stored first message may be an SDK-expanded <skill> block; collapse it
   // back to the compact /skill:name args command the user typed before using
   // it as the auto-name fallback, mirroring MessageView's rendering.
@@ -2877,7 +2885,7 @@ function SessionItem({
   }, [archive, beginDeleteConfirmation, onContinueInProject, onFork, pin, session, locale, startRename, t]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const handled = dispatchSessionRowContextMenu({
+    const handled = !cloud && dispatchSessionRowContextMenu({
       id: session.id,
       path: session.path,
       cwd: session.cwd,
@@ -2899,7 +2907,7 @@ function SessionItem({
       e.stopPropagation();
       void showNativeSessionMenu({ x: e.clientX, y: e.clientY });
     }
-  }, [onRenamed, session.cwd, session.id, session.name, session.path, session.transient, showNativeSessionMenu]);
+  }, [cloud, onRenamed, session.cwd, session.id, session.name, session.path, session.transient, showNativeSessionMenu]);
 
   const toggleMenu = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -3028,15 +3036,15 @@ function SessionItem({
       ) : (
         /* ── Normal view: single line — leading icon + title + "…" menu ── */
         <>
-          {/* Leading icon: running / unread, falling back to the standard
-              chat-bubble glyph for every session. Subagent child rows carry
-              the robot glyph instead of the chat bubble. */}
+          {cloud && <AtelierIcon kind={isSubagentChild ? "cloudAgent" : "cloud"} size={14} className="session-item-glyph"
+            aria-label={t("sidebar.cloudSession")} role="img" style={{ flexShrink: 0, color: isSubagentChild ? "var(--accent)" : "var(--text-dim)" }} />}
+          {/* Cloud identity remains visible beside the existing activity or fork glyph. */}
           {isRunning ? (
             <RunningSessionIndicator />
           ) : isUnread ? (
             <UnreadSessionIndicator />
-          ) : isSubagentChild ? (
-            <AtelierIcon kind="agent" size={12} style={{ flexShrink: 0, color: "var(--accent)" }} />
+          ) : isSubagentChild && !cloud ? (
+            <AtelierIcon kind={agentMark(session.cwd)} size={12} style={{ flexShrink: 0, color: "var(--accent)" }} />
           ) : isFork ? (
             <AtelierIcon
               kind="fork"
@@ -3046,9 +3054,9 @@ function SessionItem({
               role="img"
               style={{ flexShrink: 0, color: "var(--text-dim)" }}
             />
-          ) : (
+          ) : !cloud ? (
             <AtelierIcon kind="chat" size={14} className="session-item-glyph" style={{ flexShrink: 0, color: "var(--text-dim)" }} />
-          )}
+          ) : null}
           <span
             className="session-item-title"
             title={[
@@ -3089,7 +3097,7 @@ function SessionItem({
               aria-label={t(collapsed ? "sidebar.expandSubagentsCount" : "sidebar.collapseSubagentsCount", { count: childCount })}
               aria-expanded={!collapsed}
             >
-              <AtelierIcon kind="agent" size={11} className="session-item-children-glyph" />
+              <AtelierIcon kind={agentMark(session.cwd)} size={11} className="session-item-children-glyph" />
               <span className="session-item-children-count">{childCount}</span>
               <AtelierIcon kind="down" size={10} className="session-item-children-chevron" />
             </button>

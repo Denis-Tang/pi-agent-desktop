@@ -55,7 +55,7 @@ test("archived projects sit in a folded Archive group and need a restore before 
   assert.match(source, /if \(archivedProjectRoots\.has\(projectRoot\)\) \{\s*appNotify\.info\([^;]*sidebar\.projectArchivedNewSession[\s\S]*?return;/);
   // The archived row has no "+" and opens the restore menu, from "…" or a right-click.
   assert.match(source, /\{!archived && \(\s*<button[\s\S]*?handleNewSession\(group\.projectRoot\)/);
-  assert.match(source, /onContextMenu=\{\(e\) => openProjectMenu\(e, group\.projectRoot, archived\)\}/);
+  assert.match(source, /onContextMenu=\{cloudGroup \? undefined : \(e\) => openProjectMenu\(e, group\.projectRoot, archived\)\}/);
   assert.match(source, /onRestore=\{\(\) => restoreProject\(projectMenu\.root\)\}/);
   // The group sits after the project list and unfolds for a search.
   assert.match(source, /activeProjects\.map\(\(group\) => renderProjectGroup\(group\)\)\)\}\s*\{!projectsSectionFolded && archivedProjects\.length > 0 && \(\s*<ArchivedProjectsSection/);
@@ -113,7 +113,7 @@ test("does not persist an unchanged fallback title ending in whitespace", () => 
 });
 
 test("offers the downstream context-menu hook only on a normal session row", () => {
-  assert.match(sessionItemSource, /const handleContextMenu[\s\S]*?dispatchSessionRowContextMenu\(\{/);
+  assert.match(sessionItemSource, /const handleContextMenu[\s\S]*?const handled = !cloud && dispatchSessionRowContextMenu\(\{/);
   assert.match(
     sessionItemSource,
     /onContextMenu=\{confirmDelete \|\| renaming \? undefined : handleContextMenu\}/,
@@ -153,7 +153,7 @@ test("Chats sit beside Projects and never enter project grouping", () => {
   assert.match(source, /const allChatFamilies = listSessionFamilies\(chatSessions\)/);
   assert.match(source, /const sessionFamilies = listSessionFamilies\(projectSessions\)/);
   assert.match(source, /groupByProject\(projectSessions,/);
-  assert.match(source, /getRecentProjects\(allSessions\)/);
+  assert.match(source, /getRecentProjects\(allSessions\.filter\(\(session\) => !isCloudWorkspaceHint\(session\.cwd\)\)\)/);
   assert.match(source, /sidebar-project-tree-header sidebar-chats-header/);
   assert.match(source, /handleNewSession\(chatWorkspaceCwd \?\? undefined, "chat"\)/);
 });
@@ -284,7 +284,7 @@ test("a chat's row menu can continue it in a project", () => {
 });
 
 test("a chat cwd skips worktree lookup and stays out of project pickers", () => {
-  assert.match(source, /if \(!selectedCwd \|\| selectedCwdIsChat\) \{\s*setWorktreeState\(null\)/);
+  assert.match(source, /if \(!selectedCwd \|\| selectedCwdIsChat \|\| isCloudWorkspaceHint\(selectedCwd\)\) \{\s*setWorktreeState\(null\)/);
   assert.match(source, /const selectedProjectRoot = selectedProjectObject\?\.kind === "project"/);
   assert.match(source, /selectedCwd=\{selectedCwdProp && !isChatCwd\(selectedCwdProp\) \? selectedCwdProp : null\}/);
   assert.match(source, /if \(isChatCwd\(cwd\)\) return projectSelection\(cwd, cwd, "chat"\)/);
@@ -446,7 +446,7 @@ test("a project session's row menus offer Fork, which opens the copy (S4)", () =
   assert.match(fork, /handleSelectSessionFromList\(forked\);/);
   // Project rows only (chats own a folder), and only a family's top row.
   assert.equal((source.match(/onFork=\{forkSession\}/g) ?? []).length, 3);
-  assert.match(source, /onFork=\{depth === 0 \? onFork : undefined\}/);
+  assert.match(source, /onFork=\{depth === 0 && !isCloudWorkspaceHint\(node\.session\.cwd\) \? onFork : undefined\}/);
   assert.match(sessionItemSource, /\.\.\.\(onFork \? \[\{ label: t\("sidebar\.fork"\), onSelect: \(\) => onFork\(session\) \}\] : \[\]\),/);
   assert.match(sessionItemSource, /onClick=\{\(\) => \{ setMenuOpen\(false\); onFork\(session\); \}\}/);
 });

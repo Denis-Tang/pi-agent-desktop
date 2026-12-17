@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
+import { cloudControllerIssueLabel, cloudStatusChecks, isCloudStatus, type CloudStatus } from "@/lib/cloud-status";
 import { ChatConfirmDialog } from "./ChatConfirmDialog";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
 
@@ -18,8 +19,6 @@ interface ServerList {
   revision: string;
 }
 
-const checks = ["online", "worker", "vpn", "debian", "docker"] as const;
-type ServerStatus = Record<(typeof checks)[number], boolean>;
 type Draft = Pick<ServerConfig, "name" | "sshHost"> & { id?: string };
 type FieldErrors = Partial<Record<"name" | "sshHost", string>>;
 
@@ -50,7 +49,7 @@ function validateDraft(draft: Draft, servers: ServerConfig[]): FieldErrors {
 function ServerConnectionTest({ server, children }: { server: ServerConfig; children: ReactNode }) {
   const { t } = useI18n();
   const id = useId();
-  const [result, setResult] = useState<ServerStatus | "testing" | "error" | null>(null);
+  const [result, setResult] = useState<CloudStatus | "testing" | "error" | null>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
@@ -64,8 +63,8 @@ function ServerConnectionTest({ server, children }: { server: ServerConfig; chil
         headers, cache: "no-store", signal: controller.signal,
       });
       if (!response.ok) throw new Error("Test unavailable");
-      const status = await response.json() as ServerStatus | null;
-      if (!status || !checks.every(check => typeof status[check] === "boolean")) throw new Error("Invalid status");
+      const status: unknown = await response.json();
+      if (!isCloudStatus(status)) throw new Error("Invalid status");
       if (!controller.signal.aborted) setResult(status);
     } catch {
       if (!controller.signal.aborted) setResult("error");
@@ -74,6 +73,8 @@ function ServerConnectionTest({ server, children }: { server: ServerConfig; chil
     }
   };
 
+  const status = result && typeof result === "object" ? result : null;
+  const controllerIssue = cloudControllerIssueLabel(status?.controllerIssue);
   return (
     <>
       <div className="settings-action-group">
@@ -86,15 +87,16 @@ function ServerConnectionTest({ server, children }: { server: ServerConfig; chil
       {!server.enabled && <p id={id} className="settings-option-hint">{t("servers.testDisabled")}</p>}
       <div aria-live="polite" aria-busy={result === "testing"}>
         {result === "error" && <p className="settings-general-error">{t("servers.testError")}</p>}
-        {result && typeof result === "object" && (
+        {controllerIssue && <p className="settings-general-error">{t(controllerIssue)}</p>}
+        {status && !controllerIssue && (
           <dl className="servers-settings-checks">
-            {checks.map(check => (
+            {cloudStatusChecks.map(check => (
               <div key={check}>
                 <dt>{t(`servers.status.${check}`)}</dt>
-                <dd data-available={result[check]}>{t(check === "online"
-                  ? result.online ? "servers.sshUp" : "servers.sshDown"
-                  : check === "vpn" ? result.vpn ? "servers.verified" : "servers.notVerified"
-                    : result[check] ? "servers.ready" : "servers.notReady")}</dd>
+                <dd data-available={status[check]}>{t(check === "online"
+                  ? status.online ? "servers.sshUp" : "servers.sshDown"
+                  : check === "vpn" ? status.vpn ? "servers.verified" : "servers.notVerified"
+                    : status[check] ? "servers.ready" : "servers.notReady")}</dd>
               </div>
             ))}
           </dl>

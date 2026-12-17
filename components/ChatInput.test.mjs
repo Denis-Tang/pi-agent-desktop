@@ -14,6 +14,8 @@ const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { ChatInput, ModelErrorBanner, ModelScopeWarningBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, cycleListIndex, filterModelOptions, getTopbarBoundary, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, replaceLinksWithMarkdown, shouldCompressImageFile, offersBuiltinSlashCommandWhileStreaming, submitsSlashCommandOnEnter} = await jiti.import("./ChatInput.tsx");
 
 const { isBareMcpCommand } = await jiti.import("@/lib/mcp-command.ts");
+const { cloudPromptTextError, cloudSwarmSubmissionError, isCloudSwarmBoardCommand, isCloudSwarmPrompt } = await jiti.import("@/lib/cloud-prompt.ts");
+const { MAX_ATTACHED_IMAGES, MAX_ATTACHED_IMAGE_BYTES } = await jiti.import("@/lib/image-attachments.ts");
 const { composeMessageWithAttachedFiles } = await jiti.import("@/lib/chat-attachments.ts");
 const { ModelSelector } = await jiti.import("./ModelSelector.tsx");
 const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("@/lib/draft-store");
@@ -139,6 +141,7 @@ test("follow-up shortcuts preserve newline, IME, mobile and completion behavior"
     ["available built-in commands take priority", { altKey: true }, { slashMenuOpen: true, slashQuery: "copy", value: "/copy", displayedSlashCommands: [{ name: "copy", source: "builtin", availableWhileStreaming: true }] }, "send"],
     ["pi's built-in /mcp submits at once, also while streaming", {}, { slashMenuOpen: true, slashQuery: "mcp", value: "/mcp", displayedSlashCommands: [{ name: "mcp", source: "extension", sourceInfo: { path: "builtin:mcp" } }] }, "send"],
     ["another extension's /mcp completes first", {}, { slashMenuOpen: true, slashQuery: "mcp", value: "/mcp", displayedSlashCommands: [{ name: "mcp", source: "extension", sourceInfo: { path: "/ext/mcp.ts" } }] }, "slash"],
+    ["/swarm completes without submitting a bare command", {}, { isStreaming: false, slashMenuOpen: true, slashQuery: "swarm", value: "/swarm", displayedSlashCommands: [{ name: "swarm", source: "builtin", requiresArguments: true }] }, "slash"],
     ["file completion takes priority", { altKey: true }, { atMenuOpen: true, atQuery: {} }, "file"],
     ["history selection takes priority", { altKey: true }, { historyMenuOpen: true }, "history"],
     ["Ctrl+Enter mode: Enter inserts a newline", {}, { enterSendMode: "ctrlEnter", isStreaming: false }, "native"],
@@ -603,7 +606,7 @@ test("locks built-in command submission until it settles", async () => {
   callback.resolve({ handled: true });
   assert.equal(await first, true);
   assert.deepEqual(callback.pendingStates, [true, false]);
-  assert.match(sourceText, /<fieldset\s+disabled=\{builtinCommandPending\}\s+aria-busy=\{builtinCommandPending\}/);
+  assert.match(sourceText, /<fieldset\s+disabled=\{builtinCommandPending \|\| remoteStart\?\.sending\}\s+aria-busy=\{builtinCommandPending \|\| remoteStart\?\.sending\}/);
 });
 
 test("keeps only read-only built-ins available while a run is active", () => {
@@ -651,13 +654,18 @@ function chatInputCallback(name, context) {
   const source = ts.createSourceFile("ChatInput.tsx", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   function findCallback(node) {
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
-      return node.initializer.arguments[0];
+      return node.initializer.arguments[0].getText(source);
+    }
+    if (ts.isMethodDeclaration(node) && node.name.getText(source) === name) {
+      return `(${node.parameters.map(parameter => parameter.getText(source)).join(", ")}) => ${node.body.getText(source)}`;
     }
     return ts.forEachChild(node, findCallback);
   }
-  return new Script(ts.transpileModule(findCallback(source).getText(source), {
+  return new Script(ts.transpileModule(findCallback(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText).runInNewContext(context);
+  }).outputText).runInNewContext({ remoteStart: undefined, remoteTask: false, cloudPromptTextError,
+    cloudSwarmSubmissionError, isCloudSwarmBoardCommand, isCloudSwarmPrompt, openSwarmBoardFromInput: () => false,
+    imageReadsRef: { current: new Set() }, ...context });
 }
 
 test("while a run streams, a bare /mcp opens Settings or is queued as before", async () => {
@@ -948,6 +956,7 @@ test("handleSend sends exactly once and routes builtin commands through the pend
     let cleared = 0;
     let builtinCalls = 0;
     const handler = script.runInNewContext({
+      remoteStart: undefined, remoteTask: false, imageReadsRef: { current: new Set() },
       value, attachedImages, isStreaming: false, workspaceUnavailable,
       attachedFilesRef: { current: [] }, composeMessageWithAttachedFiles,
       onAudioUnlock() {},
@@ -995,7 +1004,7 @@ test("handleSend sends exactly once and routes builtin commands through the pend
 test("a missing workspace replaces the model error and disables Send", () => {
   const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
   assert.match(source, /workspaceUnavailable\s*\?\s*<WorkspaceUnavailableBanner[\s\S]*?:\s*<ModelErrorBanner error=\{modelError\} \/>/);
-  assert.match(source, /const canSend = canQueueStreamingMessage && !workspaceUnavailable;/);
+  assert.match(source, /const canSend = canQueueStreamingMessage && !workspaceUnavailable\b/);
   assert.match(source, /disabled=\{!showStop && \(!canSend/);
 });
 
@@ -1020,7 +1029,7 @@ test("chat-only composer keeps shell, file and session mentions out of the input
   assert.doesNotMatch(html, />Shell</);
 
   const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /const bashMode = !remoteTask && !chatOnly && attachedImages\.length === 0/);
+  assert.match(source, /const bashMode = !remoteTask && !remoteStart && !chatOnly && attachedImages\.length === 0/);
   assert.match(source, /if \(chatOnly \|\| remoteTask \|\| !cwd\) \{\s*setAtQuery\(null\)/);
   assert.match(source, /useSessionMentionPalette\(\{ cwd: chatOnly \|\| remoteTask \? null : cwd/);
   // The chat's rows (what it can do, its folder, the computer switch) come from ChatAccessRows.
@@ -1171,16 +1180,17 @@ test("reference submission is single-flight and preserves newer drafts", async (
   assert.equal(failed.sent.length, 1);
 });
 
-test("existing remote composer submits literal text without local session expansion or attachments", async () => {
+test("existing remote composer admits images and literal text but not local file injections or commands", async () => {
   const props = { onSend() {}, onAbort() {}, onAttachFiles() {}, cwd: "/repo" };
   const local = renderWithI18n(React.createElement(ChatInput, props));
   const remote = renderWithI18n(React.createElement(ChatInput, { ...props, remoteTask: true }));
   assert.match(local, /type="file"/);
   assert.match(local, /composer-attach-button/);
-  assert.doesNotMatch(remote, /type="file"|composer-attach-button/);
+  assert.match(remote, /type="file"[^>]*accept="image\/\*"/);
+  assert.match(remote, /composer-attach-button/);
 
-  const images = [];
-  const msg = 'use #"another session"';
+  const images = [{ data: "YWJj", mimeType: "image/png", previewUrl: "blob:fixture" }];
+  const msg = '/api/cloud uses @scope/pkg, @path, #"session" and D:/example/notes.txt';
   let cleared = 0;
   const sent = [];
   const state = {
@@ -1190,28 +1200,137 @@ test("existing remote composer submits literal text without local session expans
     attachmentClearVersionRef: { current: 0 }, valueRef: { current: msg },
     attachedImagesRef: { current: images }, attachedFilesRef: { current: [] },
     resolveSessionReferences() { assert.fail("must not fetch local session transcripts"); },
-    composeMessageWithAttachedFiles,
+    composeMessageWithAttachedFiles() { assert.fail("must not serialize local files"); },
+    modelSupportsImageInput, model: { provider: "p", modelId: "m" }, modelList: undefined,
     clearInput() { cleared += 1; },
   };
   const submit = chatInputCallback("submitResolvedMessage", state);
   const send = (text, attachments) => sent.push([text, attachments]);
-  await submit("  !echo local", images, send);
-  await submit("!!echo local", images, send, true);
-  await submit(msg, [{}], send);
+  for (const blocked of ["  !echo local", "!!echo local", '<referenced-session>', '<attached_file name="private.txt">',
+    "/swarm", "/swarm board", `/swarm ${"a".repeat(8001)}`]) {
+    await submit(blocked, images, send);
+    await submit(blocked, images, send, true);
+  }
   state.attachedFilesRef.current = [{ text: "a local attachment" }];
   await submit(msg, images, send);
+  await chatInputCallback("submitResolvedMessage", { ...state, attachedFilesRef: { current: [] },
+    modelList: [{ provider: "p", id: "m", input: ["text"] }] })(msg, images, send);
   assert.deepEqual(sent, []);
   assert.equal(cleared, 0);
   state.attachedFilesRef.current = [];
-  await submit(msg, images, send, true);
-  assert.deepEqual(sent, [[msg, undefined]]);
-  assert.equal(cleared, 1);
+  await submit(msg, images, send);
+  await submit("", images, send, true);
+  assert.deepEqual(sent, [[msg, images], ["", images]]);
+  assert.equal(cleared, 2);
 
-  const paste = chatInputCallback("handlePaste", { remoteTask: true });
-  paste({
-    get clipboardData() { assert.fail("must not read local attachment data"); },
-    preventDefault() { assert.fail("must keep native text paste"); },
+  const picture = new File(["fixture"], "pasted.png", { type: "image/png" });
+  const privateFile = new File(["local data"], "private.txt", { type: "text/plain" });
+  const pasted = [];
+  const paste = chatInputCallback("handlePaste", { remoteTask: true, compact: false,
+    processImageFiles: files => pasted.push(...files) });
+  const clipboard = (data, consumed) => {
+    let prevented = false;
+    paste({ clipboardData: { ...data, getData() { assert.fail("must not read local file metadata or transform text"); } },
+      preventDefault() { prevented = true; } });
+    assert.equal(prevented, consumed);
+  };
+  clipboard({ items: [{ kind: "file", type: picture.type, getAsFile: () => picture }] }, true);
+  clipboard({ files: [picture, privateFile] }, true);
+  clipboard({ items: [{ kind: "file", type: privateFile.type }], files: [privateFile] }, true);
+  clipboard({ items: [{ kind: "string", type: "text/plain" }] }, false);
+  assert.deepEqual(pasted, [picture, picture]);
+
+  // A WebView can ignore accept="image/*". The shared read path must still
+  // filter its selection by MIME, size and remaining attachment count.
+  const oversized = new File([Buffer.alloc(MAX_ATTACHED_IMAGE_BYTES + 1)], "large.png", { type: "image/png" });
+  const reads = [];
+  const appended = [];
+  const read = chatInputCallback("readImageFiles", {
+    compact: false, remoteTask: true, MAX_ATTACHED_IMAGES, MAX_ATTACHED_IMAGE_BYTES,
+    attachedImagesRef: { current: Array(MAX_ATTACHED_IMAGES - 1).fill(images[0]) },
+    pendingImageCountRef: { current: 0 }, attachmentClearVersionRef: { current: 0 },
+    draftKeyRef: { current: "remote" }, textareaRef: { current: {} },
+    async compressImageFile(file) { reads.push(file); return images[0]; },
+    URL: { createObjectURL: () => "blob:preview" }, appendAttachedImages: value => appended.push(...value),
   });
+  await read([privateFile, oversized, picture, picture]);
+  assert.deepEqual(reads, [picture]);
+  assert.deepEqual(appended.map(image => ({ ...image })), [{ ...images[0], previewUrl: "blob:preview" }]);
+
+  for (const [remoteTask, remoteStart] of [[true, undefined], [false, {}], [false, undefined]]) {
+    let draft = "";
+    const insertText = chatInputCallback("insertText", { remoteTask, remoteStart, textareaRef: { current: null },
+      setValue(update) { draft = update(draft); } });
+    insertText('@"private notes.txt"', "local-file");
+    assert.equal(draft, remoteTask || remoteStart ? "" : '@"private notes.txt"');
+    insertText("@path");
+    assert.ok(draft.endsWith("@path"));
+  }
+});
+
+test("an existing cloud session handles /swarm board before either send or the streaming queue", async () => {
+  const calls = { opens: 0, clears: 0 };
+  const context = {
+    value: "  /swarm board \n", remoteTask: true,
+    attachedImages: [], attachedImagesRef: { current: [] }, attachedFilesRef: { current: [] },
+    onOpenSwarmBoard() { calls.opens += 1; },
+    clearInput() { calls.clears += 1; },
+    onSend() { assert.fail("must not send the board command"); },
+    onFollowUp() { assert.fail("must not queue the board command"); },
+    submitResolvedMessage() { assert.fail("must handle the board command before cloud submission"); },
+  };
+  const board = chatInputCallback("openSwarmBoardFromInput", context);
+  assert.equal(board("/swarm board docs"), false);
+  await chatInputCallback("handleSend", { ...context, openSwarmBoardFromInput: board })();
+  await chatInputCallback("sendQueued", { ...context, openSwarmBoardFromInput: board })("followup");
+  assert.deepEqual(calls, { opens: 2, clears: 2 });
+});
+
+test("new remote task shares the image editor, not local files or commands", async () => {
+  const draftKey = "cloud-start-test";
+  const image = { data: "YWJj", mimeType: "image/png", previewUrl: "blob:fixture" };
+  setDraft(draftKey, { value: "preserved text", images: [image], files: [{ id: "file", text: "local secret", size: 12, name: "private.txt" }] });
+  try {
+    const html = renderWithI18n(React.createElement(ChatInput, { isStreaming: false, draftKey, onSend() {},
+      remoteStart: { controls: "remote controls", blocked: true, sending: false, sendLabel: "Send" } }));
+    assert.match(html, /class="chat-input-textarea"[^>]*>preserved text<\/textarea>/);
+    assert.match(html, /accept="image\/\*"/);
+    assert.match(html, /data:image\/png;base64,YWJj/);
+    assert.match(html, /data-action="send"[^>]*\bdisabled/);
+    assert.doesNotMatch(html, /private\.txt|local secret/);
+  } finally { clearDraft(draftKey); }
+
+  const dispatched = [];
+  const state = {
+    value: "", attachedImages: [image], attachedFilesRef: { current: [] },
+    remoteStart: { blocked: false, sending: false }, model: { provider: "p", modelId: "m" }, modelList: undefined,
+    modelSupportsImageInput, onAudioUnlock: undefined,
+    onSend: (text, images) => dispatched.push([text, images]),
+    runBuiltinCommand() { assert.fail("must not run local commands"); },
+    submitResolvedMessage() { assert.fail("must not resolve local context or clear optimistically"); },
+  };
+  for (const override of [
+    { remoteStart: { blocked: true } }, { remoteStart: { sending: true } },
+    { imageReadsRef: { current: new Set([Promise.resolve()]) } },
+    { value: "!local command" }, { value: "<referenced-session>" },
+    { modelList: [{ provider: "p", id: "m", input: ["text"] }] },
+  ]) await chatInputCallback("handleSend", { ...state, ...override })();
+  assert.deepEqual(dispatched, []);
+  await chatInputCallback("handleSend", state)();
+  const literal = '/api/cloud uses @scope/pkg, @path, #"session" and D:/example/notes.txt';
+  await chatInputCallback("handleSend", { ...state, value: literal })();
+  assert.deepEqual(dispatched, [["", [image]], [literal, [image]]]);
+
+  const pasted = [];
+  const paste = chatInputCallback("handlePaste", { remoteStart: {}, remoteTask: false, compact: false,
+    processImageFiles: files => pasted.push(...files) });
+  const file = new File(["fixture"], "pasted.png", { type: "image/png" });
+  let prevented = false;
+  paste({ clipboardData: { items: [{ type: file.type, getAsFile: () => file }] }, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(pasted, [file]);
+  paste({ clipboardData: { items: [{ type: "text/plain" }], getData() { assert.fail("must leave text to the editor"); } },
+    preventDefault() { assert.fail("must keep native text paste"); } });
 });
 
 test("the draft takes its text's direction (#1895)", () => {

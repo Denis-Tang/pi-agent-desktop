@@ -1,6 +1,11 @@
 import type { SVGProps } from "react";
 import { actionMarks } from "./AtelierActions";
 import { navigationMarks } from "./AtelierNavigation";
+import { isCloudWorkspaceHint } from "../lib/cloud-workspace-hint";
+
+export function agentMark(cwd?: string | null) {
+  return isCloudWorkspaceHint(cwd) ? "cloudAgent" : "agent";
+}
 
 const line = { fill: "none", stroke: "currentColor", strokeWidth: 1.65, strokeLinecap: "round", strokeLinejoin: "round" } as const;
 const marks = {

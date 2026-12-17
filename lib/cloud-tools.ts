@@ -330,7 +330,7 @@ PI_CLOUD_FILE_PY\n`;
       name: "bash", label: "bash", executionMode: "sequential",
       description: "Run a POSIX sh command on the phone's Debian task, starting in its repository. The worker limits execution to 180 seconds.",
       promptSnippet: "Execute POSIX sh commands in the remote Debian task repository",
-      parameters: Type.Object({ command: Type.String(), timeout: number("Seconds to wait (maximum 180); the remote command may continue until the worker's deadline", 1, 180) }),
+      parameters: Type.Object({ command: Type.String(), timeout: number("Seconds to wait (maximum 180), including time in the task queue; a dispatched command may continue until the worker's deadline", 1, 180) }),
       async execute(_id, { command, timeout }, signal) {
         if (timeout !== undefined) {
           const deadline = AbortSignal.timeout(timeout * 1000);

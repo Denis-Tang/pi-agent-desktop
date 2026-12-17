@@ -2,10 +2,11 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { sideChatTitle } from "@/lib/session-family";
+import { isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
 import { useI18n } from "@/hooks/useI18n";
 import type { SessionInfo, SubagentSessionStatus } from "@/lib/types";
 import { isImeComposing } from "@/lib/ime";
-import { AtelierIcon } from "./AtelierIcon";
+import { agentMark, AtelierIcon } from "./AtelierIcon";
 
 interface Props {
   rootSession: SessionInfo;
@@ -101,8 +102,9 @@ function AgentRow({
   const secondary = main
     ? sessionTitle(session)
     : `${side ? t("agentSwitcher.sideChat") : relation?.profile ?? t("agentSwitcher.subagent")} · ${formatRelativeTime(session.modified, locale)}`;
-  // Steer and Stop are the subagent route's; a side chat is driven from its own tab.
-  const controllable = !main && !side && running;
+  // Steer and Stop use the local subagent route, not the cloud task runtime.
+  const cloud = isCloudWorkspaceHint(session.cwd);
+  const controllable = !main && !side && !cloud && running;
 
   return (
     <div
@@ -139,7 +141,7 @@ function AgentRow({
       }}
     >
       <span style={{ width: 28, height: 28, display: "grid", placeItems: "center", color: main ? "var(--text-muted)" : "var(--accent)" }}>
-        <AtelierIcon kind={main ? "user" : side ? "chat" : "agent"} size={16} aria-hidden="true" />
+        <AtelierIcon kind={main ? (cloud ? "cloud" : "user") : side ? "chat" : agentMark(session.cwd)} size={16} aria-hidden="true" />
       </span>
       <span style={{ minWidth: 0 }}>
         <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--fs-caption)", fontWeight: selected ? 600 : 500 }} title={primary}>
@@ -188,7 +190,7 @@ function AgentRow({
             </button>
           </span>
         )}
-        {onNewSideChat && (
+        {!cloud && onNewSideChat && (
           <RowButton title={t("sideChat.new")} disabled={newSideChatPending} onClick={onNewSideChat}>
             <AtelierIcon kind="plus" size={15} aria-hidden="true" />
           </RowButton>

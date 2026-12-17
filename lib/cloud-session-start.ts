@@ -2,17 +2,22 @@ import { createHash } from "node:crypto";
 import { mkdirSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import lockfile from "proper-lockfile";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { replaceFileAtomicSync } from "./atomic-file";
+import { cloudPromptTextError, cloudSwarmSubmissionError } from "./cloud-prompt";
+import { validateAgentImages } from "./image-attachments";
+import type { CloudControllerIssue } from "./cloud-status";
 
 interface Target { serverId: string; repo: string; base: string; runtime: "debian" }
-interface Submission extends Target { requestId: string; message: string; provider: string; modelId: string; recover?: boolean }
+interface Submission extends Target { requestId: string; message: string; images?: ImageContent[]; provider: string; modelId: string; recover?: boolean }
 interface Binding { task: string; cwd: string }
 interface Runtime { sessionId: string; send: () => Promise<unknown> }
 interface Dependencies {
   agentDir: string;
   create: (target: Target) => Promise<Binding>;
   cwdForTask: (task: string) => string;
-  checkModel: (provider: string, modelId: string) => Promise<boolean>;
+  checkModel: (provider: string, modelId: string, requiresImage?: boolean) => Promise<boolean>;
+  checkController: () => Promise<CloudControllerIssue | undefined>;
   sessionState: (id: string, task: string) => Promise<"available" | "missing" | "busy">;
   resume: (task: string) => Promise<unknown>;
   open: (binding: Binding, input: Submission) => Promise<Runtime>;
@@ -28,17 +33,23 @@ function valid(input: unknown): input is Submission {
     && !/\/\.{1,2}$|\.git$/i.test(v.repo)
     && typeof v.base === "string" && !!v.base && v.base.length <= 255 && !/^[-/]|[\s\x00-\x1f]|\.\./.test(v.base)
     && [v.provider, v.modelId].every(v => typeof v === "string" && v.trim() && v.length <= 256)
-    && typeof v.message === "string" && !!v.message.trim() && v.message.length <= 200_000
-    && !/^\s*!|<referenced-session\b/i.test(v.message);
+    && typeof v.message === "string" && v.message.length <= 200_000;
 }
 
 // Keep only identifiers and a digest on disk. A retry must not start a second
 // checkout or silently send again after the HTTP response was lost.
 export async function startCloudSubmission(input: unknown, deps: Dependencies) {
   if (!valid(input)) return { status: 400, body: { error: "Invalid Debian submission" } };
+  const textError = cloudPromptTextError(input.message) ?? cloudSwarmSubmissionError(input.message);
+  if (textError) return { status: 400, body: { error: textError } };
+  const imageError = validateAgentImages(input.images);
+  if (imageError) return { status: 400, body: { error: imageError } };
+  if (!input.message.trim() && !input.images?.length) return { status: 400, body: { error: "Invalid Debian submission" } };
   const { serverId, repo, base, runtime, requestId, provider, modelId, message } = input;
+  const images = input.images?.map(({ data, mimeType }): ImageContent => ({ type: "image", data, mimeType }));
   const target = { serverId, repo, base, runtime };
-  const digest = createHash("sha256").update(JSON.stringify([provider, modelId, message])).digest("hex");
+  // Keep text-only receipts compatible; images contribute both their MIME type and bytes.
+  const digest = createHash("sha256").update(JSON.stringify([provider, modelId, message, ...(images?.length ? [images] : [])])).digest("hex");
   const dir = join(deps.agentDir, "pi-web", "cloud-submissions");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, `${requestId}.json`);
@@ -65,8 +76,13 @@ export async function startCloudSubmission(input: unknown, deps: Dependencies) {
       }
       if ((saved.pending || saved.sessionId) && input.recover !== true) return recover(binding.task);
     }
-    if (!await deps.checkModel(provider, modelId)) return { status: 400, body: { error: "Model unavailable for remote tasks" } };
+    if (!await deps.checkModel(provider, modelId, Boolean(images?.length))) return { status: 400, body: { error: images?.length
+      ? "Select an available model that supports images" : "Model unavailable for remote tasks" } };
     if (!binding) {
+      // A local setup error cannot have created a phone task. Leave no uncertain
+      // receipt, so restoring the controller lets the same submission proceed.
+      const controllerIssue = await deps.checkController();
+      if (controllerIssue) return { status: 503, body: { controllerIssue, error: "Windows Honor Cloud controller unavailable" } };
       save({});
       try { binding = await deps.create(target); }
       catch (error) {
@@ -81,7 +97,7 @@ export async function startCloudSubmission(input: unknown, deps: Dependencies) {
       await deps.resume(binding.task);
       save({ task: binding.task });
     }
-    const { sessionId, send } = await deps.open(binding, input);
+    const { sessionId, send } = await deps.open(binding, { ...input, images });
     save({ task: binding.task, sessionId, digest });
     try { await send(); } catch (error) {
       // session.send rejects only before prompt admission. Reuse the task on retry.

@@ -129,7 +129,10 @@ import type { PendingComposerMessage } from "./composer-queue-types";
 import { getCloudTask } from "./cloud-task";
 import { cloudCwdIdentity } from "./cloud-cwd";
 import { createCloudTools } from "./cloud-tools";
-import { assertCloudPromptText, assertCloudRpcCommand, createCloudAgentSession, createCloudSessionServices } from "./cloud-session-policy";
+import { assertCloudPromptText, assertCloudRpcCommand, CLOUD_SWARM_BOARD, CLOUD_SWARM_RUN, cloudSwarmFileTools, createCloudAgentSession, createCloudSessionServices } from "./cloud-session-policy";
+import { CloudSwarm } from "./cloud-swarm";
+import { cloudSwarmSubmissionError, cloudSwarmTask } from "./cloud-prompt";
+import { isCloudSwarmMember, openCloudSwarmMember } from "./cloud-swarm-member";
 
 // ============================================================================
 // Types
@@ -262,8 +265,12 @@ type WrapperMcpHost = Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pi
 
 type AgentSessionWrapperOptions = {
   exactSystemPrompt?: () => string;
-  /** A cloud task uses a fixed SDK loadout and never binds host extensions. */
+  /** A cloud task uses an isolated SDK loadout and never binds host extensions. */
   cloudTask?: string;
+  cloudSwarm?: CloudSwarm;
+  cloudSwarmMember?: boolean;
+  /** Keeps an idle live member available for its leader until the team ends. */
+  cloudSwarmMemberSignal?: AbortSignal;
   chatOnly?: boolean;
   /** A non-project chat. Chats reject tool commands, and shell commands unless unlocked. */
   chatWorkspace?: boolean;
@@ -513,6 +520,10 @@ export class AgentSessionWrapper {
   private blockingUiWaiters = new Set<() => void>();
   private readonly exactSystemPrompt?: () => string;
   private readonly cloudTask?: string;
+  private readonly cloudSwarm?: CloudSwarm;
+  private readonly cloudSwarmMember: boolean;
+  private readonly cloudSwarmMemberSignal?: AbortSignal;
+  private swarmPromptActive = false;
   /** What this session may reach; computed once at start (lib/session-policy.ts). */
   private readonly policy: SessionPolicy;
   private readonly chatFolder: boolean;
@@ -580,6 +591,9 @@ export class AgentSessionWrapper {
   ) {
     this.exactSystemPrompt = options.exactSystemPrompt;
     this.cloudTask = options.cloudTask;
+    this.cloudSwarm = options.cloudSwarm;
+    this.cloudSwarmMember = options.cloudSwarmMember === true;
+    this.cloudSwarmMemberSignal = options.cloudSwarmMemberSignal;
     this.policy = deriveSessionPolicy({
       chatOnly: options.chatOnly,
       chatWorkspace: options.chatWorkspace,
@@ -628,12 +642,36 @@ export class AgentSessionWrapper {
         // has not set isStreaming yet. Follow that promise as well as active runs.
         const duringCompaction = this.manualCompactionWork.size > 0 && !inner.isCompacting;
         // Initial, parked and outbox prompts share this last boundary before SDK admission.
-        const operation = task === undefined ? prompt(...args) : readCloudTaskBinding(task).then((binding) => {
+        const stop = this.extensionUiAbortController.signal;
+        const operation = task === undefined ? prompt(...args) : readCloudTaskBinding(task).then(async (binding) => {
           if (binding.paused) throw new Error("The cloud task is paused. Resume it before sending a message.");
           if (!this.isAlive()) throw new Error("The cloud task session has closed.");
+          this.cloudSwarmMemberSignal?.throwIfAborted();
           assertCloudPromptText(args[0]);
           const literalOptions = { ...args[1], expandPromptTemplates: false };
-          return prompt(args[0], literalOptions);
+          const swarmTask = cloudSwarmTask(args[0]);
+          if (this.swarmPromptActive) throw new Error("Wait for the cloud swarm to finish before sending another message.");
+          if (swarmTask === null) return prompt(args[0], literalOptions);
+          if (!this.cloudSwarm) throw new Error("Only a cloud leader can start a swarm.");
+          if (literalOptions.streamingBehavior || inner.isIdle === false || inner.isStreaming || inner.isCompacting) {
+            throw new Error("Send /swarm <task> as a new prompt while the cloud session is idle.");
+          }
+          stop.throwIfAborted();
+          const swarmSignal = this.cloudSwarm.begin(inner.sessionId, swarmTask, () => { void inner.abort().catch(() => undefined); });
+          const base = inner.getActiveToolNames();
+          const unsubscribe = inner.subscribe((event) => {
+            if (event.type === "agent_start" && swarmSignal.aborted) void inner.abort().catch(() => undefined);
+          });
+          this.swarmPromptActive = true;
+          try {
+            inner.setActiveToolsByName([...base, `remote_${CLOUD_SWARM_RUN}`, `remote_${CLOUD_SWARM_BOARD}`]);
+            await prompt(args[0], literalOptions);
+          } finally {
+            unsubscribe();
+            this.cloudSwarm.finish();
+            inner.setActiveToolsByName(base);
+            this.swarmPromptActive = false;
+          }
         });
         return duringCompaction ? this.trackManualCompactionWork(operation) : operation;
       };
@@ -1564,7 +1602,7 @@ export class AgentSessionWrapper {
       this.idleDeadlineAt = null;
       // A subagent run that waits for a slot (or its MCP servers) holds this SDK session and will
       // prompt it: disposing it now would leave that run on a dead session that records nothing (#1590).
-      if (!this.forceShutdownOnIdle && (this.isRunning() || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
+      if (!this.forceShutdownOnIdle && (this.isRunning() || this.cloudSwarmMemberSignal?.aborted === false || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
         sessionId: this.sessionId,
         sessionFile: this.sessionFile || undefined,
       }))) {
@@ -1651,7 +1689,7 @@ export class AgentSessionWrapper {
    * disk yet is never a candidate: shutting it down would lose it.
    */
   idleCapCandidate(now: number = Date.now()): IdleSessionCandidate | null {
-    if (!this.isAlive() || this.isRunning() || this.forceShutdownOnIdle) return null;
+    if (!this.isAlive() || this.isRunning() || this.forceShutdownOnIdle || this.cloudSwarmMemberSignal?.aborted === false) return null;
     if (this.listeners.size > 0 || this.pendingUiRequests.size > 0 || this.activeCustomUis.size > 0) return null;
     if (this.composerQueue.snapshot().length > 0) return null;
     if (now - this.lastUsedAt < IDLE_SESSION_CAP_GRACE_MS) return null;
@@ -1719,9 +1757,14 @@ export class AgentSessionWrapper {
     const type = command.type as string;
     const cloud = this.isCloudSession();
     if (cloud) {
-      assertCloudRpcCommand(type);
+      assertCloudRpcCommand(type, this.cloudSwarmMember);
       if (type === "prompt" || type === "steer" || type === "follow_up" || type === "queue_composer") {
         assertCloudPromptText(command.message);
+        const error = cloudSwarmSubmissionError(command.message as string);
+        if (error) throw new Error(error);
+        if (type !== "prompt" && cloudSwarmTask(command.message as string) !== null) {
+          throw new Error("Send /swarm <task> as a new prompt, not a queued message.");
+        }
       }
       if (type === "compact" && command.customInstructions !== undefined) {
         assertCloudPromptText(command.customInstructions);
@@ -1756,6 +1799,12 @@ export class AgentSessionWrapper {
       if (type === "prompt" || type === "steer" || type === "follow_up" || type === "queue_composer") {
         const imageError = validateAgentImages(command.images);
         if (imageError) throw new Error(imageError);
+        // Cloud prompts must not silently drop images when submitted to a text-only
+        // model (also rechecked when an outbox message eventually calls prompt).
+        if (cloud && Array.isArray(command.images) && command.images.length
+          && this.inner.model?.input && !this.inner.model.input.includes("image")) {
+          throw new Error("Select an available model that supports images");
+        }
       }
       // A session whose folder was deleted outside pi-web stays readable, but a
       // run there would reach the model only for its tools to fail (and `write`
@@ -1970,6 +2019,7 @@ export class AgentSessionWrapper {
         return null;
 
       case "abort": {
+        this.cloudSwarm?.cancel();
         this.composerQueue.pause();
         this.forceShutdownOnIdle = true;
         // Arm the forced cleanup now: the reset above ran before this flag,
@@ -2185,6 +2235,7 @@ export class AgentSessionWrapper {
       }
 
       case "compact": {
+        if (this.swarmPromptActive) throw new Error("Stop the cloud swarm before compacting.");
         try {
           return await this.withFinalIdleReset(() =>
             (this.compactWithoutContinuation ?? this.inner.compact.bind(this.inner))(command.customInstructions as string | undefined)
@@ -2259,10 +2310,10 @@ export class AgentSessionWrapper {
       case "get_tools": {
         // A hidden tool is withdrawn: pi ignores it when setting the active tools. A chat
         // never lists the coding tools it blocks.
-        const all: ToolInfo[] = this.inner.getAllTools().filter((t) => (
-          t.exposure !== "hidden" && !(this.chatWorkspace && chatBlockedToolNames(this.chatFolder).has(t.name))
-        ));
         const active = new Set<string>(this.inner.getActiveToolNames());
+        const all: ToolInfo[] = this.inner.getAllTools().filter((t) => (
+          (!cloud || active.has(t.name)) && t.exposure !== "hidden" && !(this.chatWorkspace && chatBlockedToolNames(this.chatFolder).has(t.name))
+        ));
         // The definition's description is not always what the model gets: `prepareLoadout`
         // hooks rewrite the declared ones (codemode lists its nested tools and the MCP types).
         const declared = new Map((this.inner.agent.state?.tools ?? []).map((t) => [t.name, t.description]));
@@ -2441,6 +2492,7 @@ export class AgentSessionWrapper {
   destroy(): void {
     if (!this._alive) return;
     this._alive = false;
+    this.cloudSwarm?.cancel();
     this.composerQueue.dispose();
     this.closingAt ??= Date.now();
     this.disposeMcpHost();
@@ -2506,6 +2558,7 @@ export class AgentSessionWrapper {
     // Closing starts before the first await, so a request that arrives while
     // extensions shut down starts a fresh wrapper instead of prompting this one.
     this.closing = true;
+    this.cloudSwarm?.cancel();
     this.closingAt ??= Date.now();
 
     this.shutdownPromise = (async () => {
@@ -4125,6 +4178,7 @@ export async function startRpcSession(
     ? undefined
     : validateSessionToolSelection(options.toolNames);
   const sessionEntries = sessionManager.getEntries() as unknown as SessionEntry[];
+  const cloudMember = isCloudSwarmMember(sessionEntries, cloudTask);
   const chatWorkspace = isChatWorkspacePath(sessionCwd) && !cloud;
   const chatFolder = !cloud && isChatFolderPath(sessionCwd);
   if (chatWorkspace) await ensureChatCwd(sessionCwd);
@@ -4223,7 +4277,7 @@ export async function startRpcSession(
     // Trusted only by the folder's decision, as `syncProjectTrust()` reads it: created trusted
     // by default, a session that resolves no trust on load (a subagent that loads no
     // resources, Chat only) read the project settings of a folder never trusted.
-    const cloudServices = cloud ? await createCloudSessionServices(sessionCwd, agentDir) : undefined;
+    const cloudServices = cloud ? await createCloudSessionServices(sessionCwd, agentDir, cloudMember ? {} : undefined) : undefined;
     const settingsManager = cloudServices?.settingsManager ?? SettingsManager.create(sessionCwd, agentDir, {
       projectTrusted: getProjectTrustStatus(sessionCwd, agentDir).trusted,
     });
@@ -4459,8 +4513,26 @@ export async function startRpcSession(
       ...(initial?.thinkingLevel ? { thinkingLevel: initial.thinkingLevel } : {}),
       ...(scope.scopedModels.length > 0 ? { scopedModels: [...scope.scopedModels] } : {}),
     };
-    const { session: inner, modelFallbackMessage } = cloudTask !== undefined
-      ? await createCloudAgentSession(sessionOptions, createCloudTools(cloudTask))
+    const cloudSwarm = cloudTask === undefined || cloudMember
+      ? undefined
+      : new CloudSwarm((member): ReturnType<typeof openCloudSwarmMember> => openCloudSwarmMember(inner, cloudTask, member, (child, signal) => {
+          const childWrapper = new AgentSessionWrapper(child, {
+            cloudTask,
+            cloudSwarmMember: true,
+            cloudSwarmMemberSignal: signal,
+            suppressCompletionNotifications: true,
+          });
+          registerRpcWrapper(childWrapper);
+          return {
+            close: () => childWrapper.shutdown(),
+            changed: () => { invalidateSessionListCache(); notifyRunningChange(); },
+          };
+        }));
+    const cloudBridge = cloudTask !== undefined ? createCloudTools(cloudTask) : undefined;
+    const { session: inner, modelFallbackMessage } = cloudBridge
+      ? await createCloudAgentSession(sessionOptions,
+          cloudMember ? cloudSwarmFileTools(cloudBridge) : [...cloudBridge, ...cloudSwarm!.tools()],
+          cloudMember ? [] : [`remote_${CLOUD_SWARM_RUN}`, `remote_${CLOUD_SWARM_BOARD}`])
       : await createAgentSessionFromServices({
           ...sessionOptions,
           ...(subagentResources
@@ -4534,6 +4606,8 @@ export async function startRpcSession(
     const wrapper = new AgentSessionWrapper(inner, {
       exactSystemPrompt,
       cloudTask,
+      cloudSwarm,
+      cloudSwarmMember: cloudMember,
       chatOnly,
       chatWorkspace,
       chatFolder,
@@ -4556,7 +4630,7 @@ export async function startRpcSession(
           console.error("[pi-web] failed to send attention push:", error instanceof Error ? error.message : error);
         });
       },
-      suppressCompletionNotifications: Boolean(subagentResources) || isSideChat,
+      suppressCompletionNotifications: Boolean(subagentResources) || isSideChat || cloudMember,
       ...(subagentResources
         ? { onDirectTurnSettled: (aborted: boolean) => SUBAGENT_CONTROLLER.settleDirectTurn(inner.sessionId, aborted) }
         : {}),

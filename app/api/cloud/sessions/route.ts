@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isCloudRequest } from "@/lib/cloud-picker";
+import { honorControllerIssue } from "@/lib/cloud-servers";
 import { cloudTaskAction, cloudTaskCwd, cloudTaskForCwd, createCloudTask, getCloudTask } from "@/lib/cloud-task";
 import { checkCloudModel } from "@/lib/cloud-models";
 import { startCloudSubmission } from "@/lib/cloud-session-start";
@@ -16,6 +17,7 @@ export async function POST(req: Request) {
     create: createCloudTask,
     cwdForTask: cloudTaskCwd,
     checkModel: checkCloudModel,
+    checkController: honorControllerIssue,
     resume: task => cloudTaskAction(task, "resume"),
     async sessionState(id, task) {
       const live = getRpcSession(id);
@@ -29,7 +31,7 @@ export async function POST(req: Request) {
       if (!header || header.id !== id || cloudTaskForCwd(header.cwd) !== task) return "busy";
       return readLatestSessionEntryId(path) ? "available" : "missing";
     },
-    async open({ task, cwd }, { serverId, repo, base, provider, modelId, message }) {
+    async open({ task, cwd }, { serverId, repo, base, provider, modelId, message, images }) {
       const target = await getCloudTask(task);
       if (cloudTaskForCwd(cwd) !== task || target.serverId !== serverId || target.repo !== repo
         || target.base !== base || target.runtime !== "debian" || target.paused) throw new Error("Task unavailable");
@@ -40,7 +42,7 @@ export async function POST(req: Request) {
       return {
         sessionId: realSessionId,
         async send() {
-          await session.send({ type: "prompt", message });
+          await session.send({ type: "prompt", message, images });
           invalidateSessionListCache();
         },
       };

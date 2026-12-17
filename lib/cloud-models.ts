@@ -8,10 +8,11 @@ export function createCloudModelServices(agentDir = getAgentDir()) {
 }
 
 /** Check an explicit startup choice without applying the selector's enabledModels scope. */
-export async function checkCloudModel(provider: string, modelId: string): Promise<boolean> {
+export async function checkCloudModel(provider: string, modelId: string, requiresImage = false): Promise<boolean> {
   try {
     const { modelRuntime } = await createCloudModelServices();
-    return Boolean(modelRuntime.getModel(provider, modelId))
+    const model = modelRuntime.getModel(provider, modelId);
+    return Boolean(model && (!requiresImage || model.input.includes("image")))
       && (await modelRuntime.getAvailable(provider)).some((model) => model.id === modelId);
   } catch {
     return false;

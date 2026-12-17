@@ -22,6 +22,7 @@ export interface ContextUsage {
 export interface ModelLike {
   id: string;
   provider: string;
+  input?: readonly string[];
   /** Dollars per million tokens. */
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
 }

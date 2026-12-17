@@ -219,6 +219,8 @@ export interface UseAgentSessionOptions {
   sessionRunning?: boolean;
   newSessionCwd: string | null;
   newSessionDraftKey: string | null;
+  /** The fresh composer is changing work location, not abandoning its draft. */
+  keepNewDraftOnUnmount?: { current: boolean };
   /** Hidden model-only workspace: always no tools and no shell commands. */
   chatWorkspace?: boolean;
   /** A run ended; `aborted` when it was stopped rather than finished (pi's `agent_settled.aborted`). */
@@ -3230,7 +3232,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return () => {
       sessionHookMountedRef.current = false;
       const abandonedDraftKey = isNew ? newSessionDraftKey : null;
-      if (abandonedDraftKey) {
+      if (abandonedDraftKey && !opts.keepNewDraftOnUnmount?.current) {
         queueMicrotask(() => {
           if (!sessionHookMountedRef.current && !newSessionPromotedRef.current) {
             clearDraft(abandonedDraftKey);
