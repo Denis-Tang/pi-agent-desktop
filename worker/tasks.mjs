@@ -1,0 +1,207 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const runner = fileURLToPath(new URL('./run.mjs', import.meta.url));
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const repoName = /^(?=[a-z0-9-]{1,39}\/)[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i;
+const modelName = /^[^/\s\p{Cc}]+\/[^\s\p{Cc}]+$/u;
+const active = (state) => state === 'starting' || state === 'running';
+const starting = { state: 'starting', output: 'Preparing worker task…' };
+let bootId;
+
+function id(value, field) {
+  if (typeof value !== 'string' || !uuid.test(value) || value.length !== 36) throw new TaskError(`Invalid ${field}`);
+  return value;
+}
+
+function branch(value) {
+  return typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 255
+    && value !== 'HEAD' && value !== '@' && !value.startsWith('-') && !value.endsWith('.')
+    && !/[\p{Cc} ~^:?*\[\\]|\.\.|@\{/u.test(value)
+    && value.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
+function prompt(value) {
+  if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > 256 * 1024) {
+    throw new TaskError('Invalid prompt');
+  }
+  return value;
+}
+
+class TaskError extends Error {}
+
+// Both the RPC process and the detached runner use these helpers. Each file has
+// one writer at a time; readers see either the old or new complete snapshot.
+export function readTaskFile(path) {
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1) throw new TaskError('Invalid task state');
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+export function writeTaskFile(path, value) {
+  const temp = join(dirname(path), `.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function directory(path, create = false) {
+  if (create) {
+    try { mkdirSync(path, { mode: 0o700 }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+  try {
+    if (!lstatSync(path).isDirectory()) throw new TaskError('Invalid task directory');
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function identity(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  try {
+    if (process.platform === 'linux') {
+      bootId ??= readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      // comm may contain spaces and parentheses; starttime is stat field 22.
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (!['Z', 'X', 'x'].includes(fields[0]) && /^\d+$/.test(fields[19])) return `${bootId}:${fields[19]}`;
+      return undefined;
+    }
+    // Non-Linux development fallback, used for liveness only. Never signal a
+    // PID read from disk, on any platform.
+    process.kill(pid, 0);
+    return 'alive';
+  } catch (error) {
+    if (['ENOENT', 'ESRCH'].includes(error.code)) return undefined;
+    throw error;
+  }
+}
+
+function snapshot(dir, task) {
+  const { id, repo, base, branch, model, run } = task;
+  const runDir = join(dir, 'runs', run.key);
+  directory(runDir);
+  let progress = readTaskFile(join(runDir, 'progress.json')) ?? starting;
+  if (active(progress.state)) {
+    const stop = readTaskFile(join(runDir, 'stop.json'));
+    if (!run.identity || identity(run.pid) !== run.identity) {
+      // The child could have published its final state between reading progress
+      // and observing it exit. Never discard that result.
+      const latest = readTaskFile(join(runDir, 'progress.json')) ?? progress;
+      progress = !active(latest.state) ? latest : stop ? { state: 'stopped', output: 'Stopped.' }
+        : { state: 'failed', output: latest.output, error: 'The worker process was interrupted. Send a new message to continue if the checkout is ready.' };
+    } else if (stop) {
+      progress = { state: progress.state, output: 'Stopping…' };
+    }
+  }
+  return { id, repo, base, branch, model, state: progress.state, output: progress.output,
+    ...(progress.error ? { error: progress.error } : {}) };
+}
+
+function launch(root, dir, task, text, requestId) {
+  const key = randomUUID();
+  const runs = join(dir, 'runs');
+  directory(runs, true);
+  const runDir = join(runs, key);
+  mkdirSync(runDir, { mode: 0o700 });
+  writeTaskFile(join(runDir, 'request.json'), { prompt: text, initial: requestId === undefined });
+
+  const child = spawn(process.execPath, [runner, root, task.id, key], {
+    detached: true, stdio: 'ignore', windowsHide: true, cwd: root,
+    env: { ...process.env, NODE_OPTIONS: '', DO_NOT_TRACK: '1' },
+  });
+  child.on('error', () => {}); // A failed spawn has no process identity and is recorded below.
+  child.unref();
+  const run = { key, pid: child.pid, identity: identity(child.pid) };
+  if (!run.identity) writeTaskFile(join(runDir, 'progress.json'), {
+    state: 'failed', output: 'Worker task did not start.', error: 'Could not start the worker process.',
+  });
+  const next = { ...task, run, requests: requestId ? [...task.requests, requestId] : task.requests };
+  // This is the commit point. The child will not touch the workspace before it
+  // can see this exact run key. If the RPC dies before this write, a retry can
+  // safely launch a new child; after it, retries observe the committed run.
+  writeTaskFile(join(dir, 'task.json'), next);
+  return snapshot(dir, next);
+}
+
+// The RPC caller serializes task mutations (including Git RPCs) by task id
+// using flock. The runner never writes task.json and needs no RPC lock.
+export async function tasks(root, req) {
+  try {
+    if (typeof root !== 'string' || !isAbsolute(root)) throw new TaskError('Invalid worker root');
+    root = resolve(root);
+    if (!req || !['start', 'status', 'send', 'stop', 'list'].includes(req.action)) {
+      throw new TaskError('Invalid task action');
+    }
+    const store = join(root, 'tasks');
+    if (req.action === 'list') {
+      if (!directory(root) || !directory(store)) return { tasks: [] };
+      const results = [];
+      for (const entry of readdirSync(store, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !uuid.test(entry.name) || entry.name.length !== 36) continue;
+        const dir = join(store, entry.name);
+        const task = readTaskFile(join(dir, 'task.json'));
+        if (task) results.push(snapshot(dir, task));
+      }
+      return { tasks: results };
+    }
+
+    const taskId = id(req.id, 'task ID');
+    if (req.action === 'start') mkdirSync(root, { recursive: true, mode: 0o700 });
+    if (!directory(root) || !directory(store, req.action === 'start')) throw new TaskError('Unknown task');
+    const dir = join(store, taskId);
+    if (req.action === 'start') {
+      const { repo, base, model } = req;
+      const selected = req.branch === undefined ? base : req.branch;
+      if (typeof repo !== 'string' || !repoName.test(repo) || /\.git$/i.test(repo) || /\s/.test(repo)) {
+        throw new TaskError('Invalid repository');
+      }
+      if (!branch(base) || !branch(selected)) throw new TaskError('Invalid branch');
+      if (typeof model !== 'string' || model.length > 256 || !modelName.test(model) || /\s/.test(model)) {
+        throw new TaskError('Invalid model');
+      }
+      const text = prompt(req.prompt);
+      directory(dir, true);
+      const existing = readTaskFile(join(dir, 'task.json'));
+      if (existing) return snapshot(dir, existing);
+      return launch(root, dir, { id: taskId, repo, base, branch: selected, model, requests: [] }, text);
+    }
+
+    const task = directory(dir) && readTaskFile(join(dir, 'task.json'));
+    if (!task) throw new TaskError('Unknown task');
+    const current = snapshot(dir, task);
+    if (req.action === 'status') return current;
+    if (req.action === 'stop') {
+      if (!active(current.state)) return current;
+      const runDir = join(dir, 'runs', task.run.key);
+      writeTaskFile(join(runDir, 'stop.json'), true);
+      return snapshot(dir, task);
+    }
+
+    const requestId = id(req.requestId, 'request ID');
+    if (task.requests.includes(requestId)) return current;
+    const text = prompt(req.prompt);
+    if (active(current.state)) throw new TaskError('Task is still active');
+    if (!readTaskFile(join(dir, 'checkout.json')) || !directory(join(dir, 'repo'))) {
+      throw new TaskError('Task checkout is not ready');
+    }
+    return launch(root, dir, task, text, requestId);
+  } catch (error) {
+    if (error instanceof TaskError) throw error;
+    throw new TaskError('Could not access worker task storage');
+  }
+}

@@ -1,0 +1,256 @@
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { readTaskFile, writeTaskFile } from './tasks.mjs';
+
+const policy = 'Work locally in this checkout only. Never push, create or update a pull request, or merge through shell commands, scripts or HTTP. Only the separate, user-authorized Worker RPC may publish or merge changes. Never read or disclose credentials, tokens, authentication files or the host environment.';
+const credentialPath = /(?:^|[\\/\s=:\x22\x27])(?:auth\.json|hosts\.yml|credentials(?:\.json)?|\.git-credentials|\.netrc|\.npmrc|\.ssh|\.aws|\.gnupg|\.env(?:\.[\w.-]+)?)(?=$|[\\/\s:;|&\x22\x27])/i;
+const publishing = /\b(?:(?:gh|hub)(?:\.exe)?|git-(?:send-pack|credential[\w-]*))\b|\bgit(?:\.exe)?\b[^;&|\n]*\b(?:push|send-pack|request-pull|merge|pull|credential[\w-]*)\b|\bapi\.github\.com\b/i;
+const outputLimit = 24 * 1024;
+const tail = (text) => text.slice(-outputLimit);
+
+function present(path) {
+  try { return lstatSync(path); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+function checkFile(path) {
+  const stat = present(path);
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('Invalid Worker file');
+}
+
+function isWithin(parent, path) {
+  const rel = relative(parent, path);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function guardPath(repo, path) {
+  const denied = new Error('Use an ordinary, non-credential file inside the task checkout.');
+  if (typeof path !== 'string' || path.startsWith('~') || credentialPath.test(path)) throw denied;
+  const target = resolve(repo, path);
+  if (!isWithin(repo, target) || relative(repo, target).split(sep).includes('.git')) throw denied;
+  for (let part = target; part !== repo; part = dirname(part)) {
+    const stat = present(part);
+    if (!stat) continue; // New file; still check the existing parents.
+    // Don't allow symlinks (including dangling write targets), hard-linked
+    // files or devices to turn a repository file tool into a host file read.
+    if (part !== target ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) throw denied;
+    if (!isWithin(repo, realpathSync(part))) throw denied;
+  }
+  return target;
+}
+
+function scopedFileTool(tool, repo) {
+  return { ...tool, execute(callId, args, signal, onUpdate, ctx) {
+    return tool.execute(callId, { ...args, path: guardPath(repo, args.path) }, signal, onUpdate, ctx);
+  } };
+}
+
+function commandEnvironment(home) {
+  // Explicit allowlist: no provider API keys, GitHub/SSH credentials, BASH_ENV,
+  // proxy credentials or arbitrary SDK configuration in the tool subprocess.
+  const env = Object.fromEntries(['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'SystemRoot', 'PATHEXT']
+    .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
+  return { ...env, HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home, TERM: 'dumb',
+    XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'data'),
+    XDG_CACHE_HOME: join(home, 'cache'), GH_CONFIG_DIR: join(home, 'gh'),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '',
+    GIT_CONFIG_KEY_1: 'core.hooksPath', GIT_CONFIG_VALUE_1: join(home, 'no-hooks'),
+    GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '', GH_PROMPT_DISABLED: '1',
+  };
+}
+
+function shellHook(repo, env) {
+  return ({ command }) => {
+    // Guardrails for ordinary tool calls, not a parser or an OS sandbox.
+    // Arbitrary scripts still run as the worker UID; use trusted repositories.
+    const normalized = command.replaceAll(/[\\'\"]/g, '');
+    if (publishing.test(normalized) || credentialPath.test(command) || credentialPath.test(normalized)
+      || /(?:\/proc\/|\/sys\/|\/dev\/fd\/|\.git\/config\b|\.pi(?:-worker)?\/agent\b)/i.test(normalized)) {
+      throw new Error('Publishing, merging and accessing credentials are forbidden in the Worker shell.');
+    }
+    return { command, cwd: repo, env };
+  };
+}
+
+async function loadJob(taskDir, key) {
+  const path = join(taskDir, 'task.json');
+  // The RPC must atomically commit the run and its process identity before any
+  // checkout/model side effects. An orphan of a failed launch simply exits.
+  const deadline = Date.now() + 5_000;
+  do {
+    const task = readTaskFile(path);
+    if (task?.run?.key === key && task.run.pid === process.pid && task.run.identity) return task;
+    await delay(25);
+  } while (Date.now() < deadline);
+}
+
+async function run(root, id, key) {
+  const taskDir = join(root, 'tasks', id);
+  const runDir = join(taskDir, 'runs', key);
+  const task = await loadJob(taskDir, key);
+  if (!task) return;
+  const { prompt, initial } = readTaskFile(join(runDir, 'request.json'));
+  const repo = join(taskDir, 'repo');
+  const stopPath = join(runDir, 'stop.json');
+  const controller = new AbortController();
+  let session, runtime, home, unsubscribe;
+  let output = initial ? 'Checking out repository…' : 'Opening task conversation…';
+  let lastWritten = '';
+  let state = initial ? 'starting' : 'running';
+  let error = initial ? 'Repository checkout failed. Check the source branch and GitHub authorization.' : 'Could not reopen the task.';
+  const update = (updateState = state, detail) => {
+    if (updateState === state && output === lastWritten && !detail) return;
+    writeTaskFile(join(runDir, 'progress.json'), { state: updateState, output, ...(detail ? { error: detail } : {}) });
+    lastWritten = output;
+    state = updateState;
+  };
+  let stopping = false;
+  const checkStop = () => {
+    if (!stopping && readTaskFile(stopPath)) {
+      stopping = true;
+      controller.abort();
+    }
+    return stopping;
+  };
+  const stopIfAsked = () => {
+    checkStop();
+    controller.signal.throwIfAborted();
+  };
+  const onStop = () => { void session?.abort().catch(() => {}); };
+  controller.signal.addEventListener('abort', onStop, { once: true });
+  const poll = setInterval(() => {
+    try { if (!checkStop()) update(); }
+    catch {
+      error = 'Could not update task state.';
+      controller.abort();
+    }
+  }, 150);
+  let successful = false;
+  try {
+    stopIfAsked();
+    update();
+    if (initial) {
+      const { checkout } = await import('./git.mjs');
+      stopIfAsked();
+      const { repo: source, base, branch } = task;
+      await checkout(repo, { repo: source, base, ...(branch === base ? {} : { branch }), signal: controller.signal });
+      writeTaskFile(join(taskDir, 'checkout.json'), true);
+    }
+    stopIfAsked();
+    error = 'Could not initialize Pi. Check the Worker model and authorization.';
+    if (!lstatSync(repo).isDirectory()) throw new Error('Invalid checkout');
+    const agentDir = join(root, 'agent');
+    const authPath = join(agentDir, 'auth.json');
+    const modelsPath = join(agentDir, 'models.json');
+    const agentStat = present(agentDir);
+    if (agentStat && !agentStat.isDirectory()) throw new Error('Invalid Worker agent directory');
+    checkFile(authPath);
+    checkFile(modelsPath);
+    const sessionPath = join(taskDir, 'session.jsonl');
+    checkFile(sessionPath);
+    home = mkdtempSync(join(runDir, 'home-'));
+    // Checkout is the authorized Git RPC backend and runs before we drop its
+    // credential lookup environment. Pi and its tools use a throwaway HOME.
+    for (const key of Object.keys(process.env)) {
+      if (/^(?:GIT_|GH_|GITHUB_|SSH_|XDG_|BASH_ENV$|ENV$)/i.test(key)) delete process.env[key];
+    }
+    const toolEnv = commandEnvironment(home);
+    Object.assign(process.env, Object.fromEntries(['HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP',
+      'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'GH_CONFIG_DIR'].map(key => [key, toolEnv[key]])));
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    const sdk = await import('@earendil-works/pi-coding-agent');
+    runtime = await sdk.ModelRuntime.create({ authPath, modelsPath, refreshOnCreate: false,
+      allowModelNetwork: false, signal: controller.signal });
+    const split = task.model.indexOf('/');
+    const model = runtime.getModel(task.model.slice(0, split), task.model.slice(split + 1));
+    if (!model) {
+      error = 'The requested model is not available on this Worker.';
+      throw new Error('Unknown model');
+    }
+    stopIfAsked();
+    const extensions = { extensions: [], errors: [], runtime: sdk.createExtensionRuntime() };
+    // No discovery, reload, package install, extension factories or repo/user
+    // settings. In particular, local .pi and AGENTS files are not auto-loaded.
+    const resourceLoader = {
+      getExtensions: () => extensions,
+      getSkills: () => ({ skills: [], diagnostics: [] }),
+      getPrompts: () => ({ prompts: [], diagnostics: [] }),
+      getThemes: () => ({ themes: [], diagnostics: [] }),
+      getAgentsFiles: () => ({ agentsFiles: [] }),
+      getSystemPrompt: () => undefined,
+      getSystemPromptSource: () => undefined,
+      getAppendSystemPrompt: () => [policy],
+      getAppendSystemPromptSources: () => [],
+      extendResources() {},
+      async reload() {},
+    };
+    const cwd = realpathSync(repo);
+    const settingsManager = sdk.SettingsManager.inMemory({ cacheWarming: 'off' });
+    const sessionManager = sdk.SessionManager.open(sessionPath, taskDir, cwd);
+    ({ session } = await sdk.createAgentSession({ cwd, agentDir, modelRuntime: runtime, model,
+      sessionManager, settingsManager, resourceLoader, tools: ['read', 'edit', 'write', 'bash'],
+      customTools: [sdk.createReadToolDefinition, sdk.createEditToolDefinition, sdk.createWriteToolDefinition]
+        .map(create => scopedFileTool(create(cwd), cwd)).concat(sdk.createBashToolDefinition(cwd, {
+          exposeSessionEnvironment: false, spawnHook: shellHook(cwd, toolEnv),
+        })),
+    }));
+    let lastAssistant;
+    let streamingText = '';
+    unsubscribe = session.subscribe(event => {
+      if (event.type === 'agent_start' && controller.signal.aborted) queueMicrotask(onStop);
+      if (event.type === 'message_start' && event.message.role === 'assistant') streamingText = '';
+      if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
+        streamingText = tail(streamingText + event.assistantMessageEvent.delta);
+        output = streamingText;
+      }
+      if (event.type === 'message_end' && event.message.role === 'assistant') {
+        lastAssistant = event.message;
+        if (!['error', 'aborted'].includes(lastAssistant.stopReason)) {
+          const reply = lastAssistant.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+          if (reply.trim()) output = tail(reply);
+        }
+      }
+      if (event.type === 'tool_execution_start' && !streamingText) output = 'Running a repository tool…';
+    });
+    stopIfAsked();
+    output = 'Waiting for the model…';
+    update('running');
+    error = 'Pi could not complete this turn. Check Worker authorization and the model provider.';
+    await session.prompt(prompt, { expandPromptTemplates: false });
+    if (!lastAssistant || ['error', 'aborted'].includes(lastAssistant.stopReason)) throw new Error('No successful reply');
+    successful = true;
+    if (output === 'Waiting for the model…' || output === 'Running a repository tool…') output = 'Turn completed.';
+  } catch {
+    // Provider/Git errors can contain credentials, URLs, prompt text or host paths.
+    // The runner only publishes stable phase-level errors, never raw diagnostics.
+  } finally {
+    try {
+      unsubscribe?.();
+      session?.dispose();
+      if (runtime) await runtime.settleCredentialWrites();
+      if (home) rmSync(home, { recursive: true, force: true });
+    } catch {
+      successful = false;
+      error = 'Could not finish cleaning up the task runner.';
+    } finally {
+      clearInterval(poll);
+    }
+    if (checkStop()) {
+      output = 'Stopped.';
+      update('stopped');
+    } else {
+      update(successful ? 'completed' : 'failed', successful ? undefined : error);
+    }
+  }
+}
+
+process.umask(0o077);
+try {
+  const [root, id, key] = process.argv.slice(2);
+  await run(root, id, key);
+} catch {
+  // Access to storage or the runner itself failed; status detects a dead child.
+  process.exitCode = 1;
+}
