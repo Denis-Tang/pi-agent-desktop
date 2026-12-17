@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { cloudControllerIssueLabel, cloudStatusChecks, isCloudStatus, type CloudStatus } from "@/lib/cloud-status";
 import { ChatConfirmDialog } from "./ChatConfirmDialog";
+import { ServerWorkerControls } from "./ServerWorkerControls";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
 
 interface ServerConfig {
@@ -274,6 +275,7 @@ export function ServersSettings({ active }: { active: boolean }) {
                   <ConfigButton size="small" disabled={saving || editing} onClick={event => openEditor(event.currentTarget, server)}>{t("servers.edit")}</ConfigButton>
                   <ConfigButton variant="ghost" size="small" disabled={saving || editing} onClick={() => { setError(null); setRemove(server); }}>{t("servers.remove")}</ConfigButton>
                 </ServerConnectionTest>
+                {server.enabled && <ServerWorkerControls key={server.sshHost} serverId={server.id} disabled={saving || editing || remove !== null} />}
               </li>
             ))}
           </ul>)}
