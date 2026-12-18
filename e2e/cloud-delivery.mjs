@@ -86,7 +86,7 @@ try {
     };
     const skipped = ["too-large", "excluded", "limit", "unsupported"].map((reason) => ({ path: reason + ".mov", reason }));
     const skippedOnly = { ...manifest, id: "50000000-0000-4000-8000-000000000005", title: "未交付", items: [], skipped, skippedMore: 7 };
-    let cold = false, cached = [];
+    let cold = false, cached = [], sshIssue;
     const snapshot = { deliveries: [{ manifest, items }, { manifest: skippedOnly, items: {} }], syncing: false, offline: false, lastSyncedAt: manifest.createdAt };
     await page.route("**/*", async (route) => {
       const req = route.request();
@@ -103,6 +103,7 @@ try {
       if (pathname === "/api/cloud/worker") {
         const { action } = req.postDataJSON();
         worker.push(action);
+        if (sshIssue) return route.fulfill({ status: 502, json: { error: "SSH host key verification failed", sshIssue } });
         if (cold) return route.fulfill({ status: 503, json: { error: "Worker unavailable or busy. Check the task status before retrying." } });
         const data = { probe: { installed: true, github: false, authorized: true, models: [task.model] }, list: { tasks: [task] }, status: task };
         return route.fulfill({ json: data[action] });
@@ -259,6 +260,19 @@ try {
         await page.evaluate(value => localStorage.setItem("pi-locale", value), locale);
         await checkColdStart(message);
       }
+      // A host-key mismatch must read as a security warning, not as "offline".
+      sshIssue = "host-key";
+      await page.evaluate(() => localStorage.setItem("pi-locale", "zh-CN"));
+      await page.reload();
+      await workerPanel.locator(".worker-task-connection > button:enabled").waitFor();
+      await workerPanel.getByText("SSH 主机密钥验证失败，已停止连接。请核对服务器身份。").waitFor();
+      assert.deepEqual(await alerts.allTextContents(), [offlineMessage, "SSH 主机密钥验证失败，已停止连接。请核对服务器身份。"]);
+      // Styled as the panel's own error, like the offline notice above it.
+      const colors = await alerts.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).color));
+      assert.equal(colors[1], colors[0], "host-key alert must use the error colour");
+      await workerPanel.evaluate(el => el.scrollTop = 0);
+      await page.screenshot({ path: join(output, "host-key-warning.png") });
+      sshIssue = undefined;
     }
     await page.close();
     console.log("PASS", path);
