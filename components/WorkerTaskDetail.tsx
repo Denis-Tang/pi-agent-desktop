@@ -5,7 +5,7 @@ import { CloudDeliveries } from "./CloudDeliveries";
 import type { WorkerAction } from "./WorkerTaskPanel";
 import {
   requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRUrl, workerTaskActive,
-  type WorkerPR, type WorkerReview, type WorkerTask,
+  type WorkerError, type WorkerPR, type WorkerReview, type WorkerTask,
 } from "./worker-task-client";
 import type { WorkerTaskText } from "./worker-task-text";
 
@@ -26,14 +26,14 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
   const { id } = initial;
   const { busy, pending, run } = action;
   const [task, setTask] = useState(initial);
-  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<WorkerError | null>(null);
   const [statusVersion, refreshStatus] = useState(0);
   const [fresh, setFresh] = useState(false);
   const [followUp, setFollowUp] = useState("");
   const sendAttempt = useRef<{ prompt: string; requestId: string } | null>(null);
   const [review, setReview] = useState<WorkerReview>();
   const [pr, setPR] = useState<WorkerPR | null>();
-  const [prReadError, setPRReadError] = useState<string | null>(null);
+  const [prReadError, setPRReadError] = useState<WorkerError | null>(null);
   const [prVersion, refreshPR] = useState(0);
   const [mergeError, setMergeError] = useState<"workerTask.mergeBlocked" | "workerTask.prChanged" | null>(null);
   const [title, setTitle] = useState("");
@@ -188,7 +188,9 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
         updateTask(next);
       })}>{tr("workerTask.stop")}</button>}
     </div>
-    {statusError !== null && <p role="alert" className="worker-task-error">{statusError || tr("workerTask.readFailed")}</p>}
+    {!action.error?.transport && (statusError?.transport || (canPublish && prReadError?.transport)) &&
+      <p role="alert" className="worker-task-error">{tr("workerTask.unreachable")}</p>}
+    {statusError && !statusError.transport && <p role="alert" className="worker-task-error">{statusError.message || tr("workerTask.readFailed")}</p>}
     {task.error && <p role="alert" className="worker-task-error">{task.error}</p>}
     <h3>{tr("workerTask.output")}</h3>
     {task.output ? <pre className="worker-task-output" tabIndex={0} aria-label={tr("workerTask.output")}>{task.output}</pre> : <p>{tr("workerTask.noOutput")}</p>}
@@ -213,7 +215,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
         }}>{tr("workerTask.refreshPR")}</button>}
       </div>
       {mergeError && <p role="alert" className="worker-task-error">{tr(mergeError)}</p>}
-      {canPublish && (prReadError !== null ? <p role="alert" className="worker-task-error">{prReadError || tr("workerTask.readFailed")}</p>
+      {canPublish && (prReadError && !prReadError.transport ? <p role="alert" className="worker-task-error">{prReadError.message || tr("workerTask.readFailed")}</p>
         : pr === null ? <p>{tr("workerTask.prNone")}</p> : pr ? <div className="worker-task-form">
           <div className="worker-task-actions">
             {prUrl ? <a href={prUrl} target="_blank" rel="noreferrer">{tr("workerTask.prNumber", { number: pr.number })}</a> : <span>{tr("workerTask.prNumber", { number: pr.number })}</span>}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
 
-const { requestWorker, sameOpenWorkerPR, workerMergeIntent, workerPRUrl } = await createJiti(import.meta.url).import("./worker-task-client.ts");
+const { requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRUrl } = await createJiti(import.meta.url).import("./worker-task-client.ts");
 
 test("Worker recognizes only exact merge commands", () => {
   assert.deepEqual(workerMergeIntent("  /merge\n"), {});
@@ -43,4 +43,29 @@ test("Worker transport distinguishes HTTP failures, malformed responses and retu
   await assert.rejects(requestWorker("server-one", "status", { id: "task" }, signal), /SSH unavailable/);
   mock.mock.mockImplementation(async () => Response.json({ ...data, id: "different-task" }));
   await assert.rejects(requestWorker("server-one", "status", { id: "task" }, signal), { name: "Error" });
+});
+
+test("Worker UI classifies transport failures independently of the server's error text", async (t) => {
+  const controller = new AbortController();
+  const mock = t.mock.method(globalThis, "fetch");
+  const request = () => requestWorker("server-one", "probe", {}, controller.signal);
+  for (const status of [502, 503]) {
+    mock.mock.mockImplementation(async () => Response.json({ error: "Unavailable" }, { status }));
+    await assert.rejects(request(), error => workerErrorDetail(error).transport === "probe");
+  }
+  for (const failure of [new TypeError("Failed to fetch"), new DOMException("Timed out", "TimeoutError")]) {
+    mock.mock.mockImplementation(async () => { throw failure; });
+    await assert.rejects(request(), error => workerErrorDetail(error).transport === "probe");
+  }
+  controller.abort();
+  await assert.rejects(request(), { name: "AbortError" });
+});
+
+test("Worker UI keeps server errors and malformed responses separate from transport failures", async (t) => {
+  const mock = t.mock.method(globalThis, "fetch");
+  const request = () => requestWorker("server-one", "probe", {}, new AbortController().signal);
+  mock.mock.mockImplementation(async () => Response.json({ error: "Unavailable" }, { status: 409 }));
+  await assert.rejects(request(), error => workerErrorDetail(error).message === "Unavailable");
+  mock.mock.mockImplementation(async () => new Response("invalid JSON"));
+  await assert.rejects(request(), error => workerErrorDetail(error).message === "");
 });

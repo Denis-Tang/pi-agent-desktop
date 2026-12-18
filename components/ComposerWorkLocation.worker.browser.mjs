@@ -102,6 +102,13 @@ test("project composer enters Worker, recovers tasks, and publishes or merges on
           }
         }
       }
+      // Task details list their deliveries (P1): an empty, online listing and
+      // accepted sync/remember posts. Anything else under /api/cloud stays unexpected.
+      if (pathname === "/api/cloud/deliveries") {
+        if (request.method() === "POST") return route.fulfill({ json: { ok: true } });
+        const query = new URL(request.url()).searchParams;
+        return route.fulfill({ json: query.has("taskId") ? { deliveries: [], syncing: false, offline: false } : { tasks: [] } });
+      }
       if (pathname.startsWith("/api/cloud/") || pathname.startsWith("/api/agent/") && request.method() === "POST") unexpected.push(pathname);
       if (/\/events$/.test(pathname)) return route.fulfill({ contentType: "text/event-stream", body: "event: close\ndata: {}\n\n" });
       return route.fulfill({ json: { sessions: [], modelList: [], ids: [] } });

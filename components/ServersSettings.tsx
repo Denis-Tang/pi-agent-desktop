@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { cloudControllerIssueLabel, cloudStatusChecks, isCloudStatus, type CloudStatus } from "@/lib/cloud-status";
 import { ChatConfirmDialog } from "./ChatConfirmDialog";
-import { ServerWorkerControls } from "./ServerWorkerControls";
+import { connectionInfo, ConnectionNote, ServerWorkerControls, type ConnectionInfo } from "./ServerWorkerControls";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
 
 interface ServerConfig {
@@ -50,6 +50,7 @@ function validateDraft(draft: Draft, servers: ServerConfig[]): FieldErrors {
 function ServerConnectionTest({ server, children }: { server: ServerConfig; children: ReactNode }) {
   const { t } = useI18n();
   const id = useId();
+  const [connection, setConnection] = useState<ConnectionInfo | null>(null);
   const [result, setResult] = useState<CloudStatus | "testing" | "error" | null>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -59,7 +60,20 @@ function ServerConnectionTest({ server, children }: { server: ServerConfig; chil
     const controller = new AbortController();
     request.current = controller;
     setResult("testing");
+    setConnection(null);
     try {
+      // Worker SSH is independent of the legacy controller's readiness checks.
+      const probe = await fetch("/api/cloud/worker", {
+        method: "POST", cache: "no-store", signal: controller.signal,
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "probe", serverId: server.id }),
+      }).then(response => response.json()).then(connectionInfo).catch(() => null);
+      if (controller.signal.aborted) return;
+      setConnection(probe);
+      if (probe?.sshIssue) {
+        setResult(null);
+        return;
+      }
       const response = await fetch(`/api/cloud/status?server=${encodeURIComponent(server.id)}`, {
         headers, cache: "no-store", signal: controller.signal,
       });
@@ -87,6 +101,7 @@ function ServerConnectionTest({ server, children }: { server: ServerConfig; chil
       </div>
       {!server.enabled && <p id={id} className="settings-option-hint">{t("servers.testDisabled")}</p>}
       <div aria-live="polite" aria-busy={result === "testing"}>
+        <ConnectionNote info={connection} />
         {result === "error" && <p className="settings-general-error">{t("servers.testError")}</p>}
         {controllerIssue && <p className="settings-general-error">{t(controllerIssue)}</p>}
         {status && !controllerIssue && (

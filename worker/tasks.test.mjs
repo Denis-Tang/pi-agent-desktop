@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import fs from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { listDeliveries } from './deliver.mjs';
+import { readTaskFile, writeTaskFile } from './tasks.mjs';
 
 const exec = promisify(execFile);
 const fakeToken = 'this-is-only-a-fixture-api-key';
@@ -125,6 +128,32 @@ async function until(fn, expected, timeout = 15_000) {
 }
 
 const terminal = item => ['completed', 'failed', 'stopped'].includes(item.state);
+
+test('a status reader overlapping the first rename cannot lose the final task snapshot', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-worker-progress-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'progress.json');
+  const running = { state: 'running', output: 'Working' };
+  const done = { state: 'completed', output: 'Ready.' };
+  writeTaskFile(path, running);
+  const rename = fs.renameSync;
+  let first = true;
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    assert.deepEqual(readTaskFile(path), running);
+    if (!first) return rename(from, to);
+    first = false;
+    // Hold the same read handle as readFileSync across exactly one real rename.
+    const reader = fs.openSync(path, 'r');
+    try { rename(from, to); }
+    finally { fs.closeSync(reader); }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  writeTaskFile(path, done);
+  assert.equal(first, false);
+  assert.deepEqual(readTaskFile(path), done);
+  assert.deepEqual(fs.readdirSync(dir), ['progress.json']);
+});
 
 test('detached task survives RPC exit, streams and resumes one persistent SDK conversation', { timeout: 45_000 }, async (t) => {
   let finish;

@@ -2,6 +2,24 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton } from "./SettingsUi";
 
+export type ConnectionInfo = { sshIssue?: "host-key" | "missing-alias"; rediscoveredAddress?: string };
+
+export function connectionInfo(data: unknown): ConnectionInfo | null {
+  if (!data || typeof data !== "object") return null;
+  const { sshIssue, rediscoveredAddress } = data as Record<string, unknown>;
+  if (sshIssue === "host-key" || sshIssue === "missing-alias") return { sshIssue };
+  return typeof rediscoveredAddress === "string" ? { rediscoveredAddress } : null;
+}
+
+export function ConnectionNote({ info }: { info: ConnectionInfo | null }) {
+  const { t } = useI18n();
+  if (info?.sshIssue === "host-key") return <p role="alert" className="settings-general-error">{t("servers.hostKeyFailed")}</p>;
+  if (info?.sshIssue === "missing-alias") return <p className="settings-option-hint">{t("servers.hostKeyAliasHint")}</p>;
+  return info?.rediscoveredAddress
+    ? <p className="settings-option-hint">{t("servers.rediscovered", { address: info.rediscoveredAddress })}</p>
+    : null;
+}
+
 interface Authorization {
   authorized: boolean;
   models: string[];
@@ -49,6 +67,7 @@ export function ServerWorkerControls({ serverId, disabled }: { serverId: string;
   const id = useId();
   const request = useRef<AbortController | null>(null);
   const [pending, setPending] = useState<WorkerRequest["action"] | null>(null);
+  const [connection, setConnection] = useState<ConnectionInfo | null>(null);
   const [failed, setFailed] = useState<WorkerRequest["action"] | null>(null);
   const [status, setStatus] = useState<WorkerStatus | null>(null);
   const [login, setLogin] = useState<Login | null>(null);
@@ -61,6 +80,7 @@ export function ServerWorkerControls({ serverId, disabled }: { serverId: string;
     request.current = controller;
     setPending(body.action);
     setFailed(null);
+    setConnection(null);
     if (body.action === "authFinish") setCode("");
     try {
       const response = await fetch("/api/cloud/worker", {
@@ -68,9 +88,10 @@ export function ServerWorkerControls({ serverId, disabled }: { serverId: string;
         headers: { "X-Pi-Cloud": "status", "Content-Type": "application/json" },
         body: JSON.stringify({ serverId, ...body }),
       });
-      if (!response.ok) throw new Error();
       const data: unknown = await response.json();
       if (controller.signal.aborted) return;
+      setConnection(connectionInfo(data));
+      if (!response.ok) throw new Error();
       switch (body.action) {
         case "probe":
         case "install": {
@@ -128,7 +149,8 @@ export function ServerWorkerControls({ serverId, disabled }: { serverId: string;
         </div>
       </div>
       <div aria-live="polite" aria-busy={busy}>
-        {failed && <p role="alert" className="settings-general-error">{t(`servers.workerOps.error.${failed}`)}</p>}
+        <ConnectionNote info={connection} />
+        {failed && !connection?.sshIssue && <p role="alert" className="settings-general-error">{t(`servers.workerOps.error.${failed}`)}</p>}
         {status && (
           <dl className="servers-settings-checks">
             <div>
