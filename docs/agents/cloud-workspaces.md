@@ -112,6 +112,14 @@ P3 引入 `projects/` 时，`tasks/<id>` 作为旧任务继续可读；用户明
 - 新增 `workerReadStream()`：`spawn` 同样的 ssh 参数，stdin 写请求 JSON，先核对帧头的完整 `size`、`sha256` 与本地清单，不符立即中止并删除 `.part`，核对通过才写入目标文件句柄；支持 `AbortSignal`；不设总超时，改为空闲超时（60 秒没有数据就中止）。不取任务 `flock`，以免挡住「停止」。经 bridge 转发时，客户端提前关闭或出错，bridge 销毁子进程 stdout 并终止该子进程。
 - `validWorkerRequest()` 增加两个动作；`deliveryId` 必须是 UUID，`path` 必须是规范化的相对 POSIX 路径（无 `..`、无反斜杠、无盘符、无控制字符），`offset` 为非负安全整数。
 
+#### 局域网地址变化
+
+- 服务器仍只保存 SSH 别名。`lib/cloud-hosts.ts` 为 Worker 控制请求、安装和成果流优先选用上次验证的地址。仅当 SSH 以 255 退出、没有返回数据，且明确报告连接被拒、超时、路由不可达或握手前断开时才恢复。缓存地址失联先移除记录，再试原配置。认证失败、主机密钥异常、普通断线或收到部分结果后均停止，避免重放已经执行的操作。
+- 通过同一过滤环境运行 `ssh -G <别名>`。仅当 HostName 是与本机某个 IPv4 接口同 /24 的 RFC 1918 地址、Port 有效且设置了 HostKeyAlias 时允许改用其他地址。缓存也要重新满足这些条件且端口一致。域名、IPv6、其他网段和公网地址不查找。
+- 同一服务器的请求共用一次查找。Node 只尝试此 /24 的原端口，跳过本机、网络地址、广播地址和刚失败的地址。同时最多 16 个候选，TCP 超时 450 毫秒，整次查找约 15 秒（原 SSH 连接和最终 RPC 另计）。端口开放后，用原 SSH 别名和加固参数，仅覆盖 `-oHostName=<严格校验的 IPv4>`，先发只读 Worker probe。OpenSSH 必须按原 HostKeyAlias 验证已知密钥并成功登录。候选验证失败就跳过。
+- 验证成功后原子写入 `<AgentDir>/pi-web/cloud-hosts.json`，按 serverId 保存 `{ address, port, verifiedAt }`。每次 RPC 仍由 OpenSSH 严格验密钥，不改 SSH 配置或 known_hosts。设置页「测试连接」先探测 Worker，再检查旧任务助手等状态。Windows 的旧控制器仍独立管理连接。
+- `POST /api/cloud/worker` 在使用验证过的新地址时返回 `rediscoveredAddress`。HTTP 502 的 `sshIssue` 为 `host-key`（主机密钥验证失败）或 `missing-alias`（缺少 HostKeyAlias）时可显示对应提示。接口不返回 SSH 诊断原文。
+
 ### 5. 本机同步（`lib/cloud-delivery-sync.ts`）
 
 - 单飞：同一 `serverId:taskId` 同时只跑一次同步，已读到列表后到达的请求合并为本轮结束后的一次重新拉取；每台服务器同时只下载一个文件（手机带宽和 CPU 有限）。状态登记在 `globalThis.__piCloudDeliverySync`（与其他注册表一样，扛得住热重载）。

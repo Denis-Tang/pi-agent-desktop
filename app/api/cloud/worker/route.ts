@@ -1,7 +1,7 @@
 import { isCloudRequest } from "@/lib/cloud-picker";
 import { readServers } from "@/lib/cloud-servers";
 import { hasJsonContentType } from "@/lib/request-security";
-import { validWorkerRequest, workerSSH } from "@/lib/worker-ssh";
+import { HostIssue, validWorkerRequest, workerSSH } from "@/lib/worker-ssh";
 
 const reply = (value: unknown, status: number) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -22,7 +22,8 @@ export async function POST(req: Request) {
     if (!server) return reply({ error: "Enable and save the server first" }, 404);
     const result = await workerSSH(server.sshHost, body, req.signal);
     return reply(result, result.error && !result.id ? 409 : 200);
-  } catch {
+  } catch (error) {
+    if (error instanceof HostIssue) return reply({ error: error.message, sshIssue: error.issue }, 502);
     return reply({ error: body.action === "install" ? "Installation failed. Check SSH, Linux, Node >=22.19, npm, Git and flock." : "Worker unavailable or busy. Check the task status before retrying." }, 502);
   }
 }

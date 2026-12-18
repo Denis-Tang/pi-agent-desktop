@@ -2,54 +2,13 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, parse } from "node:path";
+import { isAbsolute, parse } from "node:path";
 import { promisify } from "node:util";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { cachedHost, serverPath, snapshot, sshOptions, sshText, type Server } from "./cloud-hosts.ts";
 import type { CloudControllerIssue, CloudStatus } from "./cloud-status";
 import { readGlobalSettings, updateGlobalSettings } from "./global-settings-file";
-import { sanitizeProjectCommandEnvironment } from "./project-command-env";
 
-interface Server {
-  id: string;
-  name: string;
-  sshHost: string;
-  enabled: boolean;
-}
-
-const serverPath = () => join(getAgentDir(), "pi-web", "cloud-servers.json");
-const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
-
-// Only an OpenSSH target name is stored. Keys, user, port and host-key aliases
-// belong to the user's SSH configuration, never the browser or a project file.
-export function parseServers(value: unknown): Server[] | null {
-  if (!Array.isArray(value) || value.length > 100) return null;
-  const ids = new Set<string>(), names = new Set<string>(), hosts = new Set<string>();
-  const servers: Server[] = [];
-  for (const row of value) {
-    if (!row || typeof row !== "object" || Object.keys(row).length !== 4) return null;
-    const { id, name, sshHost, enabled } = row;
-    if (typeof id !== "string" || !uuid.test(id) || ids.has(id)
-        || typeof name !== "string" || !name.trim() || name.length > 48 || /[\p{Cc}\p{Cf}]/u.test(name)
-        || typeof sshHost !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(sshHost)
-        || typeof enabled !== "boolean") return null;
-    const label = name.trim().toLowerCase(), host = sshHost.toLowerCase();
-    if (names.has(label) || hosts.has(host)) return null;
-    ids.add(id);
-    names.add(label);
-    hosts.add(host);
-    servers.push({ id, name: name.trim(), sshHost, enabled });
-  }
-  return servers;
-}
-
-function snapshot(file: Record<string, unknown>) {
-  if (!Object.keys(file).length) return { servers: [], revision: "0" };
-  const servers = parseServers(file.servers);
-  if (!servers || typeof file.revision !== "string" || !uuid.test(file.revision)) {
-    throw new Error("Invalid server settings");
-  }
-  return { servers, revision: file.revision };
-}
+export { parseServers } from "./cloud-hosts.ts";
 
 export function readServers() {
   return readGlobalSettings(serverPath(), snapshot);
@@ -178,12 +137,8 @@ export async function probeServer(id: string, signal: AbortSignal): Promise<Clou
     }
   }
   try {
-    const { stdout } = await run("ssh", [
-      "-T", "-n", "-oBatchMode=yes", "-oConnectTimeout=5", "-oStrictHostKeyChecking=yes",
-      "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oRemoteCommand=none",
-      "-oControlMaster=no", "-oControlPath=none", server.sshHost, command,
-    ], { cwd: homedir(), env: sanitizeProjectCommandEnvironment(process.env), signal,
-      windowsHide: true, timeout: 35000, maxBuffer: 1024 * 1024 });
+    const address = await cachedHost(server.sshHost, id, signal);
+    const stdout = await sshText(sshOptions(server.sshHost, command, address), "", 35000, signal);
     return parseProbe(stdout);
   } catch {
     return { online: false, ...unavailable };
