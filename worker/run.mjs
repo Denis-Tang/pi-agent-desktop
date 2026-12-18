@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DELIVER_TOOL_NAME, createDelivery, credentialPath, discoverOutputs, resolveDeclared } from './deliver.mjs';
 import { readTaskFile, writeTaskFile } from './tasks.mjs';
 import { createEventLog } from './events.mjs';
+import { prepareEnvironment } from './environment.mjs';
 
 const policy = `Work locally in this checkout only. Never push, create or update a pull request, or merge through shell commands, scripts or HTTP. Only the separate, user-authorized Worker RPC may publish or merge changes. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
 const publishing = /\b(?:(?:gh|hub)(?:\.exe)?|git-(?:send-pack|credential[\w-]*))\b|\bgit(?:\.exe)?\b[^;&|\n]*\b(?:push|send-pack|request-pull|merge|pull|credential[\w-]*)\b|\bapi\.github\.com\b/i;
@@ -68,6 +69,7 @@ function shellHook(repo, env) {
     // Arbitrary scripts still run as the worker UID; use trusted repositories.
     const normalized = command.replaceAll(/[\\'\"]/g, '');
     if (publishing.test(normalized) || credentialPath.test(command) || credentialPath.test(normalized)
+      || /\b(?:projects\/(?:[^/\s]+\/){1,2}project\.json\b|locks\/)/i.test(normalized)
       || /(?:\/proc\/|\/sys\/|\/dev\/fd\/|\.git\/config\b|\.pi(?:-worker)?\/agent\b)/i.test(normalized)) {
       throw new Error('Publishing, merging and accessing credentials are forbidden in the Worker shell.');
     }
@@ -117,7 +119,7 @@ async function loadJob(taskDir, key) {
   } while (Date.now() < deadline);
 }
 
-async function run(root, id, key) {
+export async function run(root, id, key) {
   const since = Date.now();
   const taskDir = join(root, 'tasks', id);
   const runDir = join(taskDir, 'runs', key);
@@ -171,11 +173,12 @@ async function run(root, id, key) {
     stopIfAsked();
     update();
     if (initial) {
-      const { checkout } = await import('./git.mjs');
+      const { checkout, checkoutStart } = await import('./git.mjs');
       stopIfAsked();
       const { repo: source, base, branch } = task;
       await checkout(repo, { repo: source, base, ...(branch === base ? {} : { branch }), signal: controller.signal });
-      writeTaskFile(join(taskDir, 'checkout.json'), true);
+      const { tree: startTree, head: startHead } = await checkoutStart(repo);
+      writeTaskFile(join(taskDir, 'checkout.json'), { startTree, startHead, setup: 'pending' });
     }
     stopIfAsked();
     error = 'Could not initialize Pi. Check the Worker model and authorization.';
@@ -183,12 +186,7 @@ async function run(root, id, key) {
     const agentDir = join(root, 'agent');
     const authPath = join(agentDir, 'auth.json');
     const modelsPath = join(agentDir, 'models.json');
-    const agentStat = present(agentDir);
-    if (agentStat && !agentStat.isDirectory()) throw new Error('Invalid Worker agent directory');
-    checkFile(authPath);
-    checkFile(modelsPath);
     const sessionPath = join(taskDir, 'session.jsonl');
-    checkFile(sessionPath);
     home = mkdtempSync(join(runDir, 'home-'));
     // Checkout is the authorized Git RPC backend and runs before we drop its
     // credential lookup environment. Pi and its tools use a throwaway HOME.
@@ -199,6 +197,21 @@ async function run(root, id, key) {
     Object.assign(process.env, Object.fromEntries(['HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP',
       'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'GH_CONFIG_DIR'].map(key => [key, toolEnv[key]])));
     process.env.PI_CODING_AGENT_DIR = agentDir;
+    const failure = await prepareEnvironment({ root, repo: task.repo, taskDir, runKey: key, env: toolEnv,
+      signal: controller.signal, onProgress() {
+        output = '正在准备环境…';
+        update('running');
+      } });
+    stopIfAsked();
+    const phase = failure === 'repo' ? 'repository install command' : 'project setup script';
+    const warning = failure ? `\n\nEnvironment setup failed (${phase}). Check and install what you need before continuing.` : '';
+    // Validate SDK inputs after setup, immediately before opening them.
+    if (!lstatSync(repo).isDirectory()) throw new Error('Invalid checkout');
+    const agentStat = present(agentDir);
+    if (agentStat && !agentStat.isDirectory()) throw new Error('Invalid Worker agent directory');
+    checkFile(authPath);
+    checkFile(modelsPath);
+    checkFile(sessionPath);
     const sdk = await import('@earendil-works/pi-coding-agent');
     runtime = await sdk.ModelRuntime.create({ authPath, modelsPath, refreshOnCreate: false,
       allowModelNetwork: false, signal: controller.signal });
@@ -258,7 +271,7 @@ async function run(root, id, key) {
     output = 'Waiting for the model…';
     update('running');
     error = 'Pi could not complete this turn. Check Worker authorization and the model provider.';
-    await session.prompt(prompt, { expandPromptTemplates: false,
+    await session.prompt(prompt + warning, { expandPromptTemplates: false,
       images: images?.map(image => ({ ...image, type: 'image' })) });
     if (!lastAssistant || ['error', 'aborted'].includes(lastAssistant.stopReason)) throw new Error('No successful reply');
     successful = true;

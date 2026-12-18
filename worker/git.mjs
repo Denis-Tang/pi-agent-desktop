@@ -168,6 +168,14 @@ export async function finishBlocker(dir, task, checkout) {
   if (saved.previous !== saved.commit || tree !== await revision(dir, saved.commit + '^{tree}')) return 'dirty';
 }
 
+/** The HEAD and full content tree a new checkout starts from (P3 finish rules). */
+export async function checkoutStart(dir) {
+  const head = await revision(dir, 'HEAD');
+  const tree = await contentTree(dir, head);
+  requireThat(oid(tree) && await revision(dir, 'HEAD') === head, 'stale_review');
+  return { head, tree };
+}
+
 async function snapshot(dir, spec, saved) {
   const head = await revision(dir, 'HEAD');
   const base = await revision(dir, `refs/remotes/origin/${target}`);
