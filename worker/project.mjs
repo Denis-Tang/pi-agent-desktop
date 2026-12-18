@@ -7,14 +7,20 @@
 // A cloud project is (server, GitHub repository). On the server it is
 //   projects/<owner>/<name>/
 //     project.json         { schema, repo, setup?, createdAt, updatedAt }
-//     mirror.git/          one shared clone; every session is a linked worktree of it
 //     environment/         persistent caches and tools, kept across sessions
-//       cache/<tool>/      npm, pnpm, yarn, pip, uv, go, playwright
+//       cache/<tool>/      npm, pnpm, yarn, corepack, pip, uv, go, playwright
 //       tools/             npm -g prefix, cargo, python user base, go, uv tools
 //       tools/bin/         on PATH for every run and setup script
-//     .lock                serializes mirror fetches and worktree add/remove (flock)
-// Sessions stay in tasks/<id>/ (P1/P2 layout, no migration); for a P3 session
-// tasks/<id>/repo is a linked worktree of the project's mirror.git.
+//   locks/projects/<owner>/<name>.lock   project lock, outside the deletable project dir
+// Sessions stay in tasks/<id>/ with their own full clone in repo/ (P1/P2 layout,
+// unchanged). A shared mirror + linked worktrees was reviewed and deferred: it
+// breaks P1 output discovery (.git must be a directory), lets one session's git
+// config reach the Worker's own git operations, and changes publish semantics.
+// It may come back once device measurements show cloning is the bottleneck.
+//
+// Trust: the agent, setup scripts and the Worker share one Unix user. The
+// guards here prevent mistakes; they are not a sandbox, and nothing isolates
+// one project from another. Use trusted repositories only (as since P1).
 import { join } from 'node:path';
 
 export const PROJECT_SCHEMA_VERSION = 1;
@@ -31,11 +37,12 @@ export const SETUP_TIMEOUT_MS = 30 * 60 * 1000;
 export const SETUP_LOG_TAIL_BYTES = 64 * 1024;
 
 /**
- * Worktrees kept per project. Creating a session beyond this finishes the
- * oldest idle sessions that are clean and whose work is on GitHub; never a
- * running, dirty or unpushed one.
+ * Unfinished session checkouts kept per project. Creating a session beyond
+ * this finishes the oldest idle sessions whose work is safe to remove (see
+ * validFinishRequest); never a running, dirty or unpushed one. If none
+ * qualifies the new session is still created.
  */
-export const MAX_PROJECT_WORKTREES = 20;
+export const MAX_PROJECT_CHECKOUTS = 20;
 
 /** Why a session's worktree cannot be removed without `force`. */
 export const FINISH_BLOCKERS = Object.freeze(['running', 'dirty', 'unpushed']);
@@ -62,6 +69,18 @@ export function projectDir(root, repo) {
 }
 
 /**
+ * The project lock, outside the project directory so deleting a project
+ * cannot leave two lock files. Lock order everywhere: project lock, then task
+ * locks; destructive project operations take task locks non-blocking and
+ * refuse when one is busy.
+ */
+export function projectLockPath(root, repo) {
+  const key = projectKey(repo);
+  if (!key) throw new Error('Invalid repository');
+  return join(root, 'locks', 'projects', key.owner, `${key.name}.lock`);
+}
+
+/**
  * Environment variables that point every package manager and tool installer of
  * a run (and of its setup script) at the project's persistent directories.
  * Only paths: credentials never enter the tool environment. HOME stays the
@@ -77,14 +96,15 @@ export function projectEnvironment(env) {
     npm_config_store_dir: cache('pnpm'),
     PNPM_HOME: join(tools, 'pnpm'),
     YARN_CACHE_FOLDER: cache('yarn'),
+    COREPACK_HOME: cache('corepack'),
     PIP_CACHE_DIR: cache('pip'),
     PYTHONUSERBASE: join(tools, 'python'), // pip install --user -> tools/python/bin
     UV_CACHE_DIR: cache('uv'),
     UV_TOOL_DIR: join(tools, 'uv'),
     UV_TOOL_BIN_DIR: join(tools, 'bin'),
     UV_PYTHON_INSTALL_DIR: join(tools, 'uv-python'),
+    // Not RUSTUP_HOME: pointing it here would hide an installed toolchain.
     CARGO_HOME: join(tools, 'cargo'),
-    RUSTUP_HOME: join(tools, 'rustup'),
     GOPATH: join(tools, 'go'),
     GOMODCACHE: cache('go-mod'),
     GOCACHE: cache('go-build'),
@@ -124,9 +144,12 @@ export function repoInstallCommand(text) {
 
 // --------------------------------------------------------------- requests
 
+// Validators check the fields they need and ignore others: the desktop's
+// transport adds routing fields such as serverId.
+
 /** `{action:'projects'}`: list projects with sizes and session counts. */
 export function validProjectsRequest(req) {
-  return isObject(req) && req.action === 'projects' && Object.keys(req).length === 1;
+  return isObject(req) && req.action === 'projects';
 }
 
 /** `{action:'projectSet', repo, setup}`: setup is a script or null to remove it. */
@@ -141,8 +164,9 @@ export function validClearCacheRequest(req) {
 }
 
 /**
- * `{action:'deleteProject', repo, confirm}`: removes mirror, environment and every
- * session worktree of the project (transcripts and deliveries stay). `confirm`
+ * `{action:'deleteProject', repo, confirm}`: force-finishes every unfinished
+ * session of the project (removing its checkout) and removes the project
+ * directory (environment and project.json); transcripts and deliveries stay. `confirm`
  * must repeat the repository exactly, typed by the user. Refused while any
  * session of the project runs.
  */
@@ -152,11 +176,16 @@ export function validDeleteProjectRequest(req) {
 }
 
 /**
- * `{action:'finish', id, force?}`: remove a session's worktree. Without force it
- * is refused with `{blocked: <FINISH_BLOCKERS item>}` unless the session is idle,
- * has no uncommitted changes and its work is on GitHub (published and pushed, or
- * merged). `force` (the user confirmed losing unpushed work) still refuses a
- * running session.
+ * `{action:'finish', id, force?}`: remove a session's checkout. Without force it
+ * is refused with `{blocked: <FINISH_BLOCKERS item>}` unless the session is idle
+ * and its content is safe to drop: the checkout's full content tree (tracked and
+ * untracked, not ignored; as in git.mjs snapshot()) equals the tree it started
+ * from, or the tree of the last publication commit confirmed pushed; the real
+ * index holds nothing that is neither in HEAD nor in that tree; and there are no
+ * unmerged paths. A merged PR alone never proves this ('dirty': published, then
+ * changed; 'unpushed': never published). Ignored files are discarded with the
+ * checkout (outputs were already packaged by P1). `force` (the user confirmed
+ * losing the changes) still refuses a running session.
  */
 export function validFinishRequest(req) {
   return isObject(req) && req.action === 'finish' && typeof req.id === 'string' && uuid.test(req.id)

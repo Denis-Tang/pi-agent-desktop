@@ -9,7 +9,7 @@ export const REPO_ENVIRONMENT_FILE = ".agents/environment.json";
 export const MAX_SETUP_SCRIPT_BYTES = 16 * 1024;
 export const SETUP_TIMEOUT_MS = 30 * 60 * 1000;
 export const SETUP_LOG_TAIL_BYTES = 64 * 1024;
-export const MAX_PROJECT_WORKTREES = 20;
+export const MAX_PROJECT_CHECKOUTS = 20;
 export const FINISH_BLOCKERS = Object.freeze(["running", "dirty", "unpushed"] as const);
 export type FinishBlocker = (typeof FINISH_BLOCKERS)[number];
 
@@ -42,9 +42,9 @@ export function validSetupScript(value: unknown): value is string {
 export interface WorkerProjectSummary {
   repo: string;
   setup: string | null;
-  /** The repository's .agents/environment.json declares an install command (at the mirror's default branch). */
-  repoInstall: boolean;
-  sizes: { mirror: number | null; environment: number | null; worktrees: number | null };
+  /** The newest session checkout's .agents/environment.json has a valid install command (null: no checkout to look at). */
+  repoInstall: boolean | null;
+  sizes: { environment: number | null; checkouts: number | null };
   sessions: { total: number; active: number; finished: number };
   updatedAt: string;
 }
@@ -55,7 +55,8 @@ export type WorkerFinishReply =
 
 /** Setup state of a session's latest run (in the task snapshot, P3). */
 export interface WorkerSetupState {
-  state: "running" | "done" | "failed" | "skipped";
-  /** Which phase failed or ran last: the repository install command or the project script. */
+  /** stopped/interrupted setups run again before the next turn; failed ones do not. */
+  state: "running" | "done" | "failed" | "stopped" | "interrupted" | "skipped";
+  /** The phase that failed, stopped or ran last: the repository install command or the project script. */
   phase?: "repo" | "project";
 }
