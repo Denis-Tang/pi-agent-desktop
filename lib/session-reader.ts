@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { closeSync, type Dirent, fstatSync, openSync, readSync, statSync } from "fs";
 import { open, readdir } from "fs/promises";
-import { isAbsolute, join, normalize as normalizePath, relative, resolve as resolvePath, sep } from "path";
+import { dirname, isAbsolute, join, normalize as normalizePath, relative, resolve as resolvePath, sep } from "path";
 import type { AgentMessage, ImageContent, SessionEntry, SessionHeader, SessionInfo, SessionContext } from "./types";
 import { normalizeToolCalls } from "./normalize";
 import { withoutMessageSignatures } from "./message-signatures";
@@ -302,8 +302,17 @@ function mapScannedSession(
 
 // A junction may have been retargeted since the last scan. Consumers such
 // as artifact search read these paths directly, including stale cache hits.
+// One real-path probe per session directory, not per session: the sidebar polls
+// this list, and a probe per row cost ~100 ms for ~370 sessions (2026-12-18).
 function localSessions<T extends { id: string; path: string }>(rows: T[]): T[] {
-  const blocked = (row: T) => parseWorkerSessionId(row.id) || isWorkerCloudPath(row.path);
+  const byDir = new Map<string, boolean>();
+  const blocked = (row: T) => {
+    if (parseWorkerSessionId(row.id)) return true;
+    const dir = dirname(row.path);
+    let hit = byDir.get(dir);
+    if (hit === undefined) byDir.set(dir, hit = isWorkerCloudPath(dir));
+    return hit;
+  };
   return rows.some(blocked) ? rows.filter(row => !blocked(row)) : rows;
 }
 

@@ -11,6 +11,7 @@ import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
+import { isWorkerCloudPath } from "./cloud-cwd";
 import { attachmentAwareTitle } from "./chat-attachments";
 import { userImageDisplayText, userMessageImageCount } from "./user-image-display";
 
@@ -292,6 +293,9 @@ async function enumerateSessionFiles(sessionsDir: string): Promise<string[]> {
 	const files: string[] = [];
 	for (const dir of dirs) {
 		const dirPath = join(sessionsDir, dir.name);
+		// A linked project dir must never lead the scanner into Worker mirrors
+		// (docs/agents/cloud-workspaces.md, P2): skip it before reading a file.
+		if (dir.isSymbolicLink() && isWorkerCloudPath(dirPath)) continue;
 		try {
 			for (const f of await readdir(dirPath)) {
 				if (f.endsWith(".jsonl")) files.push(join(dirPath, f));

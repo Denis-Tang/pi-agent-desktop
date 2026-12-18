@@ -118,7 +118,7 @@ export function snapshot(dir, task) {
       progress = { state: progress.state, output: 'Stopping…' };
     }
   }
-  return { id, repo, base, branch, model, state: progress.state, output: progress.output,
+  return { id, repo, base, branch, model, runKey: run.key, state: progress.state, output: progress.output,
     ...(progress.error ? { error: progress.error } : {}) };
 }
 
