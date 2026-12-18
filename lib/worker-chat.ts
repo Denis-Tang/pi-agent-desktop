@@ -8,8 +8,8 @@
 // local SDK id, its mirror never lives under the SDK sessions/ directory, every
 // entry point that takes a session id asks parseWorkerSessionId() first, and
 // every entry point that takes a session file path refuses <AgentDir>/pi-web/cloud.
-import { join } from "node:path";
-import { cloudRoot, isUuid, sessionDir } from "./cloud-delivery.ts";
+// Client-safe: no Node or SDK imports here (components use the ids and limits).
+// Server-only layout helpers live in lib/worker-chat-paths.ts.
 import type { AgentEventStreamSession } from "./agent-event-stream";
 import type { AgentEventLike } from "./agent-event-wire";
 
@@ -44,6 +44,9 @@ export interface WorkerSessionRef {
   serverId: string;
   taskId: string;
 }
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const isUuid = (value: unknown): value is string => typeof value === "string" && uuid.test(value);
 
 const workerIdPattern = /^worker\.([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 
@@ -80,34 +83,6 @@ export interface WorkerSessionInfo extends WorkerSessionRef {
   offline: boolean;
   /** The server's Worker is older than MIN_CHAT_WORKER_VERSION: only the P1 panel works. */
   workerOutdated?: boolean;
-}
-
-// ------------------------------------------------------------ local layout
-// <AgentDir>/pi-web/cloud/<serverId>/sessions/<taskId>/
-//   task.json          cached summary (P1, extended by P2 with title/updatedAt/lastRunKey)
-//   session.jsonl      byte mirror of the server's tasks/<taskId>/session.jsonl
-//   mirror.json        { size, sha256 } of the mirrored bytes, written after each append
-// <AgentDir>/pi-web/cloud/<serverId>/repos/<owner>/<repo>/
-//   empty directory, the display cwd that groups a repo's sessions in the sidebar.
-
-export function workerSessionMirrorPath(serverId: string, taskId: string): string {
-  return join(sessionDir(serverId, taskId), "session.jsonl");
-}
-
-export function workerMirrorStatePath(serverId: string, taskId: string): string {
-  return join(sessionDir(serverId, taskId), "mirror.json");
-}
-
-// Same grammar as worker/tasks.mjs `repoName` (plus its `.git` refusal).
-const repoName = /^(?=[a-z0-9-]{1,39}\/)([a-z0-9]+(?:-[a-z0-9]+)*)\/(?!\.{1,2}$)([a-z0-9_.-]{1,100})$/i;
-
-/** The sidebar project of a Worker session: one per server and repository. */
-export function workerProjectCwd(serverId: string, repo: string): string {
-  const match = repoName.exec(repo);
-  if (!isUuid(serverId) || !match || /\.git$/i.test(match[2])) {
-    throw new Error("Invalid worker project");
-  }
-  return join(cloudRoot(), serverId, "repos", match[1], match[2]);
 }
 
 /**
@@ -180,7 +155,6 @@ export type FollowFrame =
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
