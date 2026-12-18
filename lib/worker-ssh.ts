@@ -6,6 +6,8 @@ import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isSha256, isUuid, MAX_FILE_BYTES, relativeDeliveryPath } from "./cloud-delivery.ts";
 import { HostIssue, savedServerId, sshFailure, sshOptions, sshProcessOptions, sshText, withCloudHost } from "./cloud-hosts.ts";
+import { EVENT_MAX_BYTES, validHistoryRequest, validFollowRequest } from "../worker/chat.mjs";
+import { FOLLOW_IDLE_TIMEOUT_MS, parseFollowLine, parseHistoryHeader, type FollowFrame, type HistoryHeader } from "./worker-chat.ts";
 
 export { HostIssue };
 
@@ -13,18 +15,20 @@ const actions = new Set(["install", "probe", "authStart", "authFinish", "authSta
 const taskActions = new Set(["start", "send", "status", "stop", "diff", "pr", "prStatus", "merge"]);
 
 type ReadRequest = { action: "deliveryRead"; id: string; deliveryId: string; path: string; offset: number };
-export type WorkerRequest = { action: string; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number };
+export type WorkerRequest = { action: string; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number; images?: unknown; prompt?: string; requestId?: string };
 
 export function validWorkerRequest(data: unknown): data is WorkerRequest {
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
   const { action, id, deliveryId, path, offset, cursor } = data as WorkerRequest;
+  if (action === "history") return validHistoryRequest(data);
+  if (action === "follow") return validFollowRequest(data);
   if (action === "deliveries") return isUuid(id) && (cursor === undefined || typeof cursor === "string" && !!cursor);
   if (action === "deliveryRead") return isUuid(id) && isUuid(deliveryId) && !!relativeDeliveryPath(path)
     && typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0;
   return typeof action === "string" && actions.has(action) && (!taskActions.has(action) || isUuid(id));
 }
 
-const files = ["package.json", "package-lock.json", "main.mjs", "bridge.mjs", "tasks.mjs", "run.mjs", "git.mjs", "auth.mjs", "deliver.mjs"];
+const files = ["package.json", "package-lock.json", "main.mjs", "bridge.mjs", "tasks.mjs", "run.mjs", "git.mjs", "auth.mjs", "deliver.mjs", "chat.mjs", "events.mjs", "history.mjs", "follow.mjs"];
 async function installer() {
   const source = (name: string) => readFile(join(process.cwd(), "worker", name), "utf8");
   const bundle = Object.fromEntries(await Promise.all(files.map(async name => [name, await source(name)])));
@@ -47,7 +51,7 @@ function verifyHost(host: string) {
 
 export async function workerSSH(host: string, data: WorkerRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
   if (!validWorkerRequest(data)) throw Error("Invalid worker request");
-  if (data.action === "deliveryRead") throw Error("Binary worker request");
+  if (["deliveryRead", "history", "follow"].includes(data.action)) throw Error("Binary worker request");
   const install = data.action === "install";
   const command = install ? deploy : data.action === "probe" ? probe : taskActions.has(data.action)
     ? `umask 077; cd ${dir} || exit 1; ${entry}; exec flock -o -w 5 ${data.id}.lock node "$entry"` : rpc;
@@ -146,4 +150,121 @@ export async function workerReadStream(host: string, req: ReadRequest, sink: Wri
       clearTimeout(timer);
     }
   }
+}
+
+type StreamOptions = { signal?: AbortSignal; idleMs?: number; spawn?: typeof spawn };
+type HistoryReply = Exclude<HistoryHeader, { error: string }>;
+
+// Only retry address discovery before the first byte. Once streaming starts the
+// caller owns the cursor, and only it knows which bytes/events were committed.
+async function chatStream<T>(host: string, request: WorkerRequest, options: StreamOptions,
+  consume: (source: AsyncIterable<Buffer>, tick: () => void, signal: AbortSignal) => Promise<T>) {
+  const { signal, spawn: start = spawn, idleMs = 60_000 } = options;
+  if (!validWorkerRequest(request)) throw Error("Invalid worker request");
+  const id = savedServerId(host);
+  try {
+    const result = await withCloudHost(host, id, signal, verifyHost(host), async address => {
+      const child = start("ssh", sshOptions(host, rpc, address, !!id), sshProcessOptions());
+      const stop = new AbortController();
+      const cancel = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+      const timer = setTimeout(() => stop.abort(), idleMs);
+      let stderr = "", received = false;
+      child.stderr.on("data", chunk => { if (stderr.length < 4096) stderr += chunk.toString(); });
+      child.stdin.on("error", () => { /* reported on close */ });
+      const closed = once(child, "close", { signal: cancel }).then(([code]) => {
+        if (code !== 0) throw sshFailure(code, stderr, received || child.stdout.readableLength > 0);
+      });
+      try {
+        child.stdin.end(JSON.stringify(request));
+        await Promise.race([once(child.stdout, "readable", { signal: cancel }), closed]);
+        if (!child.stdout.readableLength) {
+          await closed;
+          throw Error("Empty worker response");
+        }
+        received = true;
+        const [value] = await Promise.all([
+          consume(child.stdout, () => timer.refresh(), cancel), closed,
+        ]);
+        return value;
+      } catch (error) {
+        stop.abort();
+        child.kill();
+        throw error;
+      } finally { clearTimeout(timer); }
+    });
+    return result.value;
+  } catch (error) {
+    if (error instanceof HostIssue) throw error;
+    throw Error("Worker stream unavailable");
+  }
+}
+
+export async function workerHistoryRead(host: string, req: { id: string; offset: number; tailSha256?: string },
+  sink: Writable, options: StreamOptions = {}): Promise<HistoryReply> {
+  try {
+    return await chatStream(host, { ...req, action: "history" }, options, async (source, tick, signal) => {
+      let header: HistoryReply | undefined;
+      async function* payload() {
+        let line = Buffer.alloc(0), remaining = 0;
+        for await (let chunk of source) {
+          tick();
+          if (!header) {
+            const end = chunk.indexOf(10);
+            const length = end < 0 ? chunk.length : end;
+            if (line.length + length > 4096) throw Error("Invalid history header");
+            line = Buffer.concat([line, chunk.subarray(0, length)]);
+            if (end < 0) continue;
+            const parsed = parseHistoryHeader(JSON.parse(line.toString()));
+            if (!parsed || "error" in parsed || ("offset" in parsed && parsed.offset !== req.offset)) {
+              throw Error("Invalid history header");
+            }
+            header = parsed;
+            remaining = "reset" in parsed ? 0 : parsed.length;
+            chunk = chunk.subarray(end + 1);
+          }
+          remaining -= chunk.length;
+          if (remaining < 0) throw Error("Excess history data");
+          if (chunk.length) yield chunk;
+        }
+        if (!header || remaining) throw Error("Incomplete history");
+      }
+      await pipeline(payload(), sink, { signal });
+      return header!;
+    });
+  } catch (error) {
+    sink.destroy();
+    throw error;
+  }
+}
+
+export async function workerFollow(host: string, req: { id: string; runKey?: string; afterSeq?: number },
+  onFrame: (frame: FollowFrame) => void | Promise<void>, options: StreamOptions = {}) {
+  return chatStream(host, { ...req, action: "follow" }, { idleMs: FOLLOW_IDLE_TIMEOUT_MS, ...options },
+    async (source, tick, signal) => {
+      let parts: Buffer[] = [], length = 0, first = true, ended = false;
+      for await (let chunk of source) {
+        while (chunk.length) {
+          signal.throwIfAborted();
+          const end = chunk.indexOf(10);
+          const part = end < 0 ? chunk : chunk.subarray(0, end);
+          length += part.length;
+          if (length > EVENT_MAX_BYTES + 4096) throw Error("Oversized worker frame");
+          parts.push(part);
+          if (end < 0) break;
+          const frame = parseFollowLine(Buffer.concat(parts, length).toString());
+          if (!frame || ended || frame.kind === "error" || first !== (frame.kind === "header")) {
+            throw Error("Invalid worker frame");
+          }
+          first = false;
+          ended = frame.kind === "end";
+          parts = [];
+          length = 0;
+          tick();
+          if (frame.kind === "end") delete frame.error;
+          await onFrame(frame);
+          chunk = chunk.subarray(end + 1);
+        }
+      }
+      if (first || length) throw Error("Incomplete worker stream");
+    });
 }
