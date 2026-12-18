@@ -136,6 +136,21 @@ test('a registered file replaced by a link before packaging or reading cannot es
   await assert.rejects(openDeliveryFile(task, result.id, 'kept.png', 0));
 });
 
+test('a changed glTF keeps its unchanged buffers and textures so every delivery previews on its own', async t => {
+  const { repo, put, create } = await fixture(t);
+  await put('scene/mesh.bin', 'mesh');
+  await put('scene/wood.png', 'wood');
+  const gltf = (color) => JSON.stringify({ asset: { version: '2.0' }, buffers: [{ uri: 'mesh.bin' }], images: [{ uri: 'wood.png' }], extras: { color } });
+  await put('scene/map.gltf', gltf('red'));
+  const declared = () => resolveDeclared(repo, [{ path: 'scene/map.gltf' }]);
+  const first = await create({ declared: await declared() });
+  assert.deepEqual(paths(first.items), ['scene/map.gltf', 'scene/mesh.bin', 'scene/wood.png']);
+  await put('scene/map.gltf', gltf('blue'));
+  await put('notes/unchanged.png', 'same');
+  const second = await create({ declared: await declared() });
+  assert.deepEqual(paths(second.items), ['scene/map.gltf', 'scene/mesh.bin', 'scene/wood.png']);
+});
+
 test('immutable copies, declaration precedence, schema, dedupe and offset reads', async t => {
   const { repo, put, create, task, taskId, runKey } = await fixture(t);
   const path = 'dir/map.png', file = await put(path);

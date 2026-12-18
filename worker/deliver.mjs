@@ -238,6 +238,12 @@ export async function createDelivery(taskDir, repo, { taskId, runKey, title, dec
   if (!candidates.length) return;
   const [previous] = await listDeliveries(taskDir);
   const hashes = new Map(previous?.items.map(item => [item.path, item.sha256]));
+  // Each delivery must preview on its own: files a delivered glTF references
+  // are never deduplicated against an older snapshot.
+  const linked = new Set();
+  for (const item of candidates) {
+    if (/\.gltf$/i.test(item.path)) for (const part of await companions(repo, item.path)) linked.add(part);
+  }
   const root = join(taskDir, 'deliveries');
   await mkdir(root, { recursive: true, mode: 0o700 });
   const { bavail, bsize } = await statfs(root);
@@ -259,7 +265,7 @@ export async function createDelivery(taskDir, repo, { taskId, runKey, title, dec
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
       const sha256 = hash.digest('hex');
-      if (hashes.get(item.path) === sha256) await rm(file);
+      if (hashes.get(item.path) === sha256 && !linked.has(item.path)) await rm(file);
       else items.push({ ...item, sha256 });
     }
     if (!items.length) return;
