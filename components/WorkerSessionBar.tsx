@@ -1,6 +1,6 @@
 "use client";
 
-import { useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { cloudPromptTextError, isCloudSwarmPrompt } from "@/lib/cloud-prompt";
@@ -9,31 +9,99 @@ import { getBase64DecodedByteLength } from "@/lib/image-attachments";
 import { isImeComposing } from "@/lib/ime";
 import {
   MAX_SEND_IMAGES, MAX_SEND_IMAGE_BYTES, MAX_SEND_IMAGES_TOTAL_BYTES, SEND_IMAGE_TYPES,
-  validSendImages, type WorkerSessionInfo,
+  validSendImages, workerSessionId,
 } from "@/lib/worker-chat";
 import type { AttachedImage, ChatInputHandle } from "./ChatInput";
 import { AtelierIcon } from "./AtelierIcon";
-import { useWorkerTaskText } from "./worker-task-text";
+import { MIN_PROJECT_WORKER_VERSION, type FinishBlocker } from "@/lib/worker-projects";
+import { useWorkerAction } from "./WorkerTaskDetail";
+import { requestWorker } from "./worker-task-client";
+import { useWorkerProject, type ProjectWorker, useWorkerTaskText } from "./worker-task-text";
 
 export type WorkerSection = "changes" | "deliveries";
 
 export function WorkerSessionBar({ worker, onOpen }: {
-  worker: WorkerSessionInfo;
+  worker: ProjectWorker;
   onOpen?: (section: WorkerSection) => void;
 }) {
   const { t } = useI18n();
   const tr = useWorkerTaskText();
+  const { current, finished, finish, open } = useWorkerProject();
+  const id = workerSessionId(worker);
+  const row = current && workerSessionId(current) === id ? current : undefined;
+  const done = worker.finished || row?.finished || finished.has(id);
+  const capable = row?.projectsCapable ?? worker.projectsCapable;
+  const setup = row?.setup ?? worker.setup;
+  useEffect(() => {
+    if (done && !finished.has(id)) finish(id);
+  }, [done, id, finish, finished]);
   return <div className="worker-session-bar">
     <div><AtelierIcon kind="cloud" size={16} />
       <span>{[worker.serverName, worker.repo, worker.branch || worker.base,
-        worker.offline ? t("worker.offline") : tr(`workerTask.state.${worker.state}`)].join(" · ")}</span>
+        done ? t("projects.ended") : worker.offline ? t("worker.offline") : tr(`workerTask.state.${worker.state}`)].join(" · ")}</span>
     </div>
-    <div>
-      {(["changes", "deliveries"] as const).map(section =>
-        <button key={section} className="worker-task-button" onClick={() => onOpen?.(section)}>
-          {t(`worker.${section}`)}
-        </button>)}
+    <div className="worker-session-actions">
+      {!done && <button className="worker-task-button" onClick={() => onOpen?.("changes")}>{t("worker.changes")}</button>}
+      <button className="worker-task-button" onClick={() => onOpen?.("deliveries")}>{t("worker.deliveries")}</button>
+      {done ? <button className="worker-task-button" onClick={() => open(worker, true)}>{t("projects.resume")}</button>
+        : capable && !worker.offline && <FinishWork key={id + worker.state} worker={worker} />}
     </div>
+    {capable === false && <span>{t("projects.upgrade", { version: MIN_PROJECT_WORKER_VERSION })}</span>}
+    {!done && capable && setup && <SetupNotice key={id + setup.state} worker={worker} setup={setup} />}
+  </div>;
+}
+
+export function finishFields(id: string, confirmed?: FinishBlocker) {
+  return confirmed === "dirty" || confirmed === "unpushed" ? { id, force: true as const } : { id };
+}
+
+function FinishWork({ worker }: { worker: ProjectWorker }) {
+  const { t } = useI18n();
+  const projects = useWorkerProject();
+  const action = useWorkerAction();
+  const [blocked, setBlocked] = useState<FinishBlocker>();
+  function send(confirmed?: FinishBlocker) {
+    setBlocked(undefined);
+    void action.run(async signal => {
+      const reply = await requestWorker(worker.serverId, "finish", finishFields(worker.taskId, confirmed), signal);
+      if ("blocked" in reply) setBlocked(reply.blocked);
+      else projects.finish(workerSessionId(worker));
+    });
+  }
+  return <>
+    <button className="worker-task-button worker-task-danger" disabled={action.busy || !!blocked && blocked !== "running"}
+      onClick={() => send()}>{t("projects.finish")}</button>
+    {blocked && <div className="worker-project-warning" role="alert">
+      <span>{t(`projects.${blocked}`)}</span>
+      {blocked !== "running" && <>
+        <button className="worker-task-button" onClick={() => setBlocked(undefined)}>{t("servers.cancel")}</button>
+        <button className="worker-task-button worker-task-danger" onClick={() => send(blocked)}>{t("projects.discard")}</button>
+      </>}
+    </div>}
+    {action.error && <span role="alert">{t("projects.error")}</span>}
+  </>;
+}
+
+function SetupNotice({ worker, setup }: { worker: ProjectWorker; setup: NonNullable<ProjectWorker["setup"]> }) {
+  const { t } = useI18n();
+  const action = useWorkerAction();
+  const [log, setLog] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  if (setup.state === "running") return <span role="status">{t("projects.preparing")}</span>;
+  if (setup.state === "stopped" || setup.state === "interrupted") return <span role="status">{t("projects.retrySetup")}</span>;
+  if (setup.state !== "failed") return null;
+  return <div className="worker-project-warning" role="alert">
+    <span>{t(setup.phase === "repo" ? "projects.repoFailed" : "projects.scriptFailed")}</span>
+    <button className="worker-task-button" aria-expanded={expanded} disabled={action.busy} onClick={() => {
+      if (log !== undefined) return setExpanded(!expanded);
+      void action.run(async signal => {
+        const result = await requestWorker(worker.serverId, "setupLog", { id: worker.taskId }, signal);
+        setLog(result.log);
+        setExpanded(true);
+      });
+    }}>{t(expanded ? "projects.hide" : "projects.log")}</button>
+    {action.error && <span>{t("projects.error")}</span>}
+    {expanded && <pre>{log || t("projects.emptyLog")}</pre>}
   </div>;
 }
 
@@ -51,6 +119,8 @@ export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref
   ref?: Ref<ChatInputHandle>;
 }) {
   const { t } = useI18n();
+  const { current, finished } = useWorkerProject();
+  const readOnly = finished.has(sessionId) || (current?.finished && workerSessionId(current) === sessionId);
   const mobile = useIsMobile();
   const editor = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -62,13 +132,13 @@ export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref
     count: MAX_SEND_IMAGES, each: MAX_SEND_IMAGE_BYTES / mib, total: MAX_SEND_IMAGES_TOTAL_BYTES / mib,
   });
   const blocked = !!cloudPromptTextError(value) || isCloudSwarmPrompt(value);
-  const canSend = !running && !reading && !blocked && (!!value.trim() || images.length > 0);
+  const canSend = !readOnly && !running && !reading && !blocked && (!!value.trim() || images.length > 0);
   function update(next: ChatDraft) {
     setDraft(sessionId, next);
     setCurrent(next);
   }
   async function addImages(files: File[]) {
-    if (reading || !files.length) return;
+    if (readOnly || reading || !files.length) return;
     const total = images.reduce((sum, image) => sum + (getBase64DecodedByteLength(image.data) ?? 0), 0);
     if (files.length + images.length > MAX_SEND_IMAGES
       || files.some(file => !SEND_IMAGE_TYPES.includes(file.type) || !file.size || file.size > MAX_SEND_IMAGE_BYTES)
@@ -114,6 +184,9 @@ export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref
     flushDraft() {}, rekeyDraft() {}, insertText() {}, insertQuote() {}, insertIfEmpty() {},
     setText() {}, pasteText() {}, prependText() {}, replaceMessage: () => false, addTextFiles: async () => [],
   }));
+  if (readOnly) return <div className="worker-composer"><div className="worker-editor">
+    <textarea rows={1} readOnly value={value} placeholder={t("projects.ended")} aria-label={t("projects.ended")} />
+  </div></div>;
   const action = t(running ? "chat.stopAgent" : "chat.send");
   return <div className="worker-composer">
     {images.length > 0 && <div className="worker-images">

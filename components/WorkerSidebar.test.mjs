@@ -51,3 +51,12 @@ test("Worker rows label offline and outdated sessions while preserving running s
   assert.doesNotMatch(renderRow({ cwd }), /worker-session-badge/);
   assert.match(source, /runningSessionIds\.has\(node\.session\.id\)/);
 });
+
+test("cloud project creation requires project support and finished rows offer a continuation menu", () => {
+  assert.doesNotMatch(renderRow({ cwd }, { projectsCapable: false }), /New session in owner/);
+  const html = renderRow({ cwd }, { projectsCapable: true, finished: true });
+  assert.match(html, /New session in owner\/repo/);
+  assert.match(html, /is-finished/);
+  assert.match(html, /worker-session-badge">Finished/);
+  assert.match(html, /session-item-more/);
+});

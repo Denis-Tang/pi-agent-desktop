@@ -1,7 +1,10 @@
+import { FINISH_BLOCKERS, projectKey, type WorkerFinishReply, type WorkerProjectSummary, type WorkerSetupState } from "../lib/worker-projects.ts";
+
 // Wire contract for the independent SSH Worker, not the Debian session API.
 const taskStates = ["starting", "running", "completed", "failed", "stopped"] as const;
 export type WorkerTask = {
   id: string; repo: string; base: string; branch: string; state: (typeof taskStates)[number];
+  finished?: boolean; setup?: WorkerSetupState;
   output: string; error?: string; model: string;
 };
 export type WorkerProbe = { installed: boolean; version?: string; github: boolean; authorized: boolean; models: string[] };
@@ -10,6 +13,12 @@ export type WorkerPR = { number: number; url: string; head: string; state: strin
 export type WorkerStart = { repo: string; base: string; branch?: string; prompt: string; model: string };
 
 type Actions = {
+  projects: [Record<string, never>, { projects: WorkerProjectSummary[] }];
+  projectSet: [{ repo: string; setup: string | null }, object];
+  clearCache: [{ repo: string }, object];
+  deleteProject: [{ repo: string; confirm: string }, object];
+  finish: [{ id: string; force?: true }, WorkerFinishReply];
+  setupLog: [{ id: string }, { log: string }];
   probe: [Record<string, never>, WorkerProbe];
   list: [Record<string, never>, { tasks: WorkerTask[] }];
   start: [WorkerStart & { id: string }, WorkerTask];
@@ -35,6 +44,14 @@ const isPR = (data: Record<string, unknown>) => Number.isSafeInteger(data.number
 function validResult(action: keyof Actions, data: unknown, fields: Actions[keyof Actions][0]) {
   if (!record(data)) return false;
   switch (action) {
+    case "projects": return Array.isArray(data.projects) && data.projects.every(row => record(row)
+      && projectKey(row.repo) && (row.setup === null || typeof row.setup === "string")
+      && record(row.sizes) && [row.sizes.environment, row.sizes.checkouts].every(n => n === null || Number.isFinite(n))
+      && record(row.sessions) && [row.sessions.active, row.sessions.finished, row.sessions.total].every(Number.isSafeInteger));
+    case "projectSet": case "clearCache": case "deleteProject": return true;
+    case "finish": return "id" in fields && data.id === fields.id && (data.finished === true
+      || FINISH_BLOCKERS.some(reason => reason === data.blocked));
+    case "setupLog": return typeof data.log === "string";
     case "probe": return typeof data.installed === "boolean" && (data.version === undefined || text(data.version))
       && typeof data.github === "boolean" && typeof data.authorized === "boolean"
       && Array.isArray(data.models) && data.models.every((model) => typeof model === "string");
@@ -43,7 +60,7 @@ function validResult(action: keyof Actions, data: unknown, fields: Actions[keyof
     case "prStatus": return data.state === "none" || isPR(data);
     case "pr": return isPR(data);
     case "merge": return isPR(data) && "number" in fields && data.number === fields.number;
-    default: return isTask(data) && data.id === fields.id;
+    default: return "id" in fields && isTask(data) && data.id === fields.id;
   }
 }
 
