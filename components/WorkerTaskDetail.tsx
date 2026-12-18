@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { CloudDeliveries } from "./CloudDeliveries";
 import type { WorkerAction } from "./WorkerTaskPanel";
 import {
   requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRUrl, workerTaskActive,
@@ -182,6 +183,7 @@ export function WorkerTaskDetail({ initial, serverId, action, canPublish, canUse
     {task.error && <p role="alert" className="worker-task-error">{task.error}</p>}
     <h3>{tr("workerTask.output")}</h3>
     {task.output ? <pre className="worker-task-output" tabIndex={0} aria-label={tr("workerTask.output")}>{task.output}</pre> : <p>{tr("workerTask.noOutput")}</p>}
+    <CloudDeliveries serverId={serverId} taskId={id} taskState={task.state} />
     <form className="worker-task-form" onSubmit={send}>
       <label className="worker-task-field">{tr("workerTask.followUp")}
         <textarea rows={3} value={followUp} disabled={busy} onChange={(event) => { setFollowUp(event.target.value); setMergeError(null); }} required />
