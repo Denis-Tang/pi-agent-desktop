@@ -16,7 +16,8 @@ export const dynamic = "force-dynamic";
 // archive changed elsewhere; it costs one stat while the file is unchanged.
 // subagentsActiveSessionIds: sessions whose subagents can still start a run
 // there, so the sidebar announces their completion only after the last one.
-export async function GET(req?: Request) {
+// Next's route type check requires a non-optional Request; tests may still call GET() bare.
+export async function GET(req: Request) {
   pollWorkers(req);
   return NextResponse.json(
     {

@@ -308,6 +308,7 @@ function localSessions<T extends { id: string; path: string }>(rows: T[]): T[] {
   const byDir = new Map<string, boolean>();
   const blocked = (row: T) => {
     if (parseWorkerSessionId(row.id)) return true;
+    if (!row.path) return false;
     const dir = dirname(row.path);
     let hit = byDir.get(dir);
     if (hit === undefined) byDir.set(dir, hit = isWorkerCloudPath(dir));
