@@ -49,6 +49,15 @@
 
 /* ---- from globals.css ---------------------------------------------------- */
 
+/* Keep the upstream scroll timelines and mask geometry. Only ease the fade. */
+@supports (animation-timeline: scroll()) {
+  .session-tree-scroll,
+  .sidebar-files-scroll,
+  .markdown-table-wrap {
+    animation-timing-function: var(--ease-continuous);
+  }
+}
+
 /* Session-switch loading hint. Delayed fade keeps fast switches free of any
    visible placeholder while slow (cold-start) loads still get feedback. */
 .chat-loading-hint {
@@ -390,7 +399,7 @@
 .sidebar-project-context-menu-branch-spinner {
   margin-left: auto;
   color: var(--accent);
-  animation: spin 0.8s linear infinite;
+  animation: spin 0.8s var(--ease-continuous) infinite;
 }
 /* Worktree pages of the project menu: switch / remove rows, the confirm
    strip, the new-worktree form and the fetch row. */
@@ -1416,6 +1425,8 @@
     0 4px 16px rgba(0, 0, 0, 0.08);
   --ease-native: cubic-bezier(0.2, 0.75, 0.25, 1);
   --ease-sheet: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Equal, nonzero endpoint speeds keep repeated rotations moving through the seam. */
+  --ease-continuous: cubic-bezier(0.4, 0.32, 0.6, 0.68);
 }
 
 html.dark {
@@ -1702,7 +1713,6 @@ html.dark .conversation-navigator-preview {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  scroll-behavior: smooth;
   overscroll-behavior-x: contain;
   --file-tab-fade-start: 0px;
   --file-tab-fade-end: 0px;
@@ -1719,11 +1729,8 @@ html.dark .conversation-navigator-preview {
   --file-tab-fade-end: 32px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .file-tab-bar {
-    scroll-behavior: auto;
-    transition: none;
-  }
+@media (prefers-reduced-motion: no-preference) {
+  .file-tab-bar { scroll-behavior: smooth; }
 }
 
 .file-tab-bar::-webkit-scrollbar {
@@ -2195,7 +2202,7 @@ pre, code {
    the compositor. They were SVG SMIL animations (`animateTransform`, an
    animated `r`), which repaint on the main thread every frame (#199). */
 .session-running-spinner {
-  animation: spin 0.9s linear infinite;
+  animation: spin 0.9s var(--ease-continuous) infinite;
 }
 
 .session-unread-ring {
@@ -2221,8 +2228,8 @@ pre, code {
 }
 .atelier-icon:not([data-open], [data-active], [data-busy]) { opacity: .86; }
 @media (prefers-reduced-motion: no-preference) {
-  .atelier-rotor { transform-origin: center; animation: spin 1.4s linear infinite; }
-  .atelier-icon[data-mark="spinner"], .atelier-icon[data-mark="refresh"][data-busy] { animation: spin .9s linear infinite; }
+  .atelier-rotor { transform-origin: center; animation: spin 1.4s var(--ease-continuous) infinite; }
+  .atelier-icon[data-mark="spinner"], .atelier-icon[data-mark="refresh"][data-busy] { animation: spin .9s var(--ease-continuous) infinite; }
   .atelier-icon[data-busy] .atelier-tick { animation: atelier-pulse 1.5s ease-in-out infinite alternate; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -3413,7 +3420,7 @@ html:not(.dark) .session-item.is-selected .session-item-time {
 
 .file-tree-spinner {
   flex: 0 0 auto;
-  animation: spin 0.8s linear infinite;
+  animation: spin 0.8s var(--ease-continuous) infinite;
 }
 
 .file-tree-action {
@@ -7689,7 +7696,7 @@ html.dark .chart-block {
 }
 
 .file-viewer-spinner {
-  animation: spin 0.8s linear infinite;
+  animation: spin 0.8s var(--ease-continuous) infinite;
 }
 
 .file-viewer-retry-button {
@@ -8329,7 +8336,7 @@ span.linenumber {
     height: var(--app-viewport-height, 100dvh) !important;
     z-index: 250;
     overflow: hidden;
-    transition: transform 0.25s var(--ease-native), visibility 0s linear 0s;
+    transition: transform 0.25s var(--ease-native), visibility 0s;
     flex-shrink: 0;
   }
   .right-panel-container.right-panel-open {
@@ -8347,7 +8354,7 @@ span.linenumber {
     transform: translateX(100%);
     visibility: hidden;
     pointer-events: none;
-    transition: transform 0.25s var(--ease-native), visibility 0s linear 0.25s;
+    transition: transform 0.25s var(--ease-native), visibility 0s 0.25s;
   }
 
   .context-panel-mode-strip {
@@ -10051,10 +10058,15 @@ html.native-desktop :is(
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .native-popover:not(.animated-native-popover),
-  .native-modal,
-  .native-modal-backdrop {
-    animation-duration: 0.001ms !important;
+  /* Include inline transitions, pseudo-elements and scroll-driven animations. */
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    animation: none !important;
+  }
+  /* Keep the delay that suppresses flashes on quick session switches. */
+  .chat-loading-hint {
+    animation: chat-loading-hint-in 0s 0.24s both !important;
   }
 }
 
