@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useReducer } from "react";
+import { motionScrollBehavior } from "@/hooks/motion";
 import type {
   AgentMessage,
   BlockingExtensionUiRequest,
@@ -603,13 +604,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setToolPresetState(getPreferredToolPreset());
   }, [chatWorkspace, existingSessionId, isNew, setToolPresetState]);
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+  const scrollToBottom = useCallback((requested?: ScrollBehavior) => {
     const container = scrollContainerRef.current;
     if (!container) return;
     // Scroll the chat container itself instead of scrolling a sentinel element
     // into view: that propagates to every scrollable ancestor, and on mobile
     // the keyboard-shifted document layer visibly jumps the whole app while
     // streaming content follows the tail.
+    const behavior = motionScrollBehavior(requested);
     container.scrollTo({ top: container.scrollHeight, behavior });
     previousScrollTopRef.current = container.scrollTop;
   }, []);

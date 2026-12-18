@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { motionScrollBehavior } from "@/hooks/motion";
 import { shouldInlineArtifact, versionIndexOf, type ArtifactBlock, type ArtifactType } from "@/lib/artifacts";
 import { openArtifact, useActiveArtifactSession, useHasArtifactOpener, useSessionArtifact } from "@/lib/artifact-store";
 import { AtelierIcon } from "./AtelierIcon";
@@ -76,7 +77,7 @@ export function ArtifactCard({ block, isStreaming }: { block: ArtifactBlock; isS
     readyTimerRef.current = setTimeout(() => setReadyHighlight(false), 2600);
     const rect = cardRef.current?.getBoundingClientRect();
     if (rect && (rect.bottom < 48 || rect.top > window.innerHeight - 120)) {
-      cardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      cardRef.current?.scrollIntoView({ behavior: motionScrollBehavior(), block: "nearest" });
     }
     openArtifact({
       identifier: block.identifier,

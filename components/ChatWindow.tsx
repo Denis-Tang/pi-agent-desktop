@@ -1,5 +1,6 @@
 "use client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
+import { motionScrollBehavior, prefersReducedMotion } from "@/hooks/motion";
 import { CloudTaskBar } from "./CloudTaskBar";
 import { CloudSwarmBoard } from './CloudSwarmBoard';
 import { isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
@@ -850,10 +851,12 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
     const element = scrollContainerRef.current?.querySelector<HTMLElement>(searchMessage?.role === "user" ? selector : `${selector} [data-search-target]`);
     if (element) {
       scrollToMessage(element);
-      element.animate([
-        { backgroundColor: "var(--bg-selected)" },
-        { backgroundColor: "transparent" },
-      ], { duration: 2500 });
+      if (!prefersReducedMotion()) {
+        element.animate([
+          { backgroundColor: "var(--bg-selected)" },
+          { backgroundColor: "transparent" },
+        ], { duration: 2500, easing: "ease-out" });
+      }
     }
     setPendingSearchScroll(null);
     onSearchTargetHandled?.(pendingSearchScroll);
@@ -1275,7 +1278,7 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
       const anchor = container?.querySelector<HTMLElement>(`[data-conversation-turn="${turnIndex}"]`);
       if (!container || !anchor) return;
       const top = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 16;
-      container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+      container.scrollTo({ top: Math.max(0, top), behavior: motionScrollBehavior() });
     }));
   }, [messages.length, scrollContainerRef]);
 
