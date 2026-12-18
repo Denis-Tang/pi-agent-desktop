@@ -12548,3 +12548,86 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 /* The file panel toggle follows: the first of the two does the pushing. */
 .terminal-toggle ~ .main-file-toggle { margin-left: 0; }
+
+/* Cloud deliveries — Worker task output and local previews */
+.cloud-deliveries {
+  container-type: inline-size;
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.cloud-delivery-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--text-muted);
+}
+.cloud-delivery-heading h4 { color: var(--text); font-weight: var(--fw-semibold); }
+.cloud-delivery-heading .worker-task-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.cloud-delivery-group {
+  min-width: 0;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+}
+.cloud-delivery-group > .cloud-delivery-heading { padding: 8px 12px; }
+.cloud-delivery-group li { border-top: var(--hairline) solid var(--separator); }
+.cloud-delivery-group li:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.cloud-delivery-file {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto minmax(8em, auto) 16px;
+  align-items: center;
+  gap: 4px 10px;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  color: var(--text-muted);
+}
+.cloud-delivery-file:enabled { cursor: pointer; }
+.cloud-delivery-file:enabled:hover { background: var(--bg-hover); }
+.cloud-delivery-file[aria-expanded="true"] { background: var(--bg-selected); border-radius: 0; }
+.cloud-delivery-name { display: grid; color: var(--text); overflow-wrap: anywhere; }
+.cloud-delivery-state { text-align: end; }
+.cloud-delivery-file[data-state="failed"] .cloud-delivery-state { color: var(--danger); }
+.cloud-delivery-file[data-state="saved"] .cloud-delivery-state { color: var(--success); }
+.cloud-delivery-file[data-state="manual"] .cloud-delivery-state,
+.cloud-delivery-file[data-state="downloading"] .cloud-delivery-state,
+.cloud-delivery-preview a { color: var(--menu-selection-color); }
+.cloud-delivery-preview { padding: 10px; text-align: center; }
+.cloud-delivery-preview a { text-decoration: underline; }
+.cloud-delivery-preview :is(img, video, audio) {
+  display: block;
+  margin: auto;
+  max-width: 100%;
+  max-height: min(50dvh, 420px);
+  object-fit: contain;
+  border-radius: var(--radius-md);
+}
+.cloud-model {
+  display: grid;
+  place-items: center;
+  height: clamp(200px, 50cqi, 320px);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.cloud-model canvas { width: 100%; height: 100%; min-width: 0; min-height: 0; cursor: grab; }
+.cloud-model canvas:active { cursor: grabbing; }
+.cloud-model canvas:focus-visible { outline: 2px solid var(--menu-focus-ring); outline-offset: -2px; }
+@container (max-width: 480px) {
+  .cloud-delivery-file { grid-template-columns: 16px minmax(0, 1fr) auto 16px; min-height: 44px; }
+  .cloud-delivery-name { grid-column: 2 / 4; }
+  .cloud-delivery-name + span { grid-column: 2; }
+  .cloud-delivery-file svg:last-child { grid-column: 4; grid-row: 1 / 3; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cloud-delivery-file { transition: background-color var(--dur-fast) var(--ease-native); }
+}
