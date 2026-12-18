@@ -12662,7 +12662,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   border-radius: var(--radius-sm);
   padding: 2px 5px;
 }
-.session-item:has(.worker-session-badge) .session-item-trailing:not(:has(.session-running-spinner)) { display: none; }
+.session-item:not(.is-finished):has(.worker-session-badge) .session-item-trailing:not(:has(.session-running-spinner)) { display: none; }
 .worker-session-bar, .worker-session-bar > div, .worker-editor, .worker-images, .worker-caption {
   display: flex;
   align-items: center;
@@ -12726,4 +12726,59 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 @media (max-width: 600px) {
   .worker-editor button, .worker-session-bar button { min-width: 44px; min-height: 44px; }
   .worker-session-bar > div:last-child { margin-left: 0; }
+}
+
+/* Persistent cloud projects */
+.session-item.is-finished .session-item-title { color: var(--text-dim) !important; }
+.worker-resume-item { width: 100%; text-align: start; padding: 6px 8px; white-space: normal; }
+.worker-projects, .worker-project, .worker-project label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.worker-projects { margin-top: 14px; font-size: var(--fs-small); color: var(--text-muted); }
+.worker-project {
+  border-top: var(--hairline) solid var(--separator);
+  padding-block: 12px;
+}
+.worker-project strong, .worker-project label { color: var(--text); }
+.worker-project textarea { resize: vertical; }
+.worker-project .settings-action-group { flex-wrap: wrap; }
+.worker-project-dialog {
+  width: min(560px, 94vw);
+  max-height: 90dvh;
+  overflow: auto;
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-small);
+}
+.worker-session-actions { margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
+.worker-project-warning {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-basis: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--bg-hover);
+  border-inline-start: 3px solid var(--danger);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+}
+.worker-project-warning span { margin-inline-end: auto; }
+.worker-project-warning pre {
+  flex-basis: 100%;
+  min-width: 0;
+  max-height: 20dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+}
+@media (max-width: 640px) {
+  .worker-session-actions { margin-inline-start: 0; justify-content: flex-start; }
+  .worker-project-dialog :is(.worker-task-button, input, .app-select-trigger) { min-height: 44px; }
 }

@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { parseWorkerSessionId } from "@/lib/worker-chat";
+import { WorkerProjectSessions } from "./WorkerTaskPanel";
 import type { WorkerSection } from "./WorkerSessionBar";
 import { isCloudProjectHint as isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -2350,7 +2351,12 @@ export function AppShell() {
   };
 
   return (
-    <>
+    <WorkerProjectSessions current={selectedSession?.worker} sessions={sessionCatalog}
+      onCreated={session => {
+        setRefreshKey(k => k + 1);
+        handleSelectSession(session);
+        hydrateSelectedSession(session.id);
+      }}>
     <style>{`
       @keyframes session-info-pop {
         from {
@@ -3681,6 +3687,6 @@ export function AppShell() {
       );
     })}
     </div>
-    </>
+    </WorkerProjectSessions>
   );
 }

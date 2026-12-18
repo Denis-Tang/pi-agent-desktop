@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { compareVersions } from "@/lib/worker-chat";
+import { MIN_PROJECT_WORKER_VERSION } from "@/lib/worker-projects";
+import { WorkerProjects } from "./WorkerProjects";
 import { ConfigButton } from "./SettingsUi";
 
 export type ConnectionInfo = { sshIssue?: "host-key" | "missing-alias"; rediscoveredAddress?: string };
@@ -178,6 +181,9 @@ export function ServerWorkerControls({ serverId, disabled }: { serverId: string;
           <ul>{status.models.map(model => <li key={model}><code>{model}</code></li>)}</ul>
         </details>
       )}
+      {status?.installed && (compareVersions(status.version ?? "", MIN_PROJECT_WORKER_VERSION) >= 0
+        ? <WorkerProjects serverId={serverId} disabled={blocked} />
+        : <p className="settings-option-hint">{t("projects.upgrade", { version: MIN_PROJECT_WORKER_VERSION })}</p>)}
       {login && (
         <form className="oauth-paste-panel" onSubmit={submit} autoComplete="off">
           <p className="oauth-paste-message">{t("servers.workerOps.pasteHint")}</p>

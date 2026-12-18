@@ -3,12 +3,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { CloudDeliveries } from "./CloudDeliveries";
 import { ConnectionNote, connectionInfo } from "./ServerWorkerControls";
-import type { WorkerSessionInfo } from "@/lib/worker-chat";
 import {
   requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRUrl, workerTaskActive,
   type WorkerError, type WorkerPR, type WorkerProbe, type WorkerReview, type WorkerTask,
 } from "./worker-task-client";
-import { useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
+import { useI18n } from "@/hooks/useI18n";
+import { workerSessionId } from "@/lib/worker-chat";
+import { useWorkerProject, type ProjectWorker, useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
 
 // Serialize mutations in a server view. Leaving the view cancels the HTTP
 // wait, not the remote task; re-entering always recovers via list/status.
@@ -47,14 +48,17 @@ async function readPR(serverId: string, id: string, signal: AbortSignal) {
 
 type SessionSection = "changes" | "deliveries";
 
-export function WorkerSessionDetail({ worker, section }: { worker: WorkerSessionInfo; section: SessionSection }) {
+export function WorkerSessionDetail({ worker, section }: { worker: ProjectWorker; section: SessionSection }) {
   const { serverId, taskId, offline } = worker;
+  const projects = useWorkerProject();
+  const { t } = useI18n();
+  const ended = section === "changes" && (worker.finished || projects.finished.has(workerSessionId(worker)));
   const tr = useWorkerTaskText();
   const action = useWorkerAction();
   const [probe, setProbe] = useState<WorkerProbe>();
   const [error, setError] = useState<WorkerError>();
   useEffect(() => {
-    if (offline || section !== "changes") return;
+    if (ended || offline || section !== "changes") return;
     const controller = new AbortController();
     void requestWorker(serverId, "probe", {}, controller.signal).then((result) => {
       if (!controller.signal.aborted) { setProbe(result); setError(undefined); }
@@ -62,7 +66,8 @@ export function WorkerSessionDetail({ worker, section }: { worker: WorkerSession
       if (!controller.signal.aborted) { setProbe(undefined); setError(workerErrorDetail(cause)); }
     });
     return () => controller.abort();
-  }, [serverId, offline, section]);
+  }, [serverId, offline, section, ended]);
+  if (ended) return <p role="status" className="worker-caption">{t("projects.ended")}</p>;
   return <section className="worker-task-panel worker-session-detail">
     <div className="worker-task-card">
       <WorkerTaskDetail key={section === "changes" ? `${taskId}:${worker.state}` : taskId}
@@ -231,9 +236,9 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
     <p>{tr("workerTask.metadata", { base: task.base, branch: workingBranch, model: task.model })}</p>
     {!section && <code>{id}</code>}
   </>;
-  if (offline) return <div className="worker-task-form">
+  if (offline || (task.finished && !section)) return <div className="worker-task-form">
     {heading}
-    <p role="status">{tr("workerTask.offline")}</p>
+    {offline && <p role="status">{tr("workerTask.offline")}</p>}
     {section !== "changes" && <CloudDeliveries serverId={serverId} taskId={id} taskState={task.state} readOnly />}
   </div>;
 

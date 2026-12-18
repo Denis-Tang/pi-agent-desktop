@@ -1,6 +1,27 @@
+import { createContext, useContext } from "react";
+import type { WorkerSessionInfo } from "@/lib/worker-chat";
+import type { WorkerSetupState } from "@/lib/worker-projects";
 import { useI18n } from "@/hooks/useI18n";
 import { interpolateMessage } from "@/lib/i18n/format";
 import type { TranslationParams } from "@/lib/i18n/types";
+
+export type ProjectWorker = WorkerSessionInfo & {
+  projectsCapable?: boolean;
+  finished?: boolean;
+  setup?: WorkerSetupState;
+};
+
+// The chat bar and composer are siblings. Share the catalogue and immediate
+// finish replies so a stale history snapshot cannot re-enable the composer.
+export const WorkerProjectContext = createContext<{
+  open: (worker: ProjectWorker, resume?: boolean) => void;
+  finish: (...ids: string[]) => void;
+  sessions: readonly { id: string; worker?: ProjectWorker }[];
+  finished: ReadonlySet<string>;
+  current?: ProjectWorker;
+}>({ open() {}, finish() {}, sessions: [], finished: new Set() });
+
+export const useWorkerProject = () => useContext(WorkerProjectContext);
 
 // Scoped to the Worker UI so this feature does not change the shared locale packs.
 const messages = {
