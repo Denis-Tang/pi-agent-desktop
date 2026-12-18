@@ -43,17 +43,35 @@ test("session modules reach the home directory only through userHome()", () => {
   assert.deepEqual(offenders, [], "call userHome() from lib/user-home.ts instead of homedir()");
 });
 
-test("no server code builds a path from a literal homedir()", () => {
+test("server code uses a literal homedir() only where nft cannot fold it into a path", () => {
   // The same fold outside the session modules: lib/agent-dir.ts once returned
   // homedir() and joined it with a dynamic suffix, so every Windows packaging
   // run globbed the builder's entire profile and the 1.0.7 build ran out of
-  // heap. Passing homedir() as a spawn cwd or a JSON value is not folded into
-  // an asset, so only path-shaped uses are refused.
-  const pathShaped = /\b(?:join|resolve)\(\s*homedir\s*\(|\breturn\s+homedir\s*\(/;
-  const offenders = ["lib", "app", "components", "hooks"]
-    .flatMap(sourceFiles)
-    .filter((path) => !path.replaceAll("\\", "/").endsWith("lib/user-home.ts"))
-    .filter((path) => pathShaped.test(stripComments(read(path))));
+  // heap. nft also folds `${homedir()}/x`, `homedir() + x`, `os.homedir()` and
+  // aliased imports, so instead of listing dangerous shapes, every homedir
+  // reference must be one of the shapes known not to become an asset: a spawn
+  // cwd, a JSON value, an env-first fallback, or the function itself handed to
+  // telemetry's safeHome() for redaction. Anything else goes through userHome()
+  // or osHomeDir() in lib/user-home.ts.
+  const allowed = [
+    /\bcwd:\s*(?:[\w?.]+\s*(?:\?\?|\|\|)\s*)?homedir\(\)/,
+    /\bhome:\s*homedir\(\)/,
+    /process\.env\.HOME\s*\|\|\s*homedir\(\)/,
+    /\bsafeHome\(homedir\)/,
+    /^import\s*\{[^}]*\bhomedir\b[^}]*\}\s*from\s*["'](?:node:)?os["']/,
+  ];
+  const offenders = [];
+  for (const path of ["lib", "app", "components", "hooks"].flatMap(sourceFiles)) {
+    if (path.replaceAll("\\", "/").endsWith("lib/user-home.ts")) continue;
+    const lines = stripComments(read(path)).split(/\r?\n/);
+    lines.forEach((line, index) => {
+      if (!/\bhomedir\b/.test(line)) return;
+      const aliased = /\bhomedir\s+as\b/.test(line);
+      const uses = line.match(/\bhomedir\b/g).length;
+      const safe = allowed.reduce((count, shape) => count + (shape.test(line) ? 1 : 0), 0);
+      if (aliased || safe < uses) offenders.push(`${path}:${index + 1}: ${line.trim()}`);
+    });
+  }
   assert.deepEqual(offenders, [], "use userHome() or osHomeDir() from lib/user-home.ts");
 });
 

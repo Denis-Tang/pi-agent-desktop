@@ -39,7 +39,9 @@ export function userHome(): string {
  *
  * libuv's uv_os_homedir() returns USERPROFILE on Windows and HOME elsewhere
  * when that variable is set and non-empty, and only then asks the system. This
- * reads the same variable first for the same result, which also keeps nft from
+ * reads the same variable first, so it returns what os.homedir() returns
+ * whenever that succeeds (os.homedir() throws on a few malformed values, such
+ * as USERPROFILE="C:", which this passes through), and it also keeps nft from
  * folding the expression (see userHome() above). On a Windows desktop the
  * folded form made every packaging run glob the builder's whole user profile:
  * the 1.0.7 build spent its 12 GB heap on it and died.
