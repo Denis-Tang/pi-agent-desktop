@@ -108,6 +108,32 @@ export function transfersDir(serverId: string, taskId: string): string {
   return join(sessionDir(serverId, taskId), "transfers");
 }
 
-// TODO(P1, Codex): parseManifest(value): DeliveryManifest | undefined — strict
-// validation of everything received from the Worker (ids, paths via
-// relativeDeliveryPath, types, sizes within limits, sha256 hex, item count).
+export const isSha256 = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
+
+export function parseManifest(value: unknown): DeliveryManifest | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const m = value as DeliveryManifest;
+  if (m.version !== DELIVERY_MANIFEST_VERSION || !isUuid(m.id) || !isUuid(m.taskId) || !isUuid(m.runKey)
+    || typeof m.createdAt !== "string" || !Number.isFinite(Date.parse(m.createdAt))
+    || (m.title !== undefined && typeof m.title !== "string")
+    || typeof m.source?.branch !== "string" || typeof m.source.head !== "string" || typeof m.source.dirty !== "boolean"
+    || !Array.isArray(m.items) || m.items.length > MAX_ITEMS || !Array.isArray(m.skipped)) return;
+
+  const paths = new Set<string>();
+  let total = 0;
+  for (const item of m.items) {
+    if (!relativeDeliveryPath(item?.path) || paths.has(item.path) || item.type !== deliveryType(item.path)
+      || !Number.isSafeInteger(item.size) || item.size < 0 || item.size > MAX_FILE_BYTES
+      || item.auto !== (item.size <= AUTO_DOWNLOAD_BYTES) || !isSha256(item.sha256)
+      || (item.origin !== "declared" && item.origin !== "auto")
+      || (item.title !== undefined && typeof item.title !== "string")) return;
+    paths.add(item.path);
+    total += item.size;
+    if (total > 4096 * MIB) return;
+  }
+  for (const skip of m.skipped) {
+    if (!relativeDeliveryPath(skip?.path) || !["too-large", "excluded", "limit", "unsupported"].includes(skip.reason)) return;
+  }
+  return m;
+}

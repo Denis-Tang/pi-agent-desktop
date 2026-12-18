@@ -25,6 +25,9 @@ test('worker deployment and authorization require deliberate local JSON requests
   }
   assert.equal((await post({}, { 'content-type': 'text/plain' })).status, 415);
   assert.equal((await post({ action: 'exec' })).status, 400);
+  for (const action of ['deliveries', 'deliveryRead']) {
+    assert.equal((await post({ action, id: randomUUID(), deliveryId: randomUUID(), path: 'a.png', offset: 0 })).status, 400);
+  }
   assert.equal((await post({ action: 'authFinish', code: 'x'.repeat(524288) })).status, 413);
   assert.equal((await post({ sshHost: 'other' })).status, 404);
   await saveServers([{ id: serverId, name: 'offline', sshHost: 'test-device', enabled: false }], '0');
