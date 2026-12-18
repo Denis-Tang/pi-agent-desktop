@@ -60,3 +60,43 @@ export interface WorkerSetupState {
   /** The phase that failed, stopped or ran last: the repository install command or the project script. */
   phase?: "repo" | "project";
 }
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function validProjectsRequest(req: unknown) {
+  return isObject(req) && req.action === "projects";
+}
+
+export function validProjectSetRequest(req: unknown) {
+  return isObject(req) && req.action === "projectSet" && !!projectKey(req.repo)
+    && (req.setup === null || validSetupScript(req.setup));
+}
+
+export function validClearCacheRequest(req: unknown) {
+  return isObject(req) && req.action === "clearCache" && !!projectKey(req.repo);
+}
+
+export function validDeleteProjectRequest(req: unknown) {
+  return isObject(req) && req.action === "deleteProject" && !!projectKey(req.repo) && req.confirm === req.repo;
+}
+
+function validTaskId(id: unknown) {
+  return typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
+}
+
+export function validFinishRequest(req: unknown) {
+  return isObject(req) && req.action === "finish" && validTaskId(req.id)
+    && (req.force === undefined || req.force === true);
+}
+
+export function validSetupLogRequest(req: unknown) {
+  return isObject(req) && req.action === "setupLog" && validTaskId(req.id);
+}
+
+export function validSetupState(value: unknown): value is WorkerSetupState {
+  return isObject(value) && Object.keys(value).every(key => key === "state" || key === "phase")
+    && typeof value.state === "string" && ["running", "done", "failed", "stopped", "interrupted", "skipped"].includes(value.state)
+    && (value.phase === undefined || value.phase === "repo" || value.phase === "project");
+}

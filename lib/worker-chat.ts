@@ -83,6 +83,9 @@ export interface WorkerSessionInfo extends WorkerSessionRef {
   offline: boolean;
   /** The server's Worker is older than MIN_CHAT_WORKER_VERSION: only the P1 panel works. */
   workerOutdated?: boolean;
+  finished?: boolean;
+  setup?: import("./worker-projects").WorkerSetupState;
+  projectsCapable?: boolean;
 }
 
 /**

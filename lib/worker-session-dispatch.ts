@@ -69,6 +69,7 @@ function rejected() {
 }
 
 function active(row: Row, proxy?: WorkerSessionProxy) {
+  if (row.finished) return false;
   return row.state === "starting" || row.state === "running" || !!proxy?.isRunning?.()
     || !!proxy?.runState?.().isRunning || !!proxy?.isStreaming;
 }
@@ -124,6 +125,7 @@ export async function workerAgent(req: Request, id: string,
     if (!prompt && body.type !== "abort" && body.type !== "get_state") return workerConflict(req);
     const row = await lookup(id);
     if (row instanceof Response) return prompt ? rejected() : row;
+    if (prompt && row.finished) return rejected();
     const proxy = core().getWorkerSessionProxy({ serverId: row.serverId, taskId: row.taskId });
     if (typeof action === "function") return action(proxy);
     if (action === "lease") {

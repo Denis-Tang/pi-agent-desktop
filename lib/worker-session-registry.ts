@@ -9,11 +9,12 @@ import {
 } from "./worker-chat.ts";
 import { workerProjectCwd } from "./worker-chat-paths.ts";
 import { syncWorkerSessionMirror } from "./worker-session-mirror.ts";
+import { MIN_PROJECT_WORKER_VERSION } from "./worker-projects.ts";
 import { workerSSH } from "./worker-ssh.ts";
 
 type Task = Awaited<ReturnType<typeof cachedTasks>>[number];
 type Row = WorkerSessionInfo & { id: string; cwd: string; title?: string; updatedAt: string; runKey?: string; sessionBytes?: number };
-type Refresh = { last: number; busy: boolean; probed?: number; outdated?: boolean; offline?: boolean };
+type Refresh = { last: number; busy: boolean; probed?: number; outdated?: boolean; projectsCapable?: boolean; offline?: boolean };
 type Watcher = { tracking(): boolean; update(row: Row): void };
 type Registry = {
   rows: Map<string, Row>;
@@ -50,13 +51,13 @@ export function setWorkerRun(ref: WorkerSessionRef, state: WorkerTaskState, runK
 
 function rowFor(server: Server, task: Task): Row {
   const ref = { serverId: server.id, taskId: task.id };
-  const { repo, base, branch, model, state, title, runKey, sessionBytes } = task;
+  const { repo, base, branch, model, state, finished, setup, title, runKey, sessionBytes } = task;
   const status = registry.servers.get(server.id);
   return {
     ...ref, id: workerSessionId(ref), serverName: server.name, cwd: workerProjectCwd(server.id, repo),
-    repo, base, branch, model, state, title, runKey, sessionBytes,
+    repo, base, branch, model, state, finished, setup, title, runKey, sessionBytes,
     updatedAt: task.serverUpdatedAt ?? task.updatedAt,
-    offline: !server.enabled || !!status?.offline, workerOutdated: status?.outdated,
+    offline: !server.enabled || !!status?.offline, workerOutdated: status?.outdated, projectsCapable: status?.projectsCapable,
   };
 }
 
@@ -75,7 +76,8 @@ function fromCache(server: Server, task: Task) {
   const row = rowFor(server, task);
   const existing = registry.rows.get(row.id);
   // The proxy can be ahead of task.json between two list polls.
-  if (existing && (registry.written.get(row.id) === task.updatedAt ||
+  // A finished checkout can never start another run, even if follow is retrying.
+  if (existing && !(row.finished && !existing.finished) && (registry.written.get(row.id) === task.updatedAt ||
     registry.watchers.get(row.id)?.tracking() || (activeWorkerState(existing.state) && !activeWorkerState(row.state)))) {
     existing.serverName = server.name;
     existing.offline = row.offline;
@@ -105,6 +107,7 @@ async function refresh(server: Server, status: Refresh) {
       const probe = await workerSSH(server.sshHost, { action: "probe", serverId: server.id });
       if (typeof probe.version !== "string") throw Error("Worker unavailable");
       status.outdated = compareVersions(probe.version, MIN_CHAT_WORKER_VERSION) < 0;
+      status.projectsCapable = compareVersions(probe.version, MIN_PROJECT_WORKER_VERSION) >= 0;
       status.probed = Date.now();
     }
     // An accepted send or an end may replace a row while list is in flight.
@@ -115,8 +118,8 @@ async function refresh(server: Server, status: Refresh) {
     if (!Array.isArray(tasks)) throw Error("Invalid worker list");
     const summaries = tasks
       .filter(task => !changedDuringList(workerSessionId({ serverId: server.id, taskId: task.id })))
-      .map(({ id, repo, base, branch, model, state, title, updatedAt, runKey, sessionBytes }) =>
-        ({ id, repo, base, branch, model, state, title, updatedAt, runKey, sessionBytes }));
+      .map(({ id, repo, base, branch, model, state, finished, setup, title, updatedAt, runKey, sessionBytes }) =>
+        ({ id, repo, base, branch, model, state, finished, setup, title, updatedAt, runKey, sessionBytes }));
     if (!await rememberTasks(server.id, summaries)) throw Error("Invalid worker list");
     status.offline = false;
     const listed = new Set(tasks.map(t => t.id));
@@ -127,7 +130,7 @@ async function refresh(server: Server, status: Refresh) {
       if (changedDuringList(row.id)) continue;
       const previous = registry.rows.get(row.id);
       const watcher = registry.watchers.get(row.id);
-      if (activeWorkerState(previous?.state) && !activeWorkerState(row.state)) {
+      if (!row.finished && activeWorkerState(previous?.state) && !activeWorkerState(row.state)) {
         if (watcher?.tracking()) continue; // follow publishes completion after the mirror
         await syncWorkerSessionMirror(row, { minBytes: row.sessionBytes ?? 0 });
         if (registry.rows.get(row.id) !== previous || watcher?.tracking()) continue;
@@ -147,9 +150,10 @@ async function refresh(server: Server, status: Refresh) {
     status.busy = false;
     for (const row of registry.rows.values()) {
       if (row.serverId !== server.id) continue;
-      if (row.offline !== !!status.offline || row.workerOutdated !== status.outdated) changed = true;
+      if (row.offline !== !!status.offline || row.workerOutdated !== status.outdated || row.projectsCapable !== status.projectsCapable) changed = true;
       row.offline = !!status.offline;
       row.workerOutdated = status.outdated;
+      row.projectsCapable = status.projectsCapable;
     }
     if (changed) notify();
   }
