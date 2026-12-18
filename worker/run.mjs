@@ -1,10 +1,10 @@
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DELIVER_TOOL_NAME, createDelivery, credentialPath, discoverOutputs, resolveDeclared } from './deliver.mjs';
 import { readTaskFile, writeTaskFile } from './tasks.mjs';
 
-const policy = 'Work locally in this checkout only. Never push, create or update a pull request, or merge through shell commands, scripts or HTTP. Only the separate, user-authorized Worker RPC may publish or merge changes. Never read or disclose credentials, tokens, authentication files or the host environment.';
-const credentialPath = /(?:^|[\\/\s=:\x22\x27])(?:auth\.json|hosts\.yml|credentials(?:\.json)?|\.git-credentials|\.netrc|\.npmrc|\.ssh|\.aws|\.gnupg|\.env(?:\.[\w.-]+)?)(?=$|[\\/\s:;|&\x22\x27])/i;
+const policy = `Work locally in this checkout only. Never push, create or update a pull request, or merge through shell commands, scripts or HTTP. Only the separate, user-authorized Worker RPC may publish or merge changes. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
 const publishing = /\b(?:(?:gh|hub)(?:\.exe)?|git-(?:send-pack|credential[\w-]*))\b|\bgit(?:\.exe)?\b[^;&|\n]*\b(?:push|send-pack|request-pull|merge|pull|credential[\w-]*)\b|\bapi\.github\.com\b/i;
 const outputLimit = 24 * 1024;
 const tail = (text) => text.slice(-outputLimit);
@@ -74,6 +74,36 @@ function shellHook(repo, env) {
   };
 }
 
+export function createDeliverTool(repo, runDir) {
+  const file = join(runDir, 'declared.json');
+  return {
+    name: DELIVER_TOOL_NAME, label: 'Deliver outputs',
+    description: 'Register finished files by checkout-relative path for packaging at the end of this turn.',
+    parameters: {
+      type: 'object', required: ['items'], additionalProperties: false,
+      properties: {
+        title: { type: 'string' },
+        items: { type: 'array', minItems: 1, maxItems: 100, items: {
+          type: 'object', required: ['path'], additionalProperties: false,
+          properties: { path: { type: 'string' }, title: { type: 'string' } },
+        } },
+      },
+    },
+    async execute(_id, args) {
+      try {
+        const { items, title } = args;
+        if (title !== undefined && typeof title !== 'string') throw new Error('Invalid output title.');
+        const entries = await resolveDeclared(repo, items);
+        const previous = readTaskFile(file);
+        writeTaskFile(file, { title: title ?? previous?.title, items: [...(previous?.items ?? []), ...entries] });
+        return { content: [{ type: 'text', text: 'Outputs registered for packaging at the end of this turn.' }] };
+      } catch {
+        throw new Error('Could not register outputs. Supply 1–100 ordinary, non-credential files inside the checkout.');
+      }
+    },
+  };
+}
+
 async function loadJob(taskDir, key) {
   const path = join(taskDir, 'task.json');
   // The RPC must atomically commit the run and its process identity before any
@@ -87,6 +117,7 @@ async function loadJob(taskDir, key) {
 }
 
 async function run(root, id, key) {
+  const since = Date.now();
   const taskDir = join(root, 'tasks', id);
   const runDir = join(taskDir, 'runs', key);
   const task = await loadJob(taskDir, key);
@@ -95,14 +126,14 @@ async function run(root, id, key) {
   const repo = join(taskDir, 'repo');
   const stopPath = join(runDir, 'stop.json');
   const controller = new AbortController();
-  let session, runtime, home, unsubscribe;
+  let session, runtime, home, unsubscribe, deliveryError;
   let output = initial ? 'Checking out repository…' : 'Opening task conversation…';
   let lastWritten = '';
   let state = initial ? 'starting' : 'running';
   let error = initial ? 'Repository checkout failed. Check the source branch and GitHub authorization.' : 'Could not reopen the task.';
   const update = (updateState = state, detail) => {
     if (updateState === state && output === lastWritten && !detail) return;
-    writeTaskFile(join(runDir, 'progress.json'), { state: updateState, output, ...(detail ? { error: detail } : {}) });
+    writeTaskFile(join(runDir, 'progress.json'), { state: updateState, output, deliveryError, ...(detail ? { error: detail } : {}) });
     lastWritten = output;
     state = updateState;
   };
@@ -190,11 +221,11 @@ async function run(root, id, key) {
     const settingsManager = sdk.SettingsManager.inMemory({ cacheWarming: 'off' });
     const sessionManager = sdk.SessionManager.open(sessionPath, taskDir, cwd);
     ({ session } = await sdk.createAgentSession({ cwd, agentDir, modelRuntime: runtime, model,
-      sessionManager, settingsManager, resourceLoader, tools: ['read', 'edit', 'write', 'bash'],
+      sessionManager, settingsManager, resourceLoader, tools: ['read', 'edit', 'write', 'bash', DELIVER_TOOL_NAME],
       customTools: [sdk.createReadToolDefinition, sdk.createEditToolDefinition, sdk.createWriteToolDefinition]
         .map(create => scopedFileTool(create(cwd), cwd)).concat(sdk.createBashToolDefinition(cwd, {
           exposeSessionEnvironment: false, spawnHook: shellHook(cwd, toolEnv),
-        })),
+        }), createDeliverTool(cwd, runDir)),
     }));
     let lastAssistant;
     let streamingText = '';
@@ -234,6 +265,20 @@ async function run(root, id, key) {
     } catch {
       successful = false;
       error = 'Could not finish cleaning up the task runner.';
+    }
+    controller.signal.removeEventListener('abort', onStop);
+    // Keep polling stop.json during a long copy. Delivery failures never
+    // replace the model result or its phase-level error.
+    try {
+      if (!checkStop() && readTaskFile(join(taskDir, 'checkout.json')) && present(repo)?.isDirectory()) {
+        const { signal } = controller;
+        const declared = readTaskFile(join(runDir, 'declared.json'));
+        const discovered = await discoverOutputs(repo, { since, signal, branch: task.branch });
+        await createDelivery(taskDir, repo, { taskId: id, runKey: key, title: declared?.title,
+          declared: declared?.items, discovered, source: discovered.source, signal });
+      }
+    } catch {
+      if (!stopping) deliveryError = 'Could not package outputs.';
     } finally {
       clearInterval(poll);
     }
@@ -246,11 +291,13 @@ async function run(root, id, key) {
   }
 }
 
-process.umask(0o077);
-try {
-  const [root, id, key] = process.argv.slice(2);
-  await run(root, id, key);
-} catch {
-  // Access to storage or the runner itself failed; status detects a dead child.
-  process.exitCode = 1;
+if (import.meta.main) {
+  process.umask(0o077);
+  try {
+    const [root, id, key] = process.argv.slice(2);
+    await run(root, id, key);
+  } catch {
+    // Access to storage or the runner itself failed; status detects a dead child.
+    process.exitCode = 1;
+  }
 }
