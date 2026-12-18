@@ -1,6 +1,7 @@
+import { rejectWorker, workerConflict } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
-import { isCloudCwd } from "@/lib/cloud-cwd";
+import { isCloudCwd, isWorkerCloudPath } from "@/lib/cloud-cwd";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { sideChatNameFromText } from "@/lib/session-family";
 import { createSideSession, forkSessionBranch, readForkSourceTitle, SessionForkError } from "@/lib/session-fork";
@@ -38,9 +39,11 @@ function refusal(status: number, code: string, error: string) {
 // POST /api/sessions/[id]/fork - body {}, or { side: true, name? } for a side
 // chat (`/side`, ADR 0007); answers with the new session.
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
   if (!isApiRequestAllowed(req)) return refusal(403, "request-denied", "Untrusted API request");
   if (!hasJsonContentType(req)) return refusal(415, "request-denied", "Content-Type must be application/json");
-  const { id } = await params;
 
   try {
     const body = await req.json().catch(() => null) as { side?: unknown; name?: unknown } | null;
@@ -52,6 +55,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       invalidateSessionListCache();
       return refusal(404, "not_found", "Session not found");
     }
+    if (isWorkerCloudPath(sourcePath)) return workerConflict(req);
     let cwd = opened?.cwd;
     if (!cwd) {
       try {
@@ -73,6 +77,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     // synchronously in this process, so the leaf read here and the file read
     // by forkSessionBranch() see the same entries. The leaf is the one
     // GET /api/sessions/[id] shows: the open wrapper's, else the file's.
+    if (isWorkerCloudPath(sourcePath)) return workerConflict(req);
     const wrapper = getRpcSession(id);
     let liveLeafId = wrapper?.isAlive() ? wrapper.inner.sessionManager.getLeafId() : undefined;
     if (wrapper && liveLeafId !== undefined && !wrapper.isRunning()) {

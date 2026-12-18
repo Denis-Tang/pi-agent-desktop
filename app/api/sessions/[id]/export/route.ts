@@ -1,3 +1,4 @@
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
@@ -107,6 +108,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
   const inline = new URL(req.url).searchParams.get("inline") === "1";
 
   try {

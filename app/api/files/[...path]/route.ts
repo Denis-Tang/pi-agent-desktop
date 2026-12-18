@@ -1,3 +1,5 @@
+import { isWorkerCloudPath } from "@/lib/cloud-cwd";
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { NextRequest, NextResponse } from "next/server";
 import { readTextPreviewChunk } from "@/lib/text-preview";
 import fs from "fs";
@@ -193,6 +195,9 @@ export async function POST(
 
   try {
     const { path: segments } = await params;
+    if (isWorkerCloudPath(filePathFromApiSegments(segments))) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
     const type = request.nextUrl.searchParams.get("type") ?? "upload";
     if (type === "allow-link") return allowLinkedDirectory(request, segments);
 
@@ -245,6 +250,7 @@ export async function POST(
           return NextResponse.json({ error: `Source path must be absolute: ${rawPath}` }, { status: 400 });
         }
         const sourcePath = resolver.resolve(trimmed);
+        if (isWorkerCloudPath(sourcePath)) return NextResponse.json({ error: "Access denied" }, { status: 403 });
         let stat: fs.Stats;
         try {
           stat = fs.lstatSync(sourcePath);
@@ -612,6 +618,10 @@ export async function GET(
   try {
     const { path: segments } = await params;
     const filePath = filePathFromApiSegments(segments);
+    const sessionId = request.nextUrl.searchParams.get("sessionId");
+    const denied = rejectWorker(request, sessionId);
+    if (denied?.status === 403) return denied;
+    if (isWorkerCloudPath(filePath)) return NextResponse.json({ error: "Access denied" }, { status: 403 });
     // Authorization collapses `..` lexically, but the filesystem applies it
     // after following links, so `link/../x` names a file beside the link's
     // target, outside the roots. URL parsing already drops real `..` segments;
@@ -628,13 +638,13 @@ export async function GET(
     if (!type) {
       return NextResponse.json({ error: "Invalid file request type" }, { status: 400 });
     }
-    const sessionId = request.nextUrl.searchParams.get("sessionId");
 
     const allowedRoots = await getAllowedFileRoots();
     const allowedByRoot = isFilePathAllowed(filePath, allowedRoots);
     const allowedBySessionReference =
       !allowedByRoot &&
       type !== "list" &&
+      !denied &&
       await isFilePathReferencedBySession(filePath, sessionId);
     if (!allowedByRoot && !allowedBySessionReference) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });

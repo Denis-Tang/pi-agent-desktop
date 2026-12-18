@@ -1,3 +1,4 @@
+import { readWorker, workerConflict, workerFailure } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { resolveSessionPath, openSessionManager, buildSessionContext } from "@/lib/session-reader";
 import { getLiveRpcSession } from "@/lib/rpc-manager";
@@ -9,6 +10,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const worker = await readWorker(req, id);
+  if (worker instanceof Response) return worker;
   const url = new URL(req.url);
   const leafId = url.searchParams.get("leafId") ?? undefined;
   const deferThinking = url.searchParams.has("deferThinking");
@@ -24,6 +27,16 @@ export async function GET(
   const wholeTurns = url.searchParams.has("wholeTurns");
 
   try {
+    if (worker) {
+      const current = worker.sm.getLeafId();
+      if ((leafId && leafId !== current) || (before && !worker.sm.getBranch().some(entry => entry.id === before))) {
+        return workerConflict(req);
+      }
+      const context = buildSessionContext(worker.sm.getEntries() as never, before ?? current, {
+        deferThinking, deferToolResultImages, tail, excludeLeaf: Boolean(before), wholeTurns, sessionId: id,
+      });
+      return NextResponse.json({ context, tail, before: before ?? null, leafId: current });
+    }
     const liveRpc = getLiveRpcSession(id);
     const filePath = liveRpc ? null : await resolveSessionPath(id);
     if (!liveRpc && !filePath) {
@@ -53,6 +66,7 @@ export async function GET(
 
     return NextResponse.json({ context, tail, before: before ?? null, leafId: branchLeafId });
   } catch (error) {
+    if (worker) return workerFailure();
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }

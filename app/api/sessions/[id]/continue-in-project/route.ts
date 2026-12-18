@@ -1,3 +1,4 @@
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { existsSync, readFileSync, rmSync, statSync } from "fs";
 import { resolve } from "path";
 import { NextResponse } from "next/server";
@@ -26,6 +27,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
   try {
     const body = await req.json() as { cwd?: unknown };
     if (typeof body.cwd !== "string" || !body.cwd.trim()) {

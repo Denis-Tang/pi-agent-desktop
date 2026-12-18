@@ -1,3 +1,5 @@
+import { isWorkerCloudPath } from "./cloud-cwd";
+import { parseWorkerSessionId } from "./worker-chat";
 // Fork-owned: forking a session file, and ctx.newSession / ctx.fork /
 // ctx.switchSession from an extension command. The pi CLI replaces its single
 // session in place (AgentSessionRuntime); Pi Web hosts many, so the target gets
@@ -56,8 +58,10 @@ export function writeForkedSession(
 ): { newSessionId: string; newSessionFile: string } {
   const sessionManager = inner.sessionManager;
   const currentSessionFile = inner.sessionFile;
+  if (isWorkerCloudPath(currentSessionFile)) throw new Error("Worker session");
   if (!currentSessionFile) throw new Error("Persisted session is missing a session file");
   const sessionDir = sessionManager.getSessionDir();
+  if (isWorkerCloudPath(sessionDir)) throw new Error("Worker session");
   let newSessionFile: string;
   let forkedManager: SessionManager;
 
@@ -188,6 +192,7 @@ export function createSessionReplacementActions<S extends StartedSession>(host: 
   };
 
   const switchSession: ExtensionCommandContextActionsLike["switchSession"] = async (sessionPath, options) => {
+    if (isWorkerCloudPath(sessionPath)) throw new Error("Worker session");
     if (!existsSync(sessionPath)) throw new Error(`Session file not found: ${sessionPath}`);
     if (await cancelledBySessionReplacementHook({
       type: "session_before_switch",
@@ -196,7 +201,9 @@ export function createSessionReplacementActions<S extends StartedSession>(host: 
     })) {
       return { cancelled: true };
     }
+    if (isWorkerCloudPath(sessionPath)) throw new Error("Worker session");
     const sessionId = SessionManager.open(sessionPath, undefined).getSessionId();
+    if (parseWorkerSessionId(sessionId)) throw new Error("Worker session");
     cacheSessionPath(sessionId, sessionPath);
     return moveToReplacementSession(sessionId, sessionPath, options?.withSession);
   };

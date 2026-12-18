@@ -1,3 +1,4 @@
+import { workerAgent } from "@/lib/worker-session-dispatch";
 import { createAgentEventStream } from "@/lib/agent-event-stream";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
@@ -15,12 +16,19 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  if (req.signal.aborted) return new Response(null, { status: 204 });
   const searchParams = new URL(req.url).searchParams;
   const holderParam = searchParams.get("holder");
   // `resume=<epoch>:<seq>`: the last event the page saw before its stream dropped mid-run.
   const resume = parseResumePoint(searchParams.get("resume"));
   const holder = isValidLivenessHolder(holderParam) ? holderParam : null;
+
+  const worker = await workerAgent(req, id, (proxy) => {
+    if (req.signal.aborted) return new Response(null, { status: 204 });
+    const meta = { holder, ...describeStreamClient(req.headers) };
+    return streamResponse(createAgentEventStream(req, id, Promise.resolve(proxy), meta, resume));
+  });
+  if (worker) return worker;
+  if (req.signal.aborted) return new Response(null, { status: 204 });
 
   // Fast path: already-running session
   const session = getRpcSession(id);
@@ -38,6 +46,10 @@ export async function GET(
 
   const stream = createAgentEventStream(req, id, sessionPromise, { holder, ...describeStreamClient(req.headers) }, resume);
 
+  return streamResponse(stream);
+}
+
+function streamResponse(stream: ReadableStream) {
   return new Response(stream, {
     headers: {
       "Content-Type": "text/event-stream",

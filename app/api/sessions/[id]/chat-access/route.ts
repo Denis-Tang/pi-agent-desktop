@@ -1,3 +1,4 @@
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { isChatFolderPath, isChatWorkspacePath } from "@/lib/chat-workspace";
@@ -48,6 +49,8 @@ async function describeChat(id: string, local = true): Promise<{ access: ChatAcc
 // GET /api/sessions/[id]/chat-access - the chat's folder and whether it may use the computer.
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
   try {
     // Unlocking is offered only where it can be done: on this computer.
     const described = await describeChat(id, isLocalRequest(req));
@@ -62,6 +65,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 // Lets one chat use the user's computer (a shell, files anywhere), or takes that back.
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
   if (!isApiRequestAllowed(req)) {
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
   }

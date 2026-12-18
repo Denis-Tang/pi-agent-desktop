@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { cloudRoot } from "./cloud-delivery";
 import { cloudTaskForCwd } from "./cloud-task";
 
 function realpathOrSelf(absolute: string): string {
@@ -9,6 +10,32 @@ function realpathOrSelf(absolute: string): string {
   } catch {
     return absolute;
   }
+}
+
+// A new session file may not exist yet. Resolve the nearest existing parent
+// too, so a junction cannot turn a future local write into a mirror write.
+function realTarget(path: string): string {
+  let parent = path;
+  const tail: string[] = [];
+  for (;;) {
+    try { return resolve(realpathSync.native(parent), ...tail); }
+    catch {
+      const next = dirname(parent);
+      if (next === parent) return resolve(path);
+      tail.unshift(basename(parent));
+      parent = next;
+    }
+  }
+}
+
+export function isWorkerCloudPath(path?: string | null): boolean {
+  if (!path) return false;
+  const root = cloudRoot();
+  const inside = (base: string, target: string) => {
+    const suffix = relative(base, target);
+    return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
+  };
+  return inside(root, path) || inside(realTarget(root), realTarget(path));
 }
 
 function taskForRealCwd(cwd: string, task = cloudTaskForCwd(cwd)): string | undefined {
@@ -56,7 +83,7 @@ export function cloudCwdIdentity(cwd: string): { task: string; cwd: string } | u
 export function isCloudCwd(cwd?: string | null): boolean {
   if (!cwd) return false;
   try {
-    return cloudCwdIdentity(cwd) !== undefined;
+    return isWorkerCloudPath(cwd) || cloudCwdIdentity(cwd) !== undefined;
   } catch {
     return true;
   }
