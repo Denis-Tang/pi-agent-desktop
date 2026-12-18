@@ -5,7 +5,9 @@
 - 仅用于本人管理的可信 Linux 账号和可信仓库。前提：SSH 主机密钥已经核对、可无交互登录，Node ≥22.19、npm、Git、`flock`、`/proc` 可用。设置 → 开发服务器 → 保存并启用 SSH 别名 → 部署 Worker。部署用锁文件安装依赖，在 `~/.pi-worker` 原子切换 `current`，重新部署不覆盖任务和登录。首次安装缺少 `gh` 时尝试下载校验过的 Linux x64/arm64 版到私有 `bin/`，需 curl、tar、sha256sum。若下载失败，仍可用公开仓库，请自行安装 GitHub CLI。
 - 检测 Worker → 连接 ChatGPT。用浏览器授权，在设置页粘贴最终回调地址（不要发到会话）。这是节点独立的 OAuth 注册和刷新会话，不复制本地登录。GitHub 是另一次授权：在服务器用户的终端运行 `PATH="$HOME/.pi-worker/bin:$PATH" gh auth login --hostname github.com --git-protocol https --web`。私有仓库和发布需要相应权限。GitHub 与模型授权都由节点保管，目录隔离和命令限制不是同 UID 沙箱。
 - 项目新会话 → 工作位置 → 云开发 · 独立 Worker。任务按服务器保存和重新打开，不通过本机 AgentSession。分支留空使用所选源码分支；也可以指定新分支。后台执行由独立 Node 进程负责，电脑可离线，服务器必须保持运行。进程被杀不会自动重放任务。任务状态展示最近输出，完整 SDK 会话保留于节点。审查 Diff 后才可点击推送并创建 PR；工作分支为 main 时需指定新分支，否则快进对应分支，目标为 main。刷新当前 PR 后，按钮、`合并 PR`、`合并 PR #123` 或 `/merge` 操作只针对当前 PR，提交前复核 head。远端结果不明时先刷新，不盲目重试。
-- 通信只通过 SSH 标准输入输出，不开公网端口。`app/api/cloud/worker/route.ts` 仅接收本地显式请求；`lib/worker-ssh.ts` 固定部署文件和远端命令。`worker/main.mjs` 分派任务、授权及 Git 操作。单任务 RPC 用 `flock` 串行化。
+- 通信只通过 SSH 标准输入输出，不开公网端口。`app/api/cloud/worker/route.ts` 仅接收本地显式请求；`lib/worker-ssh.ts` 固定部署文件和远端命令。`worker/main.mjs` 分派任务、授权及 Git 操作。任务操作用 `flock` 串行化，读取不可变成果的两个 RPC 不取任务锁。
+- **Worker 0.2.0 成果交付**。模型可用 `deliver_outputs` 每次登记 1–100 个仓库相对路径，写入 `runs/<runKey>/declared.json`。已就绪的工作副本在本轮完成或失败后，合并登记项、本轮修改的可预览文件和指定输出目录中的忽略文件，补齐 glTF 的本地资源。停止的轮次不打包。打包失败仅在 `progress.json` 记下 `deliveryError`，保留原任务结果。
+- `worker/deliver.mjs` 校验路径和链接、检查空间、复制并计算 SHA-256，跳过与上一份清单同路径同内容的文件，最后原子写入 `tasks/<id>/deliveries/<deliveryId>/manifest.json`。`deliveries` 返回最近 50 份有效清单，`deliveryRead` 只读清单内的快照文件，首行给出完整大小和摘要，随后从请求偏移发送原始字节。大小限制、排除规则和帧格式见 [P1 成果回收](cloud-workspaces.md#p1-成果回收本阶段施工范围)。
 - **每次 SSH 都启动并销毁 PRoot 的设备**：仅 `detached` 不足以保活。需在外层宿主常驻启动 `worker/bridge.mjs`，它仅通过私有 Unix socket 接收请求。荣耀手机已在 Termux 端启动；手机重启或 Termux 被系统清理后，重新执行以下命令。普通 Linux 无需此步骤。不要在有任务执行时重启服务。
 
 ```sh

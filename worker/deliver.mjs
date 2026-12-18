@@ -4,6 +4,14 @@
 // of the delivery rules; lib/cloud-delivery.ts mirrors the constants and a
 // contract test keeps them equal.
 
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, createReadStream } from 'node:fs';
+import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rm, statfs } from 'node:fs/promises';
+import { basename, dirname, join, posix } from 'node:path';
+import { promisify } from 'node:util';
+import { readTaskFile, writeTaskFile } from './tasks.mjs';
+
 export const DELIVERY_MANIFEST_VERSION = 1;
 export const MIB = 1024 * 1024;
 /** Files above this are listed as skipped ("too-large"). */
@@ -56,55 +64,246 @@ export function relativeDeliveryPath(value) {
   return value;
 }
 
-// ---------------------------------------------------------------------------
-// TODO(P1, Codex): implement the functions below to the contract in
-// docs/agents/cloud-workspaces.md. Keep them free of console output; errors
-// that may leave the host must be static messages (see worker/main.mjs).
-// ---------------------------------------------------------------------------
+export const credentialPath = /(?:^|[\\/\s=:\x22\x27])(?:auth\.json|hosts\.yml|credentials(?:\.json)?|\.git-credentials|\.netrc|\.npmrc|\.ssh|\.aws|\.gnupg|\.env(?:\.[\w.-]+)?)(?=$|[\\/\s:;|&\x22\x27])/i;
+export const isUuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+const exec = promisify(execFile);
 
-/**
- * Candidate outputs of a run: changed/untracked files since `since` (epoch ms)
- * from `git status`, plus ignored files under OUTPUT_DIRS; previewable types
- * only. Applies exclusions, link/hard-link checks and size classes.
- * @returns {Promise<{ items: Array<{path:string,type:string,size:number}>, skipped: Array<{path:string,reason:string}> }>}
- */
-export async function discoverOutputs(repo, { since, signal } = {}) {
-  void repo; void since; void signal;
-  throw new Error('discoverOutputs: not implemented');
+async function git(repo, args, signal) {
+  // Don't inherit a caller's index, worktree, helpers or provider environment.
+  const env = Object.fromEntries(['PATH', 'SystemRoot', 'LANG'].filter(k => process.env[k]).map(k => [k, process.env[k]]));
+  const { stdout } = await exec('git', ['-c', 'credential.helper=', '-c', 'core.hooksPath=/dev/null',
+    '-c', 'core.fsmonitor=false', ...args], { cwd: repo, signal, windowsHide: true, timeout: 60000,
+    maxBuffer: 8 * MIB, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '0' } });
+  return stdout;
 }
 
-/**
- * Validates `deliver_outputs` items against the repository (same checks as
- * run.mjs guardPath) and returns normalized entries. `.gltf` pulls in its
- * relative `uri` companions.
- */
+function allowed(path) {
+  return relativeDeliveryPath(path) && !path.startsWith('~') && !credentialPath.test(path)
+    && !path.split('/').some(part => EXCLUDED_SEGMENTS.includes(part.toLowerCase()) || /^\.env/i.test(part));
+}
+
+// A link to a different file *inside* the checkout is also forbidden. Check
+// every component, including junctions, before reading JSON, copying or serving.
+async function ordinaryFile(root, path) {
+  if (!allowed(path)) return;
+  let file = root;
+  for (const part of path.split('/')) {
+    if (!(await lstat(file)).isDirectory()) return;
+    file = join(file, part);
+  }
+  const stat = await lstat(file);
+  if (stat.isFile() && stat.nlink === 1 && await realpath(file) === join(await realpath(root), path)) return stat;
+}
+
+async function companions(repo, path) {
+  let json;
+  try { json = JSON.parse(await readFile(join(repo, path), 'utf8')); }
+  catch (error) { if (error instanceof SyntaxError) return []; throw error; }
+  const paths = [];
+  for (const group of [json?.buffers, json?.images]) {
+    if (!Array.isArray(group)) continue;
+    for (const entry of group) {
+      if (typeof entry?.uri !== 'string' || /^data:/i.test(entry.uri)) continue;
+      let uri;
+      try { uri = decodeURIComponent(entry.uri.split(/[?#]/, 1)[0]); }
+      catch { continue; }
+      if (!uri || /^(?:[a-z][\w+.-]*:|\/)/i.test(uri) || uri.includes('\\')) continue;
+      const companion = posix.join(posix.dirname(path), uri);
+      if (allowed(companion)) paths.push(companion);
+    }
+  }
+  return paths;
+}
+
+// Registration rejects unsafe explicit entries. Discovery and final packaging
+// can skip missing or replaced files without losing the rest of a turn.
+async function collect(repo, entries, { since, signal, strict = false } = {}) {
+  const items = new Map(), skipped = [];
+  let total = 0;
+  async function add(entry, companion = false) {
+    signal?.throwIfAborted();
+    const { path, title, origin } = entry ?? {};
+    const required = strict && !companion;
+    if (required && title !== undefined && typeof title !== 'string') throw new Error('Invalid output title.');
+    // A glTF companion can also be named explicitly later in the same turn.
+    if (items.has(path)) {
+      if (title !== undefined) items.get(path).title = title;
+      return;
+    }
+    const stat = await ordinaryFile(repo, path).catch(error => {
+      if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+    });
+    if (!stat) {
+      if (required) throw new Error('Use an ordinary, non-credential file inside the task checkout.');
+      if (relativeDeliveryPath(path)) skipped.push({ path, reason: 'excluded' });
+      return;
+    }
+    if (!companion && stat.mtimeMs < since) return;
+    const { size } = stat;
+    const reason = size > MAX_FILE_BYTES ? 'too-large'
+      : items.size >= MAX_ITEMS || total + size > MAX_TOTAL_BYTES ? 'limit' : undefined;
+    if (!strict && reason) {
+      skipped.push({ path, reason });
+      return;
+    }
+    total += size;
+    items.set(path, { path, type: deliveryType(path), size, auto: size <= AUTO_DOWNLOAD_BYTES,
+      ...(origin && { origin }), ...(title !== undefined && { title }) });
+    if (!companion && !reason && /\.gltf$/i.test(path)) {
+      for (const part of await companions(repo, path)) await add({ path: part, origin }, true);
+    }
+  }
+  for (const entry of entries) await add(entry);
+  return { items: [...items.values()], skipped, total };
+}
+
+export async function discoverOutputs(repo, { since, signal, branch } = {}) {
+  if (!(await lstat(repo)).isDirectory() || !(await lstat(join(repo, '.git'))).isDirectory()) {
+    throw new Error('Invalid checkout.');
+  }
+  const status = await git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], signal);
+  const ignored = await git(repo, ['ls-files', '-o', '-i', '--exclude-standard', '-z', '--', ...OUTPUT_DIRS], signal);
+  const paths = ignored.split('\0');
+  const records = status.split('\0');
+  for (let i = 0; i < records.length; i++) {
+    const code = records[i].slice(0, 2);
+    if (code && code[1] !== 'D' && code !== 'D ') paths.push(records[i].slice(3));
+    if (/[RC]/.test(code)) i++; // -z gives the destination first, then the old path.
+  }
+  const entries = paths.filter(path => relativeDeliveryPath(path) && deliveryType(path) !== 'other').map(path => ({ path }));
+  const { items, skipped } = await collect(repo, entries, { since, signal });
+  if (!branch) return { items, skipped };
+  const head = (await git(repo, ['rev-parse', 'HEAD'], signal)).trim();
+  return { items, skipped, source: { branch, head, dirty: !!status } };
+}
+
 export async function resolveDeclared(repo, items) {
-  void repo; void items;
-  throw new Error('resolveDeclared: not implemented');
+  if (!Array.isArray(items) || !items.length || items.length > 100) throw new Error('Invalid output list.');
+  return (await collect(repo, items, { strict: true })).items;
 }
 
-/**
- * Copies declared + discovered files into tasks/<id>/deliveries/<deliveryId>/files,
- * hashes them, dedupes against the previous delivery and atomically writes
- * manifest.json. Returns the manifest, or undefined when nothing is new.
- */
-export async function createDelivery(taskDir, repo, { taskId, runKey, title, declared, discovered, source, signal } = {}) {
-  void taskDir; void repo; void taskId; void runKey; void title; void declared; void discovered; void source; void signal;
-  throw new Error('createDelivery: not implemented');
+function validManifest(m, taskId, id) {
+  const title = value => value === undefined || typeof value === 'string';
+  const seen = new Set();
+  let total = 0;
+  return m?.version === DELIVERY_MANIFEST_VERSION && m.id === id && m.taskId === taskId && isUuid(m.runKey)
+    && typeof m.createdAt === 'string' && Number.isFinite(Date.parse(m.createdAt)) && title(m.title)
+    && typeof m.source?.branch === 'string' && m.source.branch && typeof m.source.head === 'string'
+    && /^[a-f0-9]{40}$/.test(m.source.head) && typeof m.source.dirty === 'boolean'
+    && Array.isArray(m.items) && m.items.length <= MAX_ITEMS && m.items.every(item => {
+      if (!allowed(item?.path) || seen.has(item.path)) return false;
+      seen.add(item.path);
+      total += item.size;
+      return item.type === deliveryType(item.path) && Number.isSafeInteger(item.size) && item.size >= 0
+        && item.size <= MAX_FILE_BYTES && total <= MAX_TOTAL_BYTES && item.auto === (item.size <= AUTO_DOWNLOAD_BYTES)
+        && typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256)
+        && ['declared', 'auto'].includes(item.origin) && title(item.title);
+    }) && Array.isArray(m.skipped) && m.skipped.every(s => relativeDeliveryPath(s?.path) && SKIP_REASONS.includes(s.reason));
 }
 
-/** Manifests of a task, newest first, at most MAX_LISTED_DELIVERIES. */
+async function directory(path) {
+  if (!(await lstat(path)).isDirectory()) throw new Error('Invalid delivery directory.');
+  return path;
+}
+
+async function readManifest(taskDir, id) {
+  const dir = await directory(join(taskDir, 'deliveries', id));
+  const manifest = readTaskFile(join(dir, 'manifest.json'));
+  if (validManifest(manifest, basename(taskDir), id)) return manifest;
+}
+
 export async function listDeliveries(taskDir) {
-  void taskDir;
-  throw new Error('listDeliveries: not implemented');
+  await directory(taskDir);
+  const root = join(taskDir, 'deliveries');
+  const manifests = [];
+  let names;
+  try { names = await readdir(await directory(root)); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  for (const id of names) {
+    if (!isUuid(id)) continue;
+    try {
+      const manifest = await readManifest(taskDir, id);
+      if (manifest) manifests.push(manifest);
+    } catch { /* Unreadable or malformed entries do not hide older deliveries. */ }
+  }
+  return manifests.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, MAX_LISTED_DELIVERIES);
 }
 
-/**
- * Opens a delivered file for the binary `deliveryRead` frame. `path` must be an
- * item of that manifest; re-checks link/nlink before opening.
- * @returns {Promise<{ size:number, sha256:string, stream: import('node:stream').Readable }>}
- */
+export async function createDelivery(taskDir, repo, { taskId, runKey, title, declared = [], discovered, source, signal } = {}) {
+  if (!isUuid(taskId) || basename(taskDir) !== taskId || !isUuid(runKey)) throw new Error('Invalid delivery ID.');
+  const entries = [...declared.map(item => ({ ...item, origin: 'declared' })),
+    ...(discovered?.items ?? []).map(item => ({ ...item, origin: 'auto' }))];
+  const { items: candidates, skipped, total } = await collect(repo, entries, { signal });
+  if (!candidates.length) return;
+  const [previous] = await listDeliveries(taskDir);
+  const hashes = new Map(previous?.items.map(item => [item.path, item.sha256]));
+  // Each delivery must preview on its own: files a delivered glTF references
+  // are never deduplicated against an older snapshot.
+  const linked = new Set();
+  for (const item of candidates) {
+    if (/\.gltf$/i.test(item.path)) for (const part of await companions(repo, item.path)) linked.add(part);
+  }
+  const root = join(taskDir, 'deliveries');
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const { bavail, bsize } = await statfs(root);
+  if (bavail * bsize < total + MIN_FREE_BYTES) throw new Error('Insufficient space for outputs.');
+  const id = randomUUID(), dir = join(root, id);
+  await mkdir(dir, { mode: 0o700 });
+  let published = false;
+  try {
+    const items = [];
+    for (const item of candidates) {
+      signal?.throwIfAborted();
+      const file = join(dir, 'files', item.path);
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+      const stat = await ordinaryFile(repo, item.path);
+      if (stat?.size !== item.size) throw new Error('Output changed during packaging.');
+      await copyFile(join(repo, item.path), file, constants.COPYFILE_EXCL);
+      await chmod(file, 0o600);
+      if ((await lstat(file)).size !== item.size) throw new Error('Output changed during packaging.');
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
+      const sha256 = hash.digest('hex');
+      if (hashes.get(item.path) === sha256 && !linked.has(item.path)) await rm(file);
+      else items.push({ ...item, sha256 });
+    }
+    if (!items.length) return;
+    const known = new Set([...candidates, ...skipped].map(item => item.path));
+    for (const skip of discovered?.skipped ?? []) if (!known.has(skip.path)) skipped.push(skip);
+    const manifest = { version: DELIVERY_MANIFEST_VERSION, id, taskId, runKey, createdAt: new Date().toISOString(),
+      ...(title !== undefined && { title }), source, items, skipped };
+    if (!validManifest(manifest, taskId, id)) throw new Error('Invalid delivery manifest.');
+    signal?.throwIfAborted();
+    // Readers see only the atomic manifest rename, never a partial snapshot.
+    writeTaskFile(join(dir, 'manifest.json'), manifest);
+    published = true;
+    return manifest;
+  } finally {
+    if (!published) await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function openDeliveryFile(taskDir, deliveryId, path, offset) {
-  void taskDir; void deliveryId; void path; void offset;
-  throw new Error('openDeliveryFile: not implemented');
+  const invalid = new Error('Invalid delivery file.');
+  if (!isUuid(basename(taskDir)) || !isUuid(deliveryId) || !allowed(path)
+    || !Number.isSafeInteger(offset) || offset < 0) throw invalid;
+  await directory(taskDir);
+  await directory(join(taskDir, 'deliveries'));
+  const manifest = await readManifest(taskDir, deliveryId);
+  const item = manifest?.items.find(entry => entry.path === path);
+  if (!item || offset > item.size) throw invalid;
+  const root = join(taskDir, 'deliveries', deliveryId, 'files');
+  const stat = await ordinaryFile(root, path);
+  if (stat?.size !== item.size) throw invalid;
+  // Open before sending a success header. Check the actual descriptor too.
+  const handle = await open(join(root, path), constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const actual = await handle.stat();
+    if (actual.ino !== stat.ino || actual.dev !== stat.dev || actual.nlink !== 1 || actual.size !== item.size) throw invalid;
+    return { size: item.size, sha256: item.sha256, stream: handle.createReadStream({ start: offset }) };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
 }

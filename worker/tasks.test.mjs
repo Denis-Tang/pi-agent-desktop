@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
+import { listDeliveries } from './deliver.mjs';
 
 const exec = promisify(execFile);
 const fakeToken = 'this-is-only-a-fixture-api-key';
@@ -46,7 +47,7 @@ async function fixture(t, provider) {
   t.after(async () => { await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   await mkdir(modules);
   await mkdir(agentDir, { recursive: true });
-  await Promise.all(['tasks.mjs', 'run.mjs'].map(name => copyFile(new URL(name, packageDir), join(modules, name))));
+  await Promise.all(['tasks.mjs', 'run.mjs', 'deliver.mjs'].map(name => copyFile(new URL(name, packageDir), join(modules, name))));
   await writeFile(join(modules, 'git.mjs'), fixtureGit);
   const paths = [new URL('node_modules/', packageDir), new URL('../node_modules/', packageDir)];
   for (const [index, path] of paths.entries()) {
@@ -232,6 +233,7 @@ test('real SDK tools keep publishing out of the shell and do not pass credential
     ['read', { path: '../../../agent/auth.json' }],
     ['bash', { command: 'printf "%s|%s|%s" "${GH_TOKEN-unset}" "${OPENAI_API_KEY-unset}" "$HOME"' }],
     ['write', { path: 'change.txt', content: 'local change' }],
+    ['deliver_outputs', { items: [{ path: 'checkout-fixture.json' }] }],
   ];
   const { rpc, tasks, seen, dir } = await fixture(t, async (body, res) => {
     if (body.messages.some(message => message.role === 'tool')) {
@@ -251,9 +253,61 @@ test('real SDK tools keep publishing out of the shell and do not pass credential
   for (const result of tools.slice(0, 3)) assert.match(result, /forbidden in the Worker shell/);
   assert.match(tools[3], /ordinary, non-credential file/);
   assert.match(tools[4], /unset\|unset\|.*home-/);
+  assert.match(tools[6], /registered|已登记/i);
+  assert.ok(seen[0].body.tools.some(tool => tool.function.name === 'deliver_outputs'));
+  // This checkout fixture has no Git metadata. Packaging must not fail the turn.
+  const { run } = JSON.parse(await readFile(join(dir(req.id), 'task.json'), 'utf8'));
+  const progress = JSON.parse(await readFile(join(dir(req.id), 'runs', run.key, 'progress.json'), 'utf8'));
+  assert.equal(progress.deliveryError, 'Could not package outputs.');
   assert.ok(!JSON.stringify(seen).includes('fixture-gh-token'));
   assert.ok(!JSON.stringify(seen).includes('fixture-not-exported-to-tools'));
   assert.equal(await readFile(join(dir(req.id), 'repo', 'change.txt'), 'utf8'), 'local change');
+});
+
+test('runner snapshots completed and failed turns before final status, never stopped turns', { timeout: 40_000 }, async t => {
+  const req = start(randomUUID(), { branch: 'demo' });
+  let head;
+  const { tasks, dir } = await fixture(t, async (body, res) => {
+    const prompt = userText(body);
+    if (prompt === 'first' && !head) {
+      // A detached empty tree supplies a real Git object for rev-parse and
+      // status without creating a commit or branch in the temporary checkout.
+      const env = Object.fromEntries(['PATH', 'SystemRoot'].map(key => [key, process.env[key]]));
+      const git = args => exec('git', args, { cwd: repo, env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+      await git(['init', '-q']);
+      head = (await git(['write-tree'])).stdout.trim();
+      await writeFile(join(repo, '.git', 'HEAD'), head + '\n');
+      await writeFile(join(repo, 'first.png'), 'preview');
+      const args = { title: 'Demo', items: [{ path: 'checkout-fixture.json' }] };
+      return stream(res, { tool_calls: [{ index: 0, id: 'register', type: 'function',
+        function: { name: 'deliver_outputs', arguments: JSON.stringify(args) } }] }, 'tool_calls');
+    }
+    if (prompt === 'first') return stream(res, { content: 'Ready' }, 'stop');
+    await writeFile(join(repo, prompt + '.png'), 'preview');
+    if (prompt === 'hold') return stream(res, { content: 'Working' });
+    res.writeHead(401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: privateDetail } }));
+  });
+  const { id } = req;
+  const repo = join(dir(id), 'repo');
+  const status = () => tasks({ action: 'status', id });
+  const send = prompt => tasks({ action: 'send', id, requestId: randomUUID(), prompt });
+  await tasks(req);
+  assert.equal((await until(status, terminal)).state, 'completed');
+  const [first] = await listDeliveries(dir(id));
+  assert.deepEqual(first.source, { branch: 'demo', head, dirty: true });
+  assert.equal(first.title, 'Demo');
+  assert.deepEqual(first.items.map(item => [item.path, item.origin]), [['checkout-fixture.json', 'declared'], ['first.png', 'auto']]);
+  await send('fail');
+  assert.equal((await until(status, terminal)).state, 'failed');
+  const deliveries = await listDeliveries(dir(id));
+  assert.equal(deliveries.length, 2);
+  assert.deepEqual(deliveries[0].items.map(item => item.path), ['fail.png']);
+  await send('hold');
+  await until(status, item => item.output === 'Working');
+  await tasks({ action: 'stop', id });
+  assert.equal((await until(status, terminal)).state, 'stopped');
+  assert.deepEqual(await listDeliveries(dir(id)), deliveries);
 });
 
 test('validation and checkout errors are safe, stable and task-local', { timeout: 20_000 }, async (t) => {
