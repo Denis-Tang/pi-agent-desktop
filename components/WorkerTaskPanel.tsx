@@ -1,57 +1,55 @@
 "use client";
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import type { SessionInfo } from "@/lib/types";
+import { compareVersions, MIN_CHAT_WORKER_VERSION, workerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
 import { AppSelect } from "./AppSelect";
 import { AtelierIcon } from "./AtelierIcon";
 import type { CloudLocationPicker } from "./ComposerWorkLocation";
 import { localProjectKey, readCloudProjectChoices } from "./composer-cloud-projects";
 import { ConnectionNote, connectionInfo } from "./ServerWorkerControls";
-import { WorkerTaskDetail } from "./WorkerTaskDetail";
+import { WorkerTaskDetail, useWorkerAction, type WorkerAction } from "./WorkerTaskDetail";
 import { cachedWorkerTasks, isWorkerModel, rememberWorkerTasks, requestWorker, workerErrorDetail, workerMergeIntent, type WorkerError, type WorkerProbe, type WorkerStart, type WorkerTask } from "./worker-task-client";
 import { useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
 
-// Serialize mutations in a server view. Leaving the view cancels the HTTP
-// wait, not the remote task; re-entering always recovers via list/status.
-function useWorkerAction() {
-  const pending = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<WorkerError | null>(null);
-  useLayoutEffect(() => () => { pending.current?.abort(); }, []);
-  const run = async (work: (signal: AbortSignal) => Promise<void>) => {
-    if (pending.current) return;
-    const controller = new AbortController();
-    pending.current = controller;
-    setBusy(true);
-    setError(null);
-    try { await work(controller.signal); }
-    catch (error) { if (!controller.signal.aborted) setError(workerErrorDetail(error)); }
-    finally {
-      pending.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  };
-  return { pending, busy, error, clearError: () => setError(null), run };
+interface WorkerEntry {
+  worker?: WorkerSessionInfo;
+  onWorkerSessionCreated?: (session: SessionInfo) => void;
 }
-export type WorkerAction = ReturnType<typeof useWorkerAction>;
 
-export function WorkerTaskPanel({ picker, onBack }: { picker: CloudLocationPicker; onBack: () => void }) {
+export function startedWorkerSession(serverId: string, serverName: string, task: WorkerTask, prompt: string, version?: string): SessionInfo {
+  const { id: taskId, repo, branch, base, model, state } = task;
+  const now = new Date().toISOString();
+  return {
+    id: workerSessionId({ serverId, taskId }), source: "worker", transient: true,
+    // Display only. GET /api/sessions supplies the actual project and mirror paths.
+    cwd: `/pi-web/cloud/${serverId}/repos/${repo}`, path: "",
+    created: now, modified: now, messageCount: 1, firstMessage: prompt.trim().replace(/\s+/g, " ").slice(0, 200),
+    worker: {
+      serverId, serverName, taskId, repo, branch, base, model, state, offline: false,
+      ...(version && compareVersions(version, MIN_CHAT_WORKER_VERSION) < 0 ? { workerOutdated: true } : {}),
+    },
+  };
+}
+
+export function WorkerTaskPanel({ picker, onBack, worker, onWorkerSessionCreated }: WorkerEntry & { picker: CloudLocationPicker; onBack?: () => void }) {
   const tr = useWorkerTaskText();
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
-  const [serverId, setServerId] = useState("");
+  const [serverId, setServerId] = useState(worker?.serverId ?? "");
   const [repoHint] = useState(() => new Map(readCloudProjectChoices().bindings).get(localProjectKey(picker.cwd)) ?? "");
   const enabled = picker.catalog?.servers.filter((server) => server.enabled) ?? [];
   // Default to the first enabled device only on first entry, never silently
   // switch to another server after the selected device becomes unavailable.
   const selected = serverId || enabled[0]?.id || "";
   if (!serverId && selected) setServerId(selected);
-  const available = enabled.some((server) => server.id === selected);
+  const available = enabled.find((server) => server.id === selected);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   return <section className="worker-task-panel" aria-labelledby={headingId}>
     <div className="worker-task-layout">
       <header className="worker-task-header">
         <div className="worker-task-actions">
-          <button type="button" className="worker-task-button" onClick={onBack}>{tr("workerTask.back")}</button>
+          {onBack && <button type="button" className="worker-task-button" onClick={onBack}>{tr("workerTask.back")}</button>}
           <button type="button" className="worker-task-button" onClick={picker.manageServers}>{tr("workerTask.manage")}</button>
         </div>
         <h1 id={headingId} tabIndex={-1} ref={heading}><AtelierIcon kind="cloud" size={20} />{tr("workerTask.title")}</h1>
@@ -65,12 +63,16 @@ export function WorkerTaskPanel({ picker, onBack }: { picker: CloudLocationPicke
       {picker.catalog === undefined ? <p role="status">{tr("workerTask.loading")}</p>
         : picker.catalog === null ? <div role="alert" className="worker-task-error">{tr("workerTask.serversError")} <button type="button" className="worker-task-button" onClick={picker.openCatalog}>{tr("workerTask.retry")}</button></div>
           : !enabled.length ? <p>{tr("workerTask.serversEmpty")}</p> : null}
-      {available && <WorkerServerView key={JSON.stringify([selected, picker.catalog?.revision])} serverId={selected} repoHint={repoHint} tr={tr} />}
+      {available && <WorkerServerView key={JSON.stringify([selected, picker.catalog?.revision, worker?.taskId])}
+        worker={worker?.serverId === selected ? worker : undefined} onWorkerSessionCreated={onWorkerSessionCreated}
+        serverId={selected} serverName={available.name} repoHint={repoHint} tr={tr} />}
     </div>
   </section>;
 }
 
-function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHint: string; tr: WorkerTaskText }) {
+function WorkerServerView({ serverId, serverName, repoHint, tr, worker, onWorkerSessionCreated }: WorkerEntry & {
+  serverId: string; serverName: string; repoHint: string; tr: WorkerTaskText;
+}) {
   const [probe, setProbe] = useState<WorkerProbe>();
   const [probeError, setProbeError] = useState<WorkerError | null>(null);
   const [probeVersion, recheckProbe] = useState(0);
@@ -79,13 +81,14 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
   const [listError, setListError] = useState<WorkerError | null>(null);
   const [listVersion, refreshList] = useState(0);
   const [loadingList, setLoadingList] = useState(true);
-  const [selected, select] = useState<WorkerTask | null>(null);
+  const [selected, select] = useState<WorkerTask | null>(() => worker ? { ...worker, id: worker.taskId, output: "" } : null);
   const updatesDuringList = useRef(new Map<string, WorkerTask>());
   const action = useWorkerAction();
   const offline = listError !== null || probeError !== null;
   const connectionFailed = probeError?.transport || listError?.transport;
   const tasks = new Map((offline ? cached : []).map(task => [task.id, task]));
   for (const task of list ?? []) tasks.set(task.id, task);
+  if (selected && !tasks.has(selected.id)) tasks.set(selected.id, selected);
 
   useEffect(() => {
     if (!offline) return;
@@ -176,7 +179,11 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
       {selected ? <WorkerTaskDetail key={selected.id} offline={offline} initial={selected} serverId={serverId} action={action}
         canPublish={canPublish} canUseModel={canUseModel} updateTask={updateTask} tr={tr} />
         : <WorkerStartForm key="new" serverId={serverId} repoHint={repoHint} ready={!offline && canUseModel} models={models} action={action} tr={tr}
-          onStarted={(task) => { updateTask(task); select(task); }} />}
+          onStarted={(task, prompt) => {
+            updateTask(task);
+            if (onWorkerSessionCreated) onWorkerSessionCreated(startedWorkerSession(serverId, serverName, task, prompt, probe?.version));
+            else select(task);
+          }} />}
       {action.busy && <p role="status">{tr("workerTask.pending")}</p>}
       {action.error?.transport && !connectionFailed && <p role="alert" className="worker-task-error">
         {tr(action.error.transport === "start" ? "workerTask.startUnconfirmed"
@@ -188,7 +195,7 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
 }
 
 function WorkerStartForm({ serverId, repoHint, ready, models, action, tr, onStarted }: {
-  serverId: string; repoHint: string; ready: boolean; models: string[]; action: WorkerAction; tr: WorkerTaskText; onStarted: (task: WorkerTask) => void;
+  serverId: string; repoHint: string; ready: boolean; models: string[]; action: WorkerAction; tr: WorkerTaskText; onStarted: (task: WorkerTask, prompt: string) => void;
 }) {
   const [repo, setRepo] = useState(repoHint);
   const [base, setBase] = useState("");
@@ -211,7 +218,7 @@ function WorkerStartForm({ serverId, repoHint, ready, models, action, tr, onStar
       // response was lost after the Worker accepted it.
       const id = attempt.current?.key === key ? attempt.current.id : crypto.randomUUID();
       attempt.current = { key, id };
-      onStarted(await requestWorker(serverId, "start", { id, ...input }, signal));
+      onStarted(await requestWorker(serverId, "start", { id, ...input }, signal), prompt);
     });
   };
   return <form className="worker-task-form" onSubmit={start}>
