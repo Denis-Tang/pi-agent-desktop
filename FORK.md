@@ -45,7 +45,11 @@ upgrade or remote task execution.
 2. Use `npm run desktop:release -- --notes-file notes.md` on the signing machine.
    Keep the existing updater key outside Git. The script stages the installer,
    `.sig` and `latest.json` locally. Do not use inherited upstream release jobs.
-3. In a disposable Windows user/VM, install the previous Pi Agent, set a sample
+3. Manual overwrite testing is not a routine release gate. Run it when the
+   installer, updater installation path, signing key, or profile migration
+   changes, or when investigating an upgrade regression. Keep automatic
+   overwrite tests, payload checks and signature verification for every release.
+   For a manual test, in a disposable Windows user/VM install the previous Pi Agent, set a sample
    preference, create a project and a session, then exit fully (including tray).
    Run the new installer over the old one without uninstalling. Confirm one Pi
    Agent uninstall entry at the previous path, correct version, saved project,
@@ -53,6 +57,6 @@ upgrade or remote task execution.
    Repeat with a custom profile. Check Studio remains untouched. A change of
    signing key or updater endpoint may require a manual first installation;
    matching application IDs alone do not prove updater compatibility.
-4. Only after acceptance and explicit approval publish the three staged files to
+4. After the applicable checks and explicit approval publish the three staged files to
    `Denis-Tang/pi-agent-desktop` as `desktop-v<version>` using the release script's
    printed command. Check GitHub Latest serves the intended signed `latest.json`.
