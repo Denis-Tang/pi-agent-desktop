@@ -410,6 +410,11 @@ export interface SessionInfo {
   worktreeBranch?: string;
   /** True while the sidebar has only header/stat metadata for this session. */
   detailsPending?: boolean;
+  /** Set only for a Worker cloud session (P2, lib/worker-chat.ts). Its `path` is the local
+   *  mirror, its `cwd` the Worker project placeholder; it is never opened as a local
+   *  AgentSession and file, fork, side-chat and tool actions do not apply to it. */
+  source?: "worker";
+  worker?: import("./worker-chat").WorkerSessionInfo;
   parentSessionId?: string; // source session for a fork, or parent session for a subagent or side chat
   /** How this session relates to another session. Forks remain top-level in the
    *  UI; subagent and side relations form a visible parent/child tree. */
