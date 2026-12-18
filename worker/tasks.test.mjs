@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import childProcess, { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -21,7 +21,7 @@ const privateDetail = 'this-is-only-a-fixture-private-error';
 const packageDir = new URL('./', import.meta.url);
 const fixtureGit = `
   import assert from 'node:assert/strict';
-  import { mkdir, writeFile } from 'node:fs/promises';
+  import { mkdir, readdir, writeFile } from 'node:fs/promises';
   import { join } from 'node:path';
   export async function checkout(dir, req) {
     assert.notEqual(req.branch, req.base);
@@ -34,6 +34,11 @@ const fixtureGit = `
       });
     }
     await mkdir(dir); // Fails on an existing repo; verifies exclusive, one-time checkout.
+    if (req.repo === 'owner/log-failure') {
+      const runs = join(dir, '..', 'runs');
+      const [key] = await readdir(runs);
+      await mkdir(join(runs, key, 'streaming.json'));
+    }
     await writeFile(join(dir, 'checkout-fixture.json'), JSON.stringify({ repo: req.repo, base: req.base, branch: req.branch }));
     await writeFile(join(dir, 'AGENTS.md'), 'PROJECT_CONTEXT_MUST_NOT_LOAD');
     await mkdir(join(dir, '.pi', 'extensions'), { recursive: true });
@@ -50,7 +55,8 @@ async function fixture(t, provider) {
   t.after(async () => { await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   await mkdir(modules);
   await mkdir(agentDir, { recursive: true });
-  await Promise.all(['tasks.mjs', 'run.mjs', 'deliver.mjs'].map(name => copyFile(new URL(name, packageDir), join(modules, name))));
+  await Promise.all(['tasks.mjs', 'run.mjs', 'deliver.mjs', 'events.mjs', 'chat.mjs']
+    .map(name => copyFile(new URL(name, packageDir), join(modules, name))));
   await writeFile(join(modules, 'git.mjs'), fixtureGit);
   const paths = [new URL('node_modules/', packageDir), new URL('../node_modules/', packageDir)];
   for (const [index, path] of paths.entries()) {
@@ -93,7 +99,7 @@ async function fixture(t, provider) {
   });
   await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: {
     api: 'openai-completions', baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
-    models: [{ id: 'model' }],
+    models: [{ id: 'model', input: ['text', 'image'] }],
   } } }));
   await writeFile(join(agentDir, 'auth.json'), JSON.stringify({ fixture: { type: 'api_key', key: fakeToken } }));
   return { rpc, tasks, seen, dir: id => join(root, 'tasks', id) };
@@ -364,4 +370,105 @@ test('validation and checkout errors are safe, stable and task-local', { timeout
   assert.equal(outcome.state, 'failed');
   assert.match(outcome.error, /Pi could not complete/);
   assert.ok(!JSON.stringify(outcome).includes(privateDetail));
+});
+
+test('a failed process launch also removes image data and has no events', async t => {
+  const { tasks, dir } = await fixture(t);
+  const mock = t.mock.method(childProcess, 'spawn', () => ({ on() {}, unref() {} }));
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const req = start(undefined, { prompt: '', images: [{ mimeType: 'image/png', data: 'YQ==' }] });
+  assert.equal((await tasks(req)).state, 'failed');
+  const [item] = (await tasks({ action: 'list' })).tasks;
+  assert.equal(item.sessionBytes, 0);
+  assert.ok(!('title' in item));
+  const run = join(dir(req.id), 'runs', item.runKey);
+  assert.deepEqual(readTaskFile(join(run, 'request.json')), { prompt: '' });
+  assert.equal(readTaskFile(join(run, 'progress.json')).lastSeq, 0);
+});
+
+test('runner publishes a static eventLogError without losing a successful model result', async t => {
+  const { tasks, dir } = await fixture(t, (_, res) => stream(res, { content: 'Still completed.' }, 'stop'));
+  const req = start(undefined, { repo: 'owner/log-failure' });
+  await tasks(req);
+  const done = await until(() => tasks({ action: 'status', id: req.id }), terminal);
+  assert.equal(done.state, 'completed');
+  assert.equal(done.output, 'Still completed.');
+  const [{ runKey }] = (await tasks({ action: 'list' })).tasks;
+  const progress = readTaskFile(join(dir(req.id), 'runs', runKey, 'progress.json'));
+  assert.equal(progress.eventLogError, 'Could not record Worker events.');
+  assert.ok(progress.lastSeq > 0);
+});
+
+test('images reach the SDK, requests are scrubbed, new turns rotate logs and list keeps the first title', async t => {
+  const output = '好'.repeat(500) + '!';
+  const { tasks, dir, seen } = await fixture(t, (_, res) => stream(res, { content: output }, 'stop'));
+  const image = { mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' };
+  const req = start(randomUUID(), { prompt: 'first\r\n' + '字'.repeat(220), images: [image] });
+  const { id } = req;
+  const folder = dir(id);
+  const status = () => tasks({ action: 'status', id });
+  const list = async () => (await tasks({ action: 'list' })).tasks[0];
+  await tasks(req);
+  const done = await until(status, terminal);
+  assert.equal(done.state, 'completed');
+  assert.equal(done.output, output);
+  const first = await list();
+  assert.equal(first.title, 'first ' + '字'.repeat(194));
+  assert.equal(first.output, '好'.repeat(341) + '!');
+  const run = join(folder, 'runs', first.runKey);
+  assert.deepEqual(readTaskFile(join(run, 'request.json')), { prompt: req.prompt });
+  const progress = readTaskFile(join(run, 'progress.json'));
+  assert.ok(progress.lastSeq > 0);
+  assert.equal(progress.lastSeq, readTaskFile(join(run, 'streaming.json')).seq);
+  assert.equal(progress.eventLogError, undefined);
+  const send = { action: 'send', id, requestId: randomUUID(), prompt: '', images: [{ type: 'image', ...image }] };
+  for (const images of [[], undefined, [null], [{ ...image, type: 'text' }], [{ ...image, data: '??' }],
+    [{ ...image, mimeType: 'text/plain' }], Array(11).fill(image)]) {
+    await assert.rejects(tasks({ ...send, images }), /Invalid/);
+    await assert.rejects(tasks(start(undefined, { prompt: '', images })), /Invalid/);
+  }
+  await tasks(send);
+  assert.equal((await until(status, terminal)).state, 'completed');
+  const second = await list();
+  assert.notEqual(second.runKey, first.runKey);
+  assert.equal(second.title, first.title);
+  for (const name of ['events.jsonl', 'streaming.json']) assert.equal(fs.existsSync(join(run, name)), false);
+  const next = join(folder, 'runs', second.runKey);
+  assert.deepEqual(readTaskFile(join(next, 'request.json')), { prompt: '' });
+  assert.equal(JSON.parse(fs.readFileSync(join(next, 'events.jsonl'), 'utf8').split('\n')[0]).seq, 1);
+  const session = join(folder, 'session.jsonl');
+  const stat = fs.statSync(session);
+  assert.equal(second.sessionBytes, stat.size);
+  assert.equal(second.updatedAt, new Date(Math.max(stat.mtimeMs, fs.statSync(join(next, 'progress.json')).mtimeMs)).toISOString());
+  fs.utimesSync(session, 2000000000, 2000000000);
+  assert.equal((await list()).updatedAt, new Date(2000000000000).toISOString());
+  assert.equal(seen.length, 2);
+  for (const { body } of seen) {
+    const user = body.messages.findLast(m => m.role === 'user');
+    assert.ok(JSON.stringify(user).includes('data:image/png;base64,' + image.data));
+  }
+});
+
+test('probe is 0.3.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'worker-main-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const id = randomUUID();
+  const run = { key: randomUUID() };
+  const dir = join(home, '.pi-worker', 'tasks', id);
+  await mkdir(join(dir, 'runs', run.key), { recursive: true });
+  writeTaskFile(join(dir, 'task.json'), { id, run });
+  writeTaskFile(join(dir, 'runs', run.key, 'progress.json'), { state: 'completed' });
+  const rpc = req => {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./main.mjs', import.meta.url))], {
+      cwd: home, env: { HOME: home, USERPROFILE: home, PATH: home, SystemRoot: process.env.SystemRoot },
+      input: JSON.stringify(req), windowsHide: true });
+    assert.equal(result.status, 0);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(rpc({ action: 'probe' }).version, '0.3.0');
+  const image = { mimeType: 'image/png', data: Buffer.alloc(10 * 1024 * 1024).toString('base64') };
+  const request = start(id, { prompt: '', images: [image, image] });
+  assert.equal(rpc(request).id, id);
+  assert.match(rpc({ ...request, images: [...request.images, { ...image, data: 'YQ==' }] }).error, /Invalid/);
 });
