@@ -12592,6 +12592,15 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   text-align: start;
   color: var(--text-muted);
 }
+.cloud-delivery-skip {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.cloud-delivery-skip span { flex-shrink: 0; }
 .cloud-delivery-file:enabled { cursor: pointer; }
 .cloud-delivery-file:enabled:hover { background: var(--bg-hover); }
 .cloud-delivery-file[aria-expanded="true"] { background: var(--bg-selected); border-radius: 0; }

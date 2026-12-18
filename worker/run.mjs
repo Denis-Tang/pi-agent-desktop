@@ -273,7 +273,7 @@ async function run(root, id, key) {
       if (!checkStop() && readTaskFile(join(taskDir, 'checkout.json')) && present(repo)?.isDirectory()) {
         const { signal } = controller;
         const declared = readTaskFile(join(runDir, 'declared.json'));
-        const discovered = await discoverOutputs(repo, { since, signal, branch: task.branch });
+        const discovered = await discoverOutputs(repo, { since, signal });
         await createDelivery(taskDir, repo, { taskId: id, runKey: key, title: declared?.title,
           declared: declared?.items, discovered, source: discovered.source, signal });
       }

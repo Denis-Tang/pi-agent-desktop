@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,4 +99,23 @@ test("reveal opens the saved delivery directory, ignoring any file supplied by t
   const dir = deliveryDir(serverId, taskId, deliveryId);
   const distro = process.platform === "linux" && wslDistroName();
   assert.deepEqual(opened, [fileManagerCommand(fileManagerPlatform(), distro ? windowsPathForWsl(dir, distro) : dir)]);
+});
+
+test("remember stores only strict task summaries, served without a taskId or a Worker", async () => {
+  const { sessionDir } = await jiti.import("@/lib/cloud-delivery.ts");
+  const task = { id: taskId, repo: "owner/project", base: "main", branch: "feature/x", model: "provider/model", state: "running" };
+  const remember = (tasks) => post({ action: "remember", taskId: undefined, deliveryId: undefined, path: undefined, tasks });
+  const list = () => GET(new Request(base + "?serverId=" + serverId, { headers }));
+  assert.equal((await remember([task])).status, 200);
+  const file = join(sessionDir(serverId, taskId), "task.json");
+  const saved = JSON.parse(readFileSync(file));
+  assert.equal(new Date(saved.updatedAt).toISOString(), saved.updatedAt);
+  assert.deepEqual(saved, { ...task, updatedAt: saved.updatedAt });
+  assert.deepEqual(await (await list()).json(), { tasks: [saved] });
+  for (const patch of [{ id: "../x" }, { repo: "x" }, { model: "bad" }, { branch: ".." }, { base: "" },
+    { state: "unknown" }, { output: "private" }, { updatedAt: "yesterday" }]) {
+    assert.equal((await remember([{ ...task, ...patch }])).status, 400);
+    writeFileSync(file, JSON.stringify({ ...saved, ...patch }));
+    assert.deepEqual(await (await list()).json(), { tasks: [] });
+  }
 });

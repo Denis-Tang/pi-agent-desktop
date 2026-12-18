@@ -38,8 +38,8 @@ async function fixture(t) {
     return file;
   }
   const create = options => createDelivery(task, repo, { taskId, runKey, source, ...options });
-  const rpc = request => execFileSync(process.execPath, [fileURLToPath(new URL('main.mjs', import.meta.url))],
-    { input: JSON.stringify(request), env: { ...env, HOME: home, USERPROFILE: home }, timeout: 5000 });
+  const rpc = (request, maxBuffer = 1024 ** 2) => execFileSync(process.execPath, [fileURLToPath(new URL('main.mjs', import.meta.url))],
+    { input: JSON.stringify(request), env: { ...env, HOME: home, USERPROFILE: home }, timeout: 5000, maxBuffer });
   return { task, repo, run, taskId, runKey, git, put, create, rpc };
 }
 
@@ -257,4 +257,121 @@ test('deliver_outputs validates every entry, appends registrations and rejects l
   assert.equal(saved.title, 'Demo');
   assert.deepEqual(paths(saved.items), ['demo/index.html', 'preview.png']);
   assert.equal(saved.items[0].title, 'Open');
+});
+
+for (const path of ['image.png', 'model.gltf']) test('a same-size swap after lstat is never read: ' + path, async t => {
+  const { repo, put, create } = await fixture(t);
+  const replacement = JSON.stringify({ buffers: [{ uri: 'wrong.bin' }] });
+  const file = await put(path, ' '.repeat(replacement.length));
+  await put('wrong.bin');
+  const real = fs.realpath;
+  let checks = 0;
+  const mock = t.mock.method(fs, 'realpath', async name => {
+    const result = await real(name);
+    if (name === repo && ++checks === (path.endsWith('.png') ? 2 : 1)) {
+      await fs.rename(file, file + '.old');
+      await put(path, replacement);
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  if (path.endsWith('.png')) await assert.rejects(create({ declared: [{ path }] }), /changed/);
+  else assert.deepEqual(paths(await resolveDeclared(repo, [{ path }])), [path]);
+});
+
+for (const change of ['buffer', 'none']) test('glTF group dedupe: ' + change, async t => {
+  const { put, create } = await fixture(t);
+  const declared = [{ path: 'x.gltf' }];
+  await put('x.gltf', JSON.stringify({ buffers: [{ uri: 'x.bin' }], images: [{ uri: 'x.png' }] }));
+  await put('x.bin');
+  await put('x.png');
+  await put('other.png');
+  const mixed = { declared: [...declared, { path: 'other.png' }] };
+  await create(mixed);
+  if (change === 'buffer') {
+    await put('x.bin', 'new');
+    assert.deepEqual(paths((await create(mixed)).items), ['x.bin', 'x.gltf', 'x.png']);
+  }
+  for (let i = 0; i < 2; i++) assert.ok(!await create({ declared }), 'unchanged group was re-delivered');
+});
+
+test('large glTF bypasses companion discovery and still packages', async t => {
+  const { put, create } = await fixture(t);
+  await put('x.bin');
+  await put('x.gltf', JSON.stringify({ buffers: [{ uri: 'x.bin' }] }).padEnd(64 * 1024 ** 2 + 1));
+  assert.deepEqual(paths((await create({ declared: [{ path: 'x.gltf' }] })).items), ['x.gltf']);
+});
+
+test('a companion parser RangeError does not lose the delivery', async t => {
+  const { put, create } = await fixture(t);
+  await put('x.gltf', '{"asset":{}}');
+  const parse = JSON.parse;
+  t.mock.method(JSON, 'parse', value => {
+    if (value === '{"asset":{}}') throw new RangeError();
+    return parse(value);
+  });
+  assert.deepEqual(paths((await create({ declared: [{ path: 'x.gltf' }] })).items), ['x.gltf']);
+});
+
+test('skip-only discovery publishes an empty snapshot', async t => {
+  const { repo, put, create, task } = await fixture(t);
+  await truncate(await put('big.mov', ''), MAX_FILE_BYTES + 1);
+  const manifest = await create({ discovered: await discoverOutputs(repo) });
+  assert.deepEqual(manifest?.skipped, [{ path: 'big.mov', reason: 'too-large' }]);
+  assert.deepEqual(manifest.items, []);
+  assert.deepEqual(await listDeliveries(task), [manifest]);
+});
+
+test('skipped overflow is counted and validated on read', async t => {
+  const { put, create, task } = await fixture(t);
+  await put('x.png');
+  const skipped = Array.from({ length: 517 }, (_, i) => ({ path: i + '.mov', reason: 'limit' }));
+  const m = await create({ declared: [{ path: 'x.png' }], discovered: { skipped } });
+  assert.equal(m.skipped.length, 500);
+  assert.equal(m.skippedMore, 17);
+  for (const patch of [{ skippedMore: -1 }, { skipped }]) {
+    await writeFile(join(task, 'deliveries', m.id, 'manifest.json'), JSON.stringify({ ...m, ...patch }));
+    assert.equal((await listDeliveries(task)).length, 0);
+  }
+});
+
+test('50 large manifests page below 3 MiB with stable ordering for tied dates', async t => {
+  const { task, taskId, rpc, runKey } = await fixture(t);
+  const items = Array.from({ length: 500 }, (_, i) => ({
+    path: 'renders/森林场景第三版/production/lighting/scene-007/camera-main/frames/2026-12-18/preview-full-resolution-' + i + '.png',
+    type: 'image', size: 100, auto: true, sha256: hash('abc'), origin: 'auto',
+  }));
+  const ids = [];
+  for (let i = 0; i < 50; i++) {
+    const id = randomUUID(), dir = join(task, 'deliveries', id);
+    ids.push(id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify({ version: 1, id, taskId, runKey, source,
+      createdAt: '2026-12-18T00:00:00Z', items, skipped: [] }));
+  }
+  let cursor;
+  const seen = [];
+  do {
+    const bytes = rpc({ action: 'deliveries', id: taskId, cursor }, 16 * 1024 ** 2);
+    assert.ok(bytes.length < 3 * 1024 ** 2, 'oversized control response');
+    const page = JSON.parse(bytes);
+    assert.ok(page.deliveries.length && seen.length < 50);
+    seen.push(...page.deliveries.map(m => m.id));
+    cursor = page.next;
+  } while (cursor);
+  assert.deepEqual(seen.sort(), ids.sort());
+});
+
+test('source follows actual checkout and detached HEAD', async t => {
+  const { repo, git } = await fixture(t);
+  // Point the fixture's initial symbolic HEAD at an empty tree, as in tasks.test.mjs.
+  const head = git('write-tree').toString().trim();
+  const ref = git('symbolic-ref', 'HEAD').toString().trim();
+  await writeFile(join(repo, '.git', ref), head + '\n');
+  const current = git('symbolic-ref', '--short', 'HEAD').toString().trim();
+  const read = async () => (await discoverOutputs(repo, { branch: 'stale' })).source;
+  assert.deepEqual(await read(), { branch: current, head, dirty: false });
+  await writeFile(join(repo, '.git', 'HEAD'), head + '\n');
+  assert.deepEqual(await read(), { branch: 'HEAD', head, dirty: false });
 });

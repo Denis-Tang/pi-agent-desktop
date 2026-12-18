@@ -8,11 +8,16 @@ import {
   cloudRoot, deliveryDir, isUuid, MAX_LISTED_DELIVERIES, parseManifest, relativeDeliveryPath, sessionDir, transfersDir,
   type DeliveriesResponse, type DeliveryItem, type DeliveryManifest, type DeliveryView, type LocalItemState,
 } from "./cloud-delivery.ts";
+import type { WorkerTask } from "../components/worker-task-client";
 import type { readServers } from "./cloud-servers";
-import { workerReadStream, workerSSH } from "./worker-ssh.ts";
+import { WorkerFrameMismatch, workerReadStream, workerSSH } from "./worker-ssh.ts";
 
 type Deps = Partial<{ readServers: typeof readServers; workerSSH: typeof workerSSH; workerReadStream: typeof workerReadStream }>;
-type Session = { sync?: Promise<void>; pending: number; offline: boolean; workerOutdated?: boolean; lastSyncedAt?: string };
+type Session = {
+  sync?: Promise<void>; listed?: boolean; again?: boolean; pending: number;
+  offline: boolean; workerOutdated?: boolean; lastSyncedAt?: string;
+  mismatches: Map<string, string>;
+};
 type Registry = { sessions: Map<string, Session>; servers: Map<string, Promise<void>> };
 declare global {
   var __piCloudDeliverySync: Registry | undefined;
@@ -22,7 +27,7 @@ const registry: Registry = globalThis.__piCloudDeliverySync ??= { sessions: new 
 function session(serverId: string, taskId: string) {
   const key = sessionDir(serverId, taskId);
   let row = registry.sessions.get(key);
-  if (!row) registry.sessions.set(key, row = { pending: 0, offline: false });
+  if (!row) registry.sessions.set(key, row = { pending: 0, offline: false, mismatches: new Map() });
   return row;
 }
 
@@ -75,6 +80,52 @@ async function json(file: string) {
   if (await regular(file)) return JSON.parse(await readFile(file, "utf8"));
 }
 
+type TaskSummary = Pick<WorkerTask, "id" | "repo" | "base" | "branch" | "model" | "state">;
+
+// Match worker/tasks.mjs. No output, errors, prompts or arbitrary extra fields.
+function validBranch(value: unknown) {
+  return typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 255
+    && value !== "HEAD" && value !== "@" && !value.startsWith("-") && !value.endsWith(".")
+    && !/[\p{Cc} ~^:?*\[\\]|\.\.|@\{/u.test(value)
+    && value.split("/").every(part => part && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+function summary(value: unknown): value is TaskSummary {
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 6) return false;
+  const { id, repo, base, branch, model, state } = value as TaskSummary;
+  return isUuid(id) && typeof repo === "string" && !/\.git$/i.test(repo)
+    && /^(?=[a-z0-9-]{1,39}\/)[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i.test(repo)
+    && validBranch(base) && validBranch(branch)
+    && typeof model === "string" && model.length <= 256 && /^[^/\s\p{Cc}]+\/[^\s\p{Cc}]+$/u.test(model)
+    && ["starting", "running", "completed", "failed", "stopped"].includes(state);
+}
+
+export async function rememberTasks(serverId: string, tasks: unknown) {
+  if (!Array.isArray(tasks) || !tasks.every(summary)) return false;
+  const updatedAt = new Date().toISOString();
+  for (const task of tasks) {
+    const dir = await directory(sessionDir(serverId, task.id), true);
+    writePrivateFileAtomicSync(join(dir, "task.json"), JSON.stringify({ ...task, updatedAt }));
+  }
+  return true;
+}
+
+export async function cachedTasks(serverId: string) {
+  if (!isUuid(serverId)) throw Error("Invalid server");
+  const dir = join(cloudRoot(), serverId, "sessions");
+  const ids = await directory(dir).then(path => readdir(path)).catch(() => []);
+  const tasks: (TaskSummary & { updatedAt: string })[] = [];
+  for (const id of ids.filter(isUuid)) {
+    try {
+      const folder = await directory(sessionDir(serverId, id));
+      const { updatedAt, ...task } = await json(join(folder, "task.json"));
+      if (summary(task) && task.id === id && typeof updatedAt === "string"
+        && new Date(updatedAt).toISOString() === updatedAt) tasks.push({ ...task, updatedAt });
+    } catch { /* A missing or invalid summary must not hide other tasks. */ }
+  }
+  return tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
 function initial(manifest: DeliveryManifest, states?: DeliveryView["items"]): DeliveryView {
   const items: DeliveryView["items"] = Object.create(null);
   for (const { path, auto } of manifest.items) {
@@ -94,10 +145,25 @@ async function load(serverId: string, taskId: string, id: string) {
   const manifest = parseManifest(await json(join(dir, "manifest.json")));
   if (!manifest || manifest.id !== id || manifest.taskId !== taskId) return;
   const state = await json(join(dir, "state.json"));
-  return { view: initial(manifest, state?.items), lastSyncedAt: state?.lastSyncedAt };
+  const view = initial(manifest, state?.items);
+  const row = session(serverId, taskId);
+  // A crash can leave the verified final file ahead of state.json. Persist
+  // recovery once, without racing a transfer that owns the next state write.
+  let recovered = false;
+  for (const item of manifest.items) {
+    if (view.items[item.path].state === "saved") continue;
+    const target = await targetPath(dir, item.path).catch(() => undefined);
+    if (target?.exists && await verified(target.file, item, row.mismatches).catch(() => false)) {
+      view.items[item.path] = { state: "saved" };
+      recovered = true;
+    }
+  }
+  if (recovered && !row.pending) await save(dir, view, state?.lastSyncedAt);
+  return { view, lastSyncedAt: state?.lastSyncedAt };
 }
 
-function save(dir: string, view: DeliveryView, lastSyncedAt?: string) {
+async function save(dir: string, view: DeliveryView, lastSyncedAt?: string) {
+  await directory(dir);
   writePrivateFileAtomicSync(join(dir, "state.json"), JSON.stringify({ items: view.items, lastSyncedAt }));
 }
 
@@ -155,11 +221,19 @@ export async function deliveryFilePath(serverId: string, taskId: string, id: str
   if (target?.exists) return target.file;
 }
 
-async function verified(file: string, item: DeliveryItem) {
-  if ((await regular(file))?.size !== item.size) return false;
+async function verified(file: string, item: DeliveryItem, mismatches?: Map<string, string>) {
+  const st = await regular(file);
+  if (st?.size !== item.size) return false;
+  // Polling can encounter a user file at an unfinished destination. Retry
+  // verification only when that file changes. Never cache checks of .part.
+  const stamp = [st.dev, st.ino, st.ctimeMs, st.mtimeMs, item.sha256].join(":");
+  if (mismatches?.get(file) === stamp) return false;
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
-  return hash.digest("hex") === item.sha256.toLowerCase();
+  const ok = hash.digest("hex") === item.sha256.toLowerCase();
+  if (ok) mismatches?.delete(file);
+  else mismatches?.set(file, stamp);
+  return ok;
 }
 
 type Copies = Map<string, { dir: string; path: string }>;
@@ -180,27 +254,36 @@ async function transfer(serverId: string, host: string, view: DeliveryView, item
       if (!await verified(target.file, item)) throw Error("Destination occupied");
     } else {
       await directory(dirname(part), true);
-      const existing = await regular(part);
-      const offset = existing?.size ?? 0;
-      view.items[item.path] = { state: "downloading", received: offset };
-      save(dir, view, lastSyncedAt);
+      let existing = await regular(part);
+      view.items[item.path] = { state: "downloading", received: existing?.size ?? 0 };
+      await save(dir, view, lastSyncedAt);
       const source = copies.get(digest);
       const copy = source && await targetPath(source.dir, source.path).catch(() => undefined);
+      let copied = false;
       if (copy?.exists) {
         await copyFile(copy.file, part);
-      } else if (!existing || offset < item.size) {
+        copied = await verified(part, item);
+        if (!copied) {
+          // The saved file belongs to the user. Discard only our bad copy.
+          copies.delete(digest);
+          await unlink(part);
+          existing = undefined;
+        }
+      }
+      const offset = existing?.size ?? 0;
+      if (!copied && (!existing || offset < item.size)) {
         const sink = createWriteStream(part, { flags: existing ? "a" : "wx", mode: 0o600 });
         const closed = finished(sink);
         try {
           await Promise.all([closed, read(host, { action: "deliveryRead", id: taskId, deliveryId: id,
-            path: item.path, offset }, sink)]);
+            path: item.path, offset }, sink, { size: item.size, sha256: item.sha256 })]);
         } finally {
           sink.destroy();
           await closed.catch(() => {});
         }
       }
       await directory(dirname(part));
-      if (!await verified(part, item)) {
+      if (!copied && !await verified(part, item)) {
         await unlink(part);
         throw Error("Delivery verification failed");
       }
@@ -211,10 +294,14 @@ async function transfer(serverId: string, host: string, view: DeliveryView, item
     }
     copies.set(digest, { dir, path: item.path });
     view.items[item.path] = { state: "saved" };
-  } catch {
+  } catch (error) {
+    if (error instanceof WorkerFrameMismatch) {
+      await directory(dirname(part));
+      await unlink(part);
+    }
     view.items[item.path] = failed;
   }
-  save(dir, view, lastSyncedAt);
+  await save(dir, view, lastSyncedAt);
 }
 
 async function download(serverId: string, taskId: string, host: string, deps: Deps,
@@ -244,10 +331,11 @@ async function download(serverId: string, taskId: string, host: string, deps: De
     if (!view) {
       if (await info(join(dir, "manifest.json"))) continue;
       view = initial(manifest);
+      await directory(dir);
       writePrivateFileAtomicSync(join(dir, "manifest.json"), JSON.stringify(manifest));
       views.set(manifest.id, view);
     }
-    save(dir, view, cached.lastSyncedAt);
+    await save(dir, view, cached.lastSyncedAt);
     work.push(view);
   }
 
@@ -261,21 +349,42 @@ async function download(serverId: string, taskId: string, host: string, deps: De
 
 export function syncDeliveries(serverId: string, taskId: string, deps: Deps = {}) {
   const row = session(serverId, taskId);
-  if (row.sync) return row.sync;
+  if (row.sync) {
+    if (row.listed) row.again = true;
+    return row.sync;
+  }
   async function sync() {
     const server = await enabledServer(serverId, deps.readServers);
     if (!server) throw Error("Server not enabled");
-    const result = await (deps.workerSSH ?? workerSSH)(server.sshHost, { action: "deliveries", id: taskId })
-      .catch(() => undefined);
-    row.offline = !result;
-    row.workerOutdated = result?.error === "Invalid worker operation";
-    if (!result || row.workerOutdated) return;
-    if (!Array.isArray(result.deliveries) || result.deliveries.length > MAX_LISTED_DELIVERIES) return;
-    const manifests = result.deliveries.map(parseManifest).filter((m): m is DeliveryManifest => m?.taskId === taskId);
-    if (manifests.length === result.deliveries.length) row.lastSyncedAt = new Date().toISOString();
+    const manifests: DeliveryManifest[] = [];
+    let cursor: string | undefined;
+    let count = 0;
+    do {
+      const result = await (deps.workerSSH ?? workerSSH)(server.sshHost, { action: "deliveries", id: taskId, ...(cursor && { cursor }) })
+        .catch(() => undefined);
+      row.listed = true;
+      row.offline = !result;
+      row.workerOutdated = result?.error === "Invalid worker operation";
+      if (!result || row.workerOutdated || !Array.isArray(result.deliveries)) return;
+      const page = result.deliveries.slice(0, MAX_LISTED_DELIVERIES - count);
+      count += page.length;
+      manifests.push(...page.map(parseManifest).filter((m): m is DeliveryManifest => m?.taskId === taskId));
+      if (result.next !== undefined && (typeof result.next !== "string" || !result.next || !page.length)) return;
+      cursor = result.next;
+    } while (cursor && count < MAX_LISTED_DELIVERIES);
+    if (manifests.length === count) row.lastSyncedAt = new Date().toISOString();
     await enqueue(serverId, row, () => download(serverId, taskId, server.sshHost, deps, manifests));
   }
-  row.sync = sync().finally(() => { row.sync = undefined; });
+  row.sync = (async () => {
+    try {
+      do {
+        row.again = row.listed = false;
+        await sync();
+      } while (row.again);
+    } finally {
+      row.sync = undefined;
+    }
+  })();
   return row.sync;
 }
 

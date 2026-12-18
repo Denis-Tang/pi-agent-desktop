@@ -43,6 +43,7 @@ export interface DeliveryManifest {
   source: { branch: string; head: string; dirty: boolean };
   items: DeliveryItem[];
   skipped: { path: string; reason: SkipReason }[];
+  skippedMore?: number;
 }
 
 /** Local state of one delivered file. */
@@ -118,7 +119,8 @@ export function parseManifest(value: unknown): DeliveryManifest | undefined {
     || typeof m.createdAt !== "string" || !Number.isFinite(Date.parse(m.createdAt))
     || (m.title !== undefined && typeof m.title !== "string")
     || typeof m.source?.branch !== "string" || typeof m.source.head !== "string" || typeof m.source.dirty !== "boolean"
-    || !Array.isArray(m.items) || m.items.length > MAX_ITEMS || !Array.isArray(m.skipped)) return;
+    || !Array.isArray(m.items) || m.items.length > MAX_ITEMS || !Array.isArray(m.skipped) || m.skipped.length > MAX_ITEMS
+    || (m.skippedMore !== undefined && (!Number.isSafeInteger(m.skippedMore) || m.skippedMore < 0))) return;
 
   const paths = new Set<string>();
   let total = 0;

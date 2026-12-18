@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { auth } from './auth.mjs';
-import { isUuid, listDeliveries, openDeliveryFile } from './deliver.mjs';
+import { isUuid, deliveryPage, openDeliveryFile } from './deliver.mjs';
 import { tasks } from './tasks.mjs';
 import { github } from './git.mjs';
 
@@ -38,7 +38,7 @@ async function deliveryRead({ id, deliveryId, path, offset }) {
 
 async function handle(req) {
   switch (req.action) {
-    case 'deliveries': return { deliveries: await listDeliveries(deliveryTask(req.id)) };
+    case 'deliveries': return deliveryPage(deliveryTask(req.id), req.cursor);
     case 'probe': {
       const github = spawnSync('gh', ['auth', 'status', '--hostname', 'github.com'], { stdio: 'ignore', timeout: 12000 }).status === 0;
       const { version } = JSON.parse(readFileSync(new URL('package.json', import.meta.url), 'utf8'));

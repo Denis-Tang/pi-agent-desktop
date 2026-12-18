@@ -82,7 +82,10 @@ try {
         file("exports/very-long-name-without-spaces-for-a-poster-rendered-at-full-resolution.png", "image", "failed"),
         file("guide.pdf", "document", "remote")],
     };
-    const snapshot = { deliveries: [{ manifest, items }], syncing: false, offline: false, lastSyncedAt: manifest.createdAt };
+    const skipped = ["too-large", "excluded", "limit", "unsupported"].map((reason) => ({ path: reason + ".mov", reason }));
+    const skippedOnly = { ...manifest, id: "50000000-0000-4000-8000-000000000005", title: "未交付", items: [], skipped, skippedMore: 7 };
+    let cold = false, cached = [];
+    const snapshot = { deliveries: [{ manifest, items }, { manifest: skippedOnly, items: {} }], syncing: false, offline: false, lastSyncedAt: manifest.createdAt };
     await page.route("**/*", async (route) => {
       const req = route.request();
       const { origin, pathname, searchParams } = new URL(req.url());
@@ -98,15 +101,28 @@ try {
       if (pathname === "/api/cloud/worker") {
         const { action } = req.postDataJSON();
         worker.push(action);
+        if (cold) return route.fulfill({ status: 503, json: { error: "Offline" } });
         const data = { probe: { installed: true, github: false, authorized: true, models: [task.model] }, list: { tasks: [task] }, status: task };
         return route.fulfill({ json: data[action] });
       }
       assert.equal(pathname, "/api/cloud/deliveries");
       if (req.method() === "POST") {
         const body = req.postDataJSON();
+        if (body.action === "remember") {
+          assert.equal(body.serverId, serverId);
+          cached = body.tasks.map((summary) => {
+            assert.deepEqual(Object.keys(summary).sort(), ["base", "branch", "id", "model", "repo", "state"]);
+            return { ...summary, updatedAt: new Date().toISOString() };
+          });
+          return route.fulfill({ json: { ok: true } });
+        }
         posts.push(body);
         if (body.action === "download") items[body.path] = { state: "saved" };
         return route.fulfill({ json: { ok: true } });
+      }
+      if (!searchParams.has("taskId")) {
+        assert.deepEqual(Object.fromEntries(searchParams), { serverId });
+        return route.fulfill({ json: { tasks: cached } });
       }
       assert.deepEqual(Object.fromEntries(searchParams), { serverId, taskId });
       gets.push(Date.now());
@@ -145,13 +161,25 @@ try {
       .every((node) => node.scrollWidth <= node.clientWidth)), true, "horizontal overflow");
     const path = join(output, `${theme}-${width}.png`);
     await page.screenshot({ path });
-    await row(/打开所在文件夹/).click();
+    await panel.locator(".cloud-delivery-group").filter({ hasText: "展厅预览" }).getByRole("button", { name: /打开所在文件夹/ }).click();
     await row(/large.mov/).click();
     await row(/large.mov.*已保存到本机/).waitFor();
     assert.deepEqual(posts.slice(1), [
       { serverId, taskId, action: "reveal", deliveryId: id },
       { serverId, taskId, action: "download", deliveryId: id, path: "large.mov" },
     ]);
+    const reasons = ["文件过大", "已排除", "达到交付上限", "不支持此类型", "另有 7 个文件已跳过"];
+    const skippedText = await panel.innerText();
+    items["large.mov"] = { state: "failed", error: "Transfer failed" };
+    await row(/large.mov.*下载失败/).waitFor();
+    assert.deepEqual({
+      remembered: cached[0]?.id, retry: await row(/large.mov/).isEnabled(),
+      skipped: reasons.filter(text => skippedText.includes(text)),
+    }, { remembered: taskId, retry: true, skipped: reasons });
+    await row(/large.mov/).click();
+    await row(/large.mov.*已保存到本机/).waitFor();
+    assert.deepEqual(posts.at(-1), posts[2]);
+    assert.equal(posts.length, 4);
     items["draft.png"] = { state: "saved" };
     items["guide.pdf"] = { state: "saved" };
     snapshot.syncing = true;
@@ -175,7 +203,8 @@ try {
       await page.getByRole("button", { name: "停止任务" }).waitFor();
       assert.deepEqual(posts.filter((p) => p.action === "sync"), [sync]);
       task.state = "failed";
-      const synced = page.waitForResponse((res) => res.url().endsWith("/deliveries") && res.request().method() === "POST");
+      const synced = page.waitForResponse((res) => res.url().endsWith("/deliveries") && res.request().method() === "POST"
+        && res.request().postDataJSON().action === "sync");
       await page.getByRole("button", { name: "刷新任务状态" }).click();
       await synced;
       assert.deepEqual(posts.filter((p) => p.action === "sync"), [sync, sync]);
@@ -192,6 +221,25 @@ try {
       await panel.getByText(/不支持 WebGL 2/).waitFor();
     }
     assert.deepEqual(errors, []);
+    if (width === 1280 && theme === "light") {
+      cold = true;
+      worker.length = posts.length = 0;
+      snapshot.workerOutdated = false;
+      items["large.mov"] = { state: "failed", error: "Transfer failed" };
+      await page.reload();
+      await page.getByRole("combobox", { name: "此服务器上的任务" }).click();
+      await page.getByRole("option", { name: /studio\/gallery/ }).click();
+      await page.getByText("服务器离线，仅可查看本机已保存的成果。").waitFor();
+      await row(/海报/).click();
+      await panel.locator("img").evaluate((img) => img.decode());
+      assert.ok(await row(/large.mov/).isDisabled());
+      assert.equal(await page.locator(".worker-task-card button:enabled:not(.cloud-deliveries *)").count(), 0);
+      assert.deepEqual(worker.sort(), ["list", "probe"]);
+      assert.deepEqual(posts, []);
+      assert.deepEqual(errors.filter(message => !message.includes("503")), []);
+      await page.locator(".worker-task-title-row").evaluate(el => el.scrollIntoView({ block: "start", behavior: "instant" }));
+      await page.screenshot({ path: join(output, "cold-offline.png") });
+    }
     await page.close();
     console.log("PASS", path);
   }

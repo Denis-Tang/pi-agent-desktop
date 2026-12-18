@@ -6,9 +6,10 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, createReadStream } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rm, statfs } from 'node:fs/promises';
+import { constants, createWriteStream } from 'node:fs';
+import { lstat, mkdir, open, readdir, realpath, rm, statfs } from 'node:fs/promises';
 import { basename, dirname, join, posix } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { readTaskFile, writeTaskFile } from './tasks.mjs';
 
@@ -96,10 +97,28 @@ async function ordinaryFile(root, path) {
   if (stat.isFile() && stat.nlink === 1 && await realpath(file) === join(await realpath(root), path)) return stat;
 }
 
-async function companions(repo, path) {
+// Never reopen a checked path for its contents. A parent or the file itself
+// may have been replaced between the path walk and open.
+async function checkedHandle(root, path, stat) {
+  const handle = await open(join(root, path), constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const actual = await handle.stat();
+    if (actual.dev !== stat.dev || actual.ino !== stat.ino || actual.nlink !== stat.nlink || actual.size !== stat.size) {
+      throw new Error('Output changed during packaging.');
+    }
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+async function companions(repo, path, stat) {
+  if (stat.size > 64 * MIB) return [];
+  const handle = await checkedHandle(repo, path, stat);
   let json;
-  try { json = JSON.parse(await readFile(join(repo, path), 'utf8')); }
-  catch (error) { if (error instanceof SyntaxError) return []; throw error; }
+  try { json = JSON.parse(await handle.readFile('utf8')); }
+  finally { await handle.close(); }
   const paths = [];
   for (const group of [json?.buffers, json?.images]) {
     if (!Array.isArray(group)) continue;
@@ -119,7 +138,7 @@ async function companions(repo, path) {
 // Registration rejects unsafe explicit entries. Discovery and final packaging
 // can skip missing or replaced files without losing the rest of a turn.
 async function collect(repo, entries, { since, signal, strict = false } = {}) {
-  const items = new Map(), skipped = [];
+  const items = new Map(), skipped = [], groups = [];
   let total = 0;
   async function add(entry, companion = false) {
     signal?.throwIfAborted();
@@ -151,14 +170,17 @@ async function collect(repo, entries, { since, signal, strict = false } = {}) {
     items.set(path, { path, type: deliveryType(path), size, auto: size <= AUTO_DOWNLOAD_BYTES,
       ...(origin && { origin }), ...(title !== undefined && { title }) });
     if (!companion && !reason && /\.gltf$/i.test(path)) {
-      for (const part of await companions(repo, path)) await add({ path: part, origin }, true);
+      // Invalid or unparseable JSON must not prevent delivery of the model.
+      const parts = await companions(repo, path, stat).catch(() => []);
+      groups.push([path, ...parts]);
+      for (const part of parts) await add({ path: part, origin }, true);
     }
   }
   for (const entry of entries) await add(entry);
-  return { items: [...items.values()], skipped, total };
+  return { items: [...items.values()], skipped, total, groups };
 }
 
-export async function discoverOutputs(repo, { since, signal, branch } = {}) {
+export async function discoverOutputs(repo, { since, signal } = {}) {
   if (!(await lstat(repo)).isDirectory() || !(await lstat(join(repo, '.git'))).isDirectory()) {
     throw new Error('Invalid checkout.');
   }
@@ -173,9 +195,15 @@ export async function discoverOutputs(repo, { since, signal, branch } = {}) {
   }
   const entries = paths.filter(path => relativeDeliveryPath(path) && deliveryType(path) !== 'other').map(path => ({ path }));
   const { items, skipped } = await collect(repo, entries, { since, signal });
-  if (!branch) return { items, skipped };
-  const head = (await git(repo, ['rev-parse', 'HEAD'], signal)).trim();
-  return { items, skipped, source: { branch, head, dirty: !!status } };
+  const head = await git(repo, ['rev-parse', '--verify', '-q', 'HEAD'], signal).catch(error => {
+    if (error.code !== 1) throw error;
+  });
+  if (!head) return { items, skipped }; // Unborn checkout.
+  const branch = await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD'], signal).catch(error => {
+    if (error.code === 1) return 'HEAD';
+    throw error;
+  });
+  return { items, skipped, source: { branch: branch.trim(), head: head.trim(), dirty: !!status } };
 }
 
 export async function resolveDeclared(repo, items) {
@@ -199,7 +227,9 @@ function validManifest(m, taskId, id) {
         && item.size <= MAX_FILE_BYTES && total <= MAX_TOTAL_BYTES && item.auto === (item.size <= AUTO_DOWNLOAD_BYTES)
         && typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256)
         && ['declared', 'auto'].includes(item.origin) && title(item.title);
-    }) && Array.isArray(m.skipped) && m.skipped.every(s => relativeDeliveryPath(s?.path) && SKIP_REASONS.includes(s.reason));
+    }) && Array.isArray(m.skipped) && m.skipped.length <= MAX_ITEMS
+    && (m.skippedMore === undefined || Number.isSafeInteger(m.skippedMore) && m.skippedMore >= 0)
+    && m.skipped.every(s => relativeDeliveryPath(s?.path) && SKIP_REASONS.includes(s.reason));
 }
 
 async function directory(path) {
@@ -227,23 +257,36 @@ export async function listDeliveries(taskDir) {
       if (manifest) manifests.push(manifest);
     } catch { /* Unreadable or malformed entries do not hide older deliveries. */ }
   }
-  return manifests.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, MAX_LISTED_DELIVERIES);
+  return manifests.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id)).slice(0, MAX_LISTED_DELIVERIES);
+}
+
+export async function deliveryPage(taskDir, cursor) {
+  const all = await listDeliveries(taskDir);
+  const start = cursor === undefined ? 0 : all.findIndex(m => m.id === cursor) + 1;
+  if (cursor !== undefined && !start) throw new Error('Invalid delivery cursor.');
+  const deliveries = [];
+  let bytes = 80; // JSON envelope, including the optional UUID cursor.
+  for (const manifest of all.slice(start)) {
+    bytes += Buffer.byteLength(JSON.stringify(manifest)) + 1;
+    if (bytes >= 3 * MIB) {
+      if (!deliveries.length) throw new Error('Delivery manifest too large.');
+      return { deliveries, next: deliveries.at(-1).id };
+    }
+    deliveries.push(manifest);
+  }
+  return { deliveries };
 }
 
 export async function createDelivery(taskDir, repo, { taskId, runKey, title, declared = [], discovered, source, signal } = {}) {
   if (!isUuid(taskId) || basename(taskDir) !== taskId || !isUuid(runKey)) throw new Error('Invalid delivery ID.');
   const entries = [...declared.map(item => ({ ...item, origin: 'declared' })),
     ...(discovered?.items ?? []).map(item => ({ ...item, origin: 'auto' }))];
-  const { items: candidates, skipped, total } = await collect(repo, entries, { signal });
-  if (!candidates.length) return;
+  const { items: candidates, skipped, total, groups } = await collect(repo, entries, { signal });
+  const known = new Set([...candidates, ...skipped].map(item => item.path));
+  for (const skip of discovered?.skipped ?? []) if (!known.has(skip.path)) skipped.push(skip);
+  if (!candidates.length && !skipped.length) return;
   const [previous] = await listDeliveries(taskDir);
   const hashes = new Map(previous?.items.map(item => [item.path, item.sha256]));
-  // Each delivery must preview on its own: files a delivered glTF references
-  // are never deduplicated against an older snapshot.
-  const linked = new Set();
-  for (const item of candidates) {
-    if (/\.gltf$/i.test(item.path)) for (const part of await companions(repo, item.path)) linked.add(part);
-  }
   const root = join(taskDir, 'deliveries');
   await mkdir(root, { recursive: true, mode: 0o700 });
   const { bavail, bsize } = await statfs(root);
@@ -252,27 +295,36 @@ export async function createDelivery(taskDir, repo, { taskId, runKey, title, dec
   await mkdir(dir, { mode: 0o700 });
   let published = false;
   try {
-    const items = [];
+    const changed = new Set();
     for (const item of candidates) {
       signal?.throwIfAborted();
       const file = join(dir, 'files', item.path);
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });
       const stat = await ordinaryFile(repo, item.path);
       if (stat?.size !== item.size) throw new Error('Output changed during packaging.');
-      await copyFile(join(repo, item.path), file, constants.COPYFILE_EXCL);
-      await chmod(file, 0o600);
-      if ((await lstat(file)).size !== item.size) throw new Error('Output changed during packaging.');
+      const handle = await checkedHandle(repo, item.path, stat);
       const hash = createHash('sha256');
-      for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
-      const sha256 = hash.digest('hex');
-      if (hashes.get(item.path) === sha256 && !linked.has(item.path)) await rm(file);
-      else items.push({ ...item, sha256 });
+      await pipeline(handle.createReadStream(), async function* (chunks) {
+        for await (const chunk of chunks) {
+          hash.update(chunk);
+          yield chunk;
+        }
+      }, createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
+      if ((await lstat(file)).size !== item.size) throw new Error('Output changed during packaging.');
+      item.sha256 = hash.digest('hex');
+      if (hashes.get(item.path) !== item.sha256) changed.add(item.path);
     }
-    if (!items.length) return;
-    const known = new Set([...candidates, ...skipped].map(item => item.path));
-    for (const skip of discovered?.skipped ?? []) if (!known.has(skip.path)) skipped.push(skip);
+    // Decide from the original differences, before expanding shared companions.
+    const keep = new Set(changed);
+    for (const group of groups) if (group.some(path => changed.has(path))) {
+      for (const path of group) keep.add(path);
+    }
+    const items = candidates.filter(item => keep.has(item.path));
+    if (!items.length && !skipped.length) return;
+    for (const item of candidates) if (!keep.has(item.path)) await rm(join(dir, 'files', item.path));
     const manifest = { version: DELIVERY_MANIFEST_VERSION, id, taskId, runKey, createdAt: new Date().toISOString(),
-      ...(title !== undefined && { title }), source, items, skipped };
+      ...(title !== undefined && { title }), source, items, skipped: skipped.slice(0, MAX_ITEMS),
+      ...(skipped.length > MAX_ITEMS && { skippedMore: skipped.length - MAX_ITEMS }) };
     if (!validManifest(manifest, taskId, id)) throw new Error('Invalid delivery manifest.');
     signal?.throwIfAborted();
     // Readers see only the atomic manifest rename, never a partial snapshot.
@@ -296,11 +348,8 @@ export async function openDeliveryFile(taskDir, deliveryId, path, offset) {
   const root = join(taskDir, 'deliveries', deliveryId, 'files');
   const stat = await ordinaryFile(root, path);
   if (stat?.size !== item.size) throw invalid;
-  // Open before sending a success header. Check the actual descriptor too.
-  const handle = await open(join(root, path), constants.O_RDONLY | constants.O_NOFOLLOW);
+  const handle = await checkedHandle(root, path, stat);
   try {
-    const actual = await handle.stat();
-    if (actual.ino !== stat.ino || actual.dev !== stat.dev || actual.nlink !== 1 || actual.size !== item.size) throw invalid;
     return { size: item.size, sha256: item.sha256, stream: handle.createReadStream({ start: offset }) };
   } catch (error) {
     await handle.close();

@@ -20,8 +20,8 @@ async function readPR(serverId: string, id: string, signal: AbortSignal) {
   return result.state !== "none" && "number" in result ? result : null;
 }
 
-export function WorkerTaskDetail({ initial, serverId, action, canPublish, canUseModel, updateTask, tr }: {
-  initial: WorkerTask; serverId: string; action: WorkerAction; canPublish: boolean; canUseModel: boolean; updateTask: (task: WorkerTask) => void; tr: WorkerTaskText;
+export function WorkerTaskDetail({ initial, offline, serverId, action, canPublish, canUseModel, updateTask, tr }: {
+  initial: WorkerTask; offline: boolean; serverId: string; action: WorkerAction; canPublish: boolean; canUseModel: boolean; updateTask: (task: WorkerTask) => void; tr: WorkerTaskText;
 }) {
   const { id } = initial;
   const { busy, pending, run } = action;
@@ -40,7 +40,7 @@ export function WorkerTaskDetail({ initial, serverId, action, canPublish, canUse
   const [body, setBody] = useState("");
   const [branch, setBranch] = useState("");
   const active = workerTaskActive(task);
-  const canReadPR = canPublish && fresh && !active;
+  const canReadPR = !offline && canPublish && fresh && !active;
   const canOperate = fresh && !active && !busy;
   const workingBranch = task.branch || task.base;
   const needsPRBranch = task.branch === "main";
@@ -50,7 +50,7 @@ export function WorkerTaskDetail({ initial, serverId, action, canPublish, canUse
   const prUrl = pr ? workerPRUrl(pr.url) : undefined;
 
   useEffect(() => {
-    if (busy) return;
+    if (busy || offline) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
@@ -73,7 +73,7 @@ export function WorkerTaskDetail({ initial, serverId, action, canPublish, canUse
     };
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [busy, id, pending, serverId, statusVersion, updateTask]);
+  }, [busy, id, offline, pending, serverId, statusVersion, updateTask]);
 
   useEffect(() => {
     // The Worker rejects Git operations while it is running a task, even
@@ -161,13 +161,22 @@ export function WorkerTaskDetail({ initial, serverId, action, canPublish, canUse
     });
   };
 
-  return <div className="worker-task-form">
+  const heading = <>
     <div className="worker-task-title-row">
       <h2>{task.repo}</h2>
       <span role="status" className="worker-task-state" data-state={task.state}>{tr(`workerTask.state.${task.state}`)}</span>
     </div>
     <p>{tr("workerTask.metadata", { base: task.base, branch: workingBranch, model: task.model })}</p>
     <code>{id}</code>
+  </>;
+  if (offline) return <div className="worker-task-form">
+    {heading}
+    <p role="status">{tr("workerTask.offline")}</p>
+    <CloudDeliveries serverId={serverId} taskId={id} taskState={task.state} readOnly />
+  </div>;
+
+  return <div className="worker-task-form">
+    {heading}
     <div className="worker-task-actions">
       <button type="button" className="worker-task-button" disabled={busy} onClick={() => {
         setFresh(false); refreshStatus((n) => n + 1);

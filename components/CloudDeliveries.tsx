@@ -11,7 +11,7 @@ import type { WorkerTask } from "./worker-task-client";
 const endpoint = "/api/cloud/deliveries";
 const headers = { "x-pi-cloud": "status" };
 const icons = { image: "picture", audio: "play", video: "play", model: "model", document: "document", other: "archive" } as const;
-type Props = { serverId: string; taskId: string; taskState: WorkerTask["state"] };
+type Props = { serverId: string; taskId: string; taskState: WorkerTask["state"]; readOnly?: boolean };
 
 export function needsDeliveryPoll(data: DeliveriesResponse) {
   return data.syncing || data.deliveries.some(({ items }) => Object.values(items).some((item) => item.state === "downloading"));
@@ -46,7 +46,7 @@ export function CloudDeliveries(props: Props) {
   return <DeliveryList key={`${props.serverId}:${props.taskId}`} {...props} />;
 }
 
-function DeliveryList({ serverId, taskId, taskState }: Props) {
+function DeliveryList({ serverId, taskId, taskState, readOnly }: Props) {
   const { t, locale } = useI18n();
   const [data, setData] = useState<DeliveriesResponse>();
   const [selected, select] = useState("");
@@ -82,8 +82,8 @@ function DeliveryList({ serverId, taskId, taskState }: Props) {
     queueMicrotask(async () => {
       if (signal.aborted) return;
       const sync = previousActive.current === null || (previousActive.current && !active);
-      previousActive.current = active;
-      if (sync) {
+      previousActive.current = readOnly ? null : active;
+      if (sync && !readOnly) {
         try {
           await post(serverId, taskId, "sync", signal);
           if (!signal.aborted) setActionError(false);
@@ -94,7 +94,7 @@ function DeliveryList({ serverId, taskId, taskState }: Props) {
       if (!signal.aborted) void read();
     });
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [serverId, taskId, active, version]);
+  }, [serverId, taskId, active, version, readOnly]);
 
   useEffect(() => () => pending.current?.abort(), []);
   async function act(action: "download" | "reveal", deliveryId: string, path?: string) {
@@ -143,22 +143,28 @@ function DeliveryList({ serverId, taskId, taskState }: Props) {
         const { path, type, size } = item;
         const local = Object.hasOwn(items, path) ? items[path] : { state: "remote" } as const;
         const saved = local.state === "saved";
-        const manual = local.state === "manual";
+        const manual = !item.auto && (local.state === "manual" || local.state === "failed");
         const src = `${endpoint}/file?${new URLSearchParams({ serverId, taskId, deliveryId: manifest.id, path })}`;
         const open = saved && selected === src;
         return <li key={path}>
           <button type="button" className="cloud-delivery-file" data-state={local.state}
-            disabled={!saved && (!manual || busy)} aria-expanded={saved ? open : undefined}
+            disabled={!saved && (readOnly || !manual || busy)} aria-expanded={saved ? open : undefined}
             onClick={() => manual ? void act("download", manifest.id, path) : select(open ? "" : src)}>
             <AtelierIcon kind={icons[type]} />
             <span className="cloud-delivery-name">{item.title && <strong>{item.title}</strong>}<bdi>{path}</bdi></span>
             <span>{formatAttachmentSize(size)}</span>
             <span aria-live="polite" className="cloud-delivery-state">{status(local, size)}</span>
-            {manual ? <AtelierIcon kind="download" /> : saved && <AtelierIcon kind={open ? "up" : "down"} />}
+            {manual && !readOnly ? <AtelierIcon kind="download" /> : saved && <AtelierIcon kind={open ? "up" : "down"} />}
           </button>
           {open && <div className="cloud-delivery-preview"><Preview item={item} src={src} /></div>}
         </li>;
       })}</ul>
+      {manifest.skipped.length > 0 && <ul>
+        {manifest.skipped.map(({ path, reason }, index) => <li className="cloud-delivery-skip" key={index}>
+          <bdi>{path}</bdi><span>{t(`cloudDelivery.skipped.${reason}`)}</span>
+        </li>)}
+      </ul>}
+      {!!manifest.skippedMore && <p className="cloud-delivery-skip">{t("cloudDelivery.skippedMore", { count: manifest.skippedMore })}</p>}
     </section>)}
   </section>;
 }

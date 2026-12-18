@@ -11,12 +11,12 @@ const actions = new Set(["install", "probe", "authStart", "authFinish", "authSta
 const taskActions = new Set(["start", "send", "status", "stop", "diff", "pr", "prStatus", "merge"]);
 
 type ReadRequest = { action: "deliveryRead"; id: string; deliveryId: string; path: string; offset: number };
-export type WorkerRequest = { action: string; id?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number };
+export type WorkerRequest = { action: string; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number };
 
 export function validWorkerRequest(data: unknown): data is WorkerRequest {
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
-  const { action, id, deliveryId, path, offset } = data as WorkerRequest;
-  if (action === "deliveries") return isUuid(id);
+  const { action, id, deliveryId, path, offset, cursor } = data as WorkerRequest;
+  if (action === "deliveries") return isUuid(id) && (cursor === undefined || typeof cursor === "string" && !!cursor);
   if (action === "deliveryRead") return isUuid(id) && isUuid(deliveryId) && !!relativeDeliveryPath(path)
     && typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0;
   return typeof action === "string" && actions.has(action) && (!taskActions.has(action) || isUuid(id));
@@ -69,11 +69,13 @@ export async function workerSSH(host: string, data: WorkerRequest, signal?: Abor
   return result;
 }
 
+export class WorkerFrameMismatch extends Error {}
+
 // Only the first line is text. Keep backpressure all the way to SSH and wait
 // for both the file write and the process exit (either can fail independently).
 export async function workerReadStream(host: string, req: ReadRequest, sink: Writable, {
-  signal, idleMs = 60_000, spawn: start = spawn,
-}: { signal?: AbortSignal; idleMs?: number; spawn?: typeof spawn } = {}) {
+  size, sha256, signal, idleMs = 60_000, spawn: start = spawn,
+}: { size: number; sha256: string; signal?: AbortSignal; idleMs?: number; spawn?: typeof spawn }) {
   const { args, options } = sshOptions(host, req);
   if (req.action !== "deliveryRead" || signal?.aborted) {
     sink.destroy();
@@ -96,6 +98,10 @@ export async function workerReadStream(host: string, req: ReadRequest, sink: Wri
         line = Buffer.concat([line, chunk.subarray(0, length)]);
         if (end < 0) continue;
         const header = JSON.parse(line.toString("utf8"));
+        if (header?.ok === true && size !== undefined && (header.size !== size
+          || !isSha256(header.sha256) || header.sha256.toLowerCase() !== sha256.toLowerCase())) {
+          throw new WorkerFrameMismatch("Worker file does not match the manifest");
+        }
         if (header?.ok !== true || "error" in header || !isSha256(header.sha256)
           || !Number.isSafeInteger(header.size) || header.size < req.offset || header.size > MAX_FILE_BYTES) {
           throw Error("Invalid worker header");
@@ -116,9 +122,10 @@ export async function workerReadStream(host: string, req: ReadRequest, sink: Wri
     child.stdin.on("error", () => stop.abort());
     child.stdin.end(JSON.stringify(req));
     await Promise.all([closed, pipeline(child.stdout, payload, sink, { signal: cancel })]);
-  } catch {
+  } catch (error) {
     stop.abort();
     child.kill();
+    if (error instanceof WorkerFrameMismatch) throw error;
     throw Error("Worker file transfer failed");
   } finally {
     clearTimeout(timer);

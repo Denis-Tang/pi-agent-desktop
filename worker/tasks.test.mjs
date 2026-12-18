@@ -295,13 +295,15 @@ test('runner snapshots completed and failed turns before final status, never sto
   await tasks(req);
   assert.equal((await until(status, terminal)).state, 'completed');
   const [first] = await listDeliveries(dir(id));
-  assert.deepEqual(first.source, { branch: 'demo', head, dirty: true });
+  assert.equal(req.branch, 'demo');
+  assert.deepEqual(first.source, { branch: 'HEAD', head, dirty: true });
   assert.equal(first.title, 'Demo');
   assert.deepEqual(first.items.map(item => [item.path, item.origin]), [['checkout-fixture.json', 'declared'], ['first.png', 'auto']]);
   await send('fail');
   assert.equal((await until(status, terminal)).state, 'failed');
   const deliveries = await listDeliveries(dir(id));
   assert.equal(deliveries.length, 2);
+  assert.deepEqual(deliveries[0].source, first.source);
   assert.deepEqual(deliveries[0].items.map(item => item.path), ['fail.png']);
   await send('hold');
   await until(status, item => item.output === 'Working');
