@@ -63,7 +63,9 @@ try {
     const errors = [], posts = [], gets = [], worker = [];
     page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.addInitScript(() => localStorage.setItem("pi-locale", "zh-CN"));
+    await page.addInitScript(() => {
+      if (!localStorage.getItem("pi-locale")) localStorage.setItem("pi-locale", "zh-CN");
+    });
     const serverId = "10000000-0000-4000-8000-000000000001";
     const taskId = "20000000-0000-4000-8000-000000000002";
     const id = "30000000-0000-4000-8000-000000000003";
@@ -101,7 +103,7 @@ try {
       if (pathname === "/api/cloud/worker") {
         const { action } = req.postDataJSON();
         worker.push(action);
-        if (cold) return route.fulfill({ status: 503, json: { error: "Offline" } });
+        if (cold) return route.fulfill({ status: 503, json: { error: "Worker unavailable or busy. Check the task status before retrying." } });
         const data = { probe: { installed: true, github: false, authorized: true, models: [task.model] }, list: { tasks: [task] }, status: task };
         return route.fulfill({ json: data[action] });
       }
@@ -226,10 +228,21 @@ try {
       worker.length = posts.length = 0;
       snapshot.workerOutdated = false;
       items["large.mov"] = { state: "failed", error: "Transfer failed" };
-      await page.reload();
+      const workerPanel = page.locator(".worker-task-panel");
+      const alerts = workerPanel.getByRole("alert");
+      const checkColdStart = async (message) => {
+        await page.reload();
+        await workerPanel.locator(".worker-task-connection > button:enabled").waitFor();
+        await workerPanel.locator(".worker-task-history > button:enabled").waitFor();
+        assert.deepEqual(await alerts.allTextContents(), [message]);
+        assert.doesNotMatch(await workerPanel.innerText(), /Worker unavailable or busy/);
+      };
+      const offlineMessage = "无法连接服务器，已切换为离线查看。";
+      await checkColdStart(offlineMessage);
       await page.getByRole("combobox", { name: "此服务器上的任务" }).click();
       await page.getByRole("option", { name: /studio\/gallery/ }).click();
       await page.getByText("服务器离线，仅可查看本机已保存的成果。").waitFor();
+      assert.deepEqual(await alerts.allTextContents(), [offlineMessage]);
       await row(/海报/).click();
       await panel.locator("img").evaluate((img) => img.decode());
       assert.ok(await row(/large.mov/).isDisabled());
@@ -237,8 +250,15 @@ try {
       assert.deepEqual(worker.sort(), ["list", "probe"]);
       assert.deepEqual(posts, []);
       assert.deepEqual(errors.filter(message => !message.includes("503")), []);
-      await page.locator(".worker-task-title-row").evaluate(el => el.scrollIntoView({ block: "start", behavior: "instant" }));
+      await workerPanel.evaluate(el => el.scrollTop = 0);
       await page.screenshot({ path: join(output, "cold-offline.png") });
+      for (const [locale, message] of [
+        ["zh-TW", "無法連線至伺服器，已切換為離線檢視。"],
+        ["en", "Could not connect to the server. Switched to offline viewing."],
+      ]) {
+        await page.evaluate(value => localStorage.setItem("pi-locale", value), locale);
+        await checkColdStart(message);
+      }
     }
     await page.close();
     console.log("PASS", path);
