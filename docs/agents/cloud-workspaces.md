@@ -334,7 +334,9 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
 - `GIT_ALLOW_PROTOCOL=''` 保持现状，所以通过 git 地址声明的依赖仍然装不了（已知限制）。
 - 两个会话同时往同一个工具目录安装同一个工具，P3 不做协调（已知风险，概率低）。
 
-### 3. 准备脚本（新会话在 checkout 之后、模型开始之前执行）
+### 3. 准备脚本（模型开始之前执行，由 `checkout.json` 里的标记触发）
+
+新会话克隆完成后，`checkout.json` 写成 `{ startTree, startHead, setup: "pending" }`。之后每一轮在模型开始之前，只要 `setup.json` 的状态是 `pending`、`stopped` 或 `interrupted`（或者 `setup.json` 还不存在、而 `checkout.json` 标记为 `pending`），就执行准备脚本。旧任务的 `checkout.json` 只是 `true`，不会执行准备脚本。这样测试也可以直接准备好一份 checkout，不用依赖网络克隆。
 
 1. **仓库命令**：checkout 里如果有 `.agents/environment.json`，并且 `install` 合法（`repoInstallCommand()`），先执行它。这和 Antigravity 是同一个约定。读取这个文件时要求它是普通文件，不能是链接。
 2. **项目脚本**：再执行 `project.json` 里的 `setup`。**第一阶段失败就不执行第二阶段。**
@@ -355,7 +357,7 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
 
 ### 4. 会话生命周期（`worker/projects.mjs`、`worker/git.mjs`）
 
-**创建会话时**，在 `checkout.json` 里记下开工时的内容树：`{ startTree, startHead }`。
+**创建会话时**，在 `checkout.json` 里记下开工时的内容树：`{ startTree, startHead, setup }`。旧任务的 `checkout.json` 是 `true`，没有这个记录，就以 HEAD 的树作为开工时的内容（Agent 一般不会自己提交）。
 
 **`finish {id, force?}`（结束工作）**：
 
