@@ -46,6 +46,24 @@ function validResult(action: keyof Actions, data: unknown, fields: Actions[keyof
   }
 }
 
+const deliveries = "/api/cloud/deliveries";
+const cloudHeaders = { "x-pi-cloud": "status" };
+
+export function rememberWorkerTasks(serverId: string, tasks: WorkerTask[]) {
+  if (!tasks.length) return;
+  const summaries = tasks.map(({ id, repo, base, branch, model, state }) => ({ id, repo, base, branch, model, state }));
+  // A local cache failure must not turn a successful remote mutation into a retry.
+  void fetch(deliveries, { method: "POST", headers: { ...cloudHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "remember", serverId, tasks: summaries }) }).catch(() => {});
+}
+
+export async function cachedWorkerTasks(serverId: string, signal: AbortSignal): Promise<WorkerTask[]> {
+  const response = await fetch(`${deliveries}?${new URLSearchParams({ serverId })}`, { headers: cloudHeaders, cache: "no-store", signal });
+  if (!response.ok) return [];
+  const data = await response.json();
+  return Array.isArray(data?.tasks) ? data.tasks.map((task: unknown) => record(task) && { ...task, output: "" }).filter(isTask) : [];
+}
+
 export class WorkerResponseError extends Error {}
 
 export async function requestWorker<A extends keyof Actions>(serverId: string, action: A, fields: Actions[A][0], signal: AbortSignal): Promise<Actions[A][1]> {

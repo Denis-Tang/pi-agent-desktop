@@ -6,7 +6,7 @@ import { AtelierIcon } from "./AtelierIcon";
 import type { CloudLocationPicker } from "./ComposerWorkLocation";
 import { localProjectKey, readCloudProjectChoices } from "./composer-cloud-projects";
 import { WorkerTaskDetail } from "./WorkerTaskDetail";
-import { isWorkerModel, requestWorker, workerErrorDetail, workerMergeIntent, type WorkerProbe, type WorkerStart, type WorkerTask } from "./worker-task-client";
+import { cachedWorkerTasks, isWorkerModel, rememberWorkerTasks, requestWorker, workerErrorDetail, workerMergeIntent, type WorkerProbe, type WorkerStart, type WorkerTask } from "./worker-task-client";
 import { useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
 
 // Serialize mutations in a server view. Leaving the view cancels the HTTP
@@ -74,16 +74,29 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
   const [probeError, setProbeError] = useState<string | null>(null);
   const [probeVersion, recheckProbe] = useState(0);
   const [list, setList] = useState<WorkerTask[]>();
+  const [cached, setCached] = useState<WorkerTask[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [listVersion, refreshList] = useState(0);
   const [loadingList, setLoadingList] = useState(true);
   const [selected, select] = useState<WorkerTask | null>(null);
   const updatesDuringList = useRef(new Map<string, WorkerTask>());
   const action = useWorkerAction();
+  const offline = listError !== null || probeError !== null;
+  const tasks = new Map((offline ? cached : []).map(task => [task.id, task]));
+  for (const task of list ?? []) tasks.set(task.id, task);
+
+  useEffect(() => {
+    if (!offline) return;
+    const controller = new AbortController();
+    void cachedWorkerTasks(serverId, controller.signal).then(setCached).catch(() => {});
+    return () => controller.abort();
+  }, [offline, serverId]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void requestWorker(serverId, "probe", {}, controller.signal).then(setProbe).catch((error) => {
+    void requestWorker(serverId, "probe", {}, controller.signal).then(result => {
+      if (!controller.signal.aborted) { setProbe(result); setProbeError(null); }
+    }).catch((error) => {
       if (!controller.signal.aborted) setProbeError(workerErrorDetail(error));
     });
     return () => controller.abort();
@@ -99,6 +112,8 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
         const tasks = new Map(result.tasks.map((task) => [task.id, task]));
         for (const [id, task] of updatesDuringList.current) tasks.set(id, task);
         setList([...tasks.values()]);
+        setListError(null);
+        rememberWorkerTasks(serverId, [...tasks.values()]);
       }
     }).catch((error) => { if (!controller.signal.aborted) setListError(workerErrorDetail(error)); })
       .finally(() => { if (!controller.signal.aborted) setLoadingList(false); });
@@ -107,11 +122,12 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
 
   const updateTask = useCallback((task: WorkerTask) => {
     updatesDuringList.current.set(task.id, task);
+    rememberWorkerTasks(serverId, [task]);
     setList((previous) => {
       if (!previous?.some((item) => item.id === task.id)) return [task, ...(previous ?? [])];
       return previous.map((item) => item.id === task.id ? task : item);
     });
-  }, []);
+  }, [serverId]);
   // Model authorization and GitHub CLI sign-in on the Worker are independent.
   const canUseModel = Boolean(probe?.installed && probe.authorized);
   const canPublish = Boolean(probe?.installed && probe.github);
@@ -128,7 +144,7 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
       </div>
       {probeError !== null && <p role="alert" className="worker-task-error">{probeError || tr("workerTask.readFailed")}</p>}
       <button type="button" className="worker-task-button" disabled={action.busy || (!probe && probeError === null)} onClick={() => {
-        setProbe(undefined); setProbeError(null); recheckProbe((n) => n + 1);
+        setProbe(undefined); recheckProbe((n) => n + 1);
       }}>{tr("workerTask.recheck")}</button>
     </div>
     <div className="worker-task-history">
@@ -137,23 +153,23 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
         <AppSelect aria-label={tr("workerTask.tasks")} value={selected?.id ?? ""} disabled={action.busy}
           onValueChange={(id) => {
             if (action.pending.current) return;
-            select(list?.find((item) => item.id === id) ?? null);
+            select(tasks.get(id) ?? null);
             action.clearError();
-          }} options={[{ value: "", label: tr("workerTask.new") }, ...[...new Map(list?.map((item) => [item.id, item])).values()].map((item) => ({ value: item.id,
+          }} options={[{ value: "", label: tr("workerTask.new") }, ...[...tasks.values()].map((item) => ({ value: item.id,
             label: tr("workerTask.taskOption", { repo: item.repo, branch: item.branch || item.base, state: tr(`workerTask.state.${item.state}`), id: item.id.slice(0, 8) }),
           }))]} />
       </div>
       <button type="button" className="worker-task-button" disabled={loadingList || action.busy} onClick={() => {
-        setLoadingList(true); setListError(null); refreshList((n) => n + 1);
+        setLoadingList(true); refreshList((n) => n + 1);
       }}>{tr("workerTask.refreshList")}</button>
       {loadingList && <p role="status">{tr("workerTask.loading")}</p>}
       {listError !== null && <p role="alert" className="worker-task-error">{listError || tr("workerTask.readFailed")}</p>}
-      {list?.length === 0 && !loadingList && listError === null && <p>{tr("workerTask.noTasks")}</p>}
+      {!tasks.size && !loadingList && !offline && <p>{tr("workerTask.noTasks")}</p>}
     </div>
     <div className="worker-task-card">
-      {selected ? <WorkerTaskDetail key={selected.id} initial={selected} serverId={serverId} action={action}
+      {selected ? <WorkerTaskDetail key={selected.id} offline={offline} initial={selected} serverId={serverId} action={action}
         canPublish={canPublish} canUseModel={canUseModel} updateTask={updateTask} tr={tr} />
-        : <WorkerStartForm key="new" serverId={serverId} repoHint={repoHint} ready={canUseModel} models={models} action={action} tr={tr}
+        : <WorkerStartForm key="new" serverId={serverId} repoHint={repoHint} ready={!offline && canUseModel} models={models} action={action} tr={tr}
           onStarted={(task) => { updateTask(task); select(task); }} />}
       {action.busy && <p role="status">{tr("workerTask.pending")}</p>}
       {action.error !== null && <p role="alert" className="worker-task-error">{action.error || tr("workerTask.requestFailed")}</p>}

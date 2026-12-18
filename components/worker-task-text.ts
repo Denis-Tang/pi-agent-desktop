@@ -14,6 +14,7 @@ const messages = {
   "workerTask.serversError": ["Could not load development servers.", "读取开发服务器失败。", "讀取開發伺服器失敗。"],
   "workerTask.chooseServer": ["Choose an enabled SSH server", "选择一台已启用的 SSH 服务器", "選擇一台已啟用的 SSH 伺服器"],
   "workerTask.loading": ["Loading…", "正在加载…", "正在載入…"],
+  "workerTask.offline": ["Server offline. Only locally saved outputs are available.", "服务器离线，仅可查看本机已保存的成果。", "伺服器離線，僅可查看本機已儲存的成果。"],
   "workerTask.checking": ["Checking Worker…", "正在检查 Worker…", "正在檢查 Worker…"],
   "workerTask.notInstalled": ["Worker is not installed on this server.", "这台服务器未安装 Worker。", "此伺服器未安裝 Worker。"],
   "workerTask.ready": ["Worker ready", "Worker 已就绪", "Worker 已就緒"],

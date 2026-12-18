@@ -3,7 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { auth } from './auth.mjs';
+import { isUuid, deliveryPage, openDeliveryFile } from './deliver.mjs';
 import { tasks } from './tasks.mjs';
 import { github } from './git.mjs';
 
@@ -13,8 +15,30 @@ process.env.PATH = `${root}/bin:${process.env.PATH}`;
 process.env.GH_NO_UPDATE_NOTIFIER = '1';
 process.env.GH_PROMPT_DISABLED = '1';
 
+// Immutable snapshots need neither a live task nor its mutation lock.
+function deliveryTask(id) {
+  if (!isUuid(id)) throw new Error('Invalid task ID.');
+  return join(root, 'tasks', id);
+}
+
+async function deliveryRead({ id, deliveryId, path, offset }) {
+  let file;
+  try {
+    file = await openDeliveryFile(deliveryTask(id), deliveryId, path, offset);
+  } catch {
+    process.stdout.write('{"error":"Could not read delivery file."}\n');
+    return;
+  }
+  const { size, sha256, stream } = file;
+  process.stdout.write(JSON.stringify({ ok: true, size, sha256 }) + '\n');
+  // Never append JSON to a partial binary frame. The client can resume it.
+  try { await pipeline(stream, process.stdout); }
+  catch { process.exitCode = 1; }
+}
+
 async function handle(req) {
   switch (req.action) {
+    case 'deliveries': return deliveryPage(deliveryTask(req.id), req.cursor);
     case 'probe': {
       const github = spawnSync('gh', ['auth', 'status', '--hostname', 'github.com'], { stdio: 'ignore', timeout: 12000 }).status === 0;
       const { version } = JSON.parse(readFileSync(new URL('package.json', import.meta.url), 'utf8'));
@@ -36,7 +60,8 @@ async function handle(req) {
 
 try {
   const req = JSON.parse(readFileSync(0, 'utf8'));
-  process.stdout.write(JSON.stringify(await handle(req)));
+  if (req.action === 'deliveryRead') await deliveryRead(req);
+  else process.stdout.write(JSON.stringify(await handle(req)));
 } catch (error) {
   // Only worker-defined, static messages may leave the host. Never print CLI
   // stderr, the request, provider failures, paths or raw exceptions.

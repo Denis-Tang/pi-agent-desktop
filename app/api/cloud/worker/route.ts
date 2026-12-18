@@ -15,6 +15,8 @@ export async function POST(req: Request) {
   let body;
   try { body = JSON.parse(text); } catch { /* rejected below */ }
   if (!body || typeof body.serverId !== "string" || !validWorkerRequest(body)) return reply({ error: "Invalid worker request" }, 400);
+  // Delivery RPCs are internal: never proxy unvalidated manifests or binary frames as JSON.
+  if (body.action === "deliveries" || body.action === "deliveryRead") return reply({ error: "Invalid worker request" }, 400);
   try {
     const server = (await readServers()).servers.find(s => s.id === body.serverId && s.enabled);
     if (!server) return reply({ error: "Enable and save the server first" }, 404);
