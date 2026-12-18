@@ -46,7 +46,7 @@ function sshOptions(host: string, data: WorkerRequest) {
     "-oForwardAgent=no", "-oForwardX11=no", "-oClearAllForwardings=yes", "-oPermitLocalCommand=no",
     "-oRemoteCommand=none", "-oControlMaster=no", "-oControlPath=none", host, command];
   const env = Object.fromEntries(Object.keys(process.env)
-    .filter(key => /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TEMP|TMP|APPDATA|LOCALAPPDATA|SSH_AUTH_SOCK)$/i.test(key))
+    .filter(key => /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TEMP|TMP|APPDATA|LOCALAPPDATA|PROGRAMDATA|SSH_AUTH_SOCK)$/i.test(key))
     .map(key => [key, process.env[key]])) as NodeJS.ProcessEnv;
   return { args, options: { windowsHide: true, cwd: homedir(), env } };
 }
