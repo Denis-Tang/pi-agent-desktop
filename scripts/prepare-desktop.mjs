@@ -302,6 +302,13 @@ async function assembleServer() {
     join(serverResourcesDir, "desktop-server.cjs"),
   );
 
+  // The shell compares this file with the copy it was compiled from to spot a
+  // server left behind by an interrupted install (lib.rs payload_problems).
+  // Stage it explicitly rather than rely on Next's tracing to carry it along.
+  const payloadPackage = join(serverResourcesDir, "src-tauri", "pi-agent-desktop-package.json");
+  await mkdir(dirname(payloadPackage), { recursive: true });
+  await copyFile(join(rootDir, "src-tauri", "pi-agent-desktop-package.json"), payloadPackage);
+
   const staticSource = join(desktopBuildDir, "static");
   const staticDestination = join(serverResourcesDir, ".next-desktop", "static");
   await mkdir(dirname(staticDestination), { recursive: true });

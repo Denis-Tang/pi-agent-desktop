@@ -1,6 +1,7 @@
 // #72: Tauri's NSIS installer only adds files, so an overwrite install keeps the
 // previous payload and a stale nested @earendil-works copy shadows the new
-// top-level one. Three guards are required; this file pins all three.
+// top-level one. Three guards are required; this file pins all three, plus a
+// fourth for updates that stop part-way.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -47,4 +48,31 @@ test("guard 3: packaging refuses a staged tree with a nested pi copy", async () 
     prepare,
     /const (\w+) = await findNestedPiScopePackages\(.*\);\s*if \(\1\.length > 0\) \{[\s\S]*?throw new Error\(/,
   );
+});
+
+// An interrupted install leaves the new shell beside an older or half-written
+// server; the shell detects that by comparing the payload's copy of the
+// desktop package file with the one it was compiled from (lib.rs
+// payload_problems). Packaging must therefore stage that copy explicitly.
+test("guard 4: packaging stages the desktop package file the shell checks", async () => {
+  const prepare = await readFile(join(rootDir, "scripts", "prepare-desktop.mjs"), "utf8");
+  assert.match(
+    prepare,
+    /const (\w+) = join\(serverResourcesDir, "src-tauri", "pi-agent-desktop-package\.json"\);[\s\S]*?await copyFile\(join\(rootDir, "src-tauri", "pi-agent-desktop-package\.json"\), \1\);/,
+  );
+  const rust = await readFile(join(rootDir, "src-tauri", "src", "lib.rs"), "utf8");
+  assert.match(rust, /include_str!\("\.\.\/pi-agent-desktop-package\.json"\)/);
+  assert.match(rust, /const PAYLOAD_PACKAGE_FILE: &str = "src-tauri\/pi-agent-desktop-package\.json";/);
+});
+
+test("guard 4: the release script checks the staged payload with the shell's rules", async () => {
+  const rust = await readFile(join(rootDir, "src-tauri", "src", "lib.rs"), "utf8");
+  const release = await readFile(join(rootDir, "scripts", "desktop-release-windows.mjs"), "utf8");
+  const list = (block) => [...(block ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const rustFiles = list(rust.match(/const PAYLOAD_REQUIRED_FILES: &\[&str\] = &\[([\s\S]*?)\];/)?.[1]);
+  const releaseFiles = list(release.match(/const payloadRequiredFiles = \[([\s\S]*?)\];/)?.[1]);
+  assert.ok(rustFiles.length >= 5);
+  assert.deepEqual(releaseFiles, rustFiles);
+  // The check runs on every bundling path, --skip-prepare included.
+  assert.match(release, /run\("npm", \["run", "desktop:verify"\]\);\s*\}\s*await assertStagedPayloadMatches\(\);/);
 });

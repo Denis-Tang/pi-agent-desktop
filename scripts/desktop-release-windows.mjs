@@ -99,6 +99,35 @@ const nsisDir = join(rootDir, "src-tauri", "target", "release", "bundle", "nsis"
 const installer = join(nsisDir, `${productName}_${version}_x64-setup.exe`);
 const buildStarted = Date.now();
 
+// The shell refuses to start a server payload whose staged desktop package file
+// differs from the one it was compiled from, or that lacks the files it needs
+// (lib.rs payload_problems / PAYLOAD_REQUIRED_FILES). With --skip-prepare a
+// payload staged before a version bump would ship and fail on every launch,
+// so check here, before bundling, with the same rules.
+const payloadRequiredFiles = [
+  "desktop-server.cjs",
+  "server.js",
+  "node_modules/next/package.json",
+  "node_modules/next/dist/server/next.js",
+  "node_modules/next/dist/server/lib/start-server.js",
+];
+async function assertStagedPayloadMatches() {
+  const server = join(rootDir, "src-tauri", "resources", "server");
+  const source = JSON.parse(await readFile(join(rootDir, "src-tauri", "pi-agent-desktop-package.json"), "utf8"));
+  const stagedPath = join(server, "src-tauri", "pi-agent-desktop-package.json");
+  let staged;
+  try {
+    staged = JSON.parse(await readFile(stagedPath, "utf8"));
+  } catch (error) {
+    fail(`staged payload has no readable ${stagedPath} (${error.code ?? error.message}); run without --skip-prepare`);
+  }
+  if (staged.version !== source.version) {
+    fail(`staged payload is Pi Agent ${staged.version}, the source is ${source.version}; run without --skip-prepare`);
+  }
+  const missing = payloadRequiredFiles.filter((file) => !existsSync(join(server, file)));
+  if (missing.length) fail(`staged payload is missing ${missing.join(", ")}; run without --skip-prepare`);
+}
+
 // Next's `*.nft.json` build traces are not read at runtime (1.0.x shipped
 // none), but they list every file the tracer looked at, which on a desktop
 // includes paths under the builder's home directory. Drop them, then refuse
@@ -141,6 +170,7 @@ if (!skipBuild) {
     });
     run("npm", ["run", "desktop:verify"]);
   }
+  await assertStagedPayloadMatches();
   await scrubStagedPayload();
   // The key reaches Rust at compile time (`option_env!` in src-tauri/src/lib.rs
   // registers the updater plugin) and the bundler through the config override;

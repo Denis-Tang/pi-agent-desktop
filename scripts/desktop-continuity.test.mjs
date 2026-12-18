@@ -52,16 +52,53 @@ test("the registered NSIS hook can remove only the two replaceable payload trees
   assert.equal(nsis.installerHooks, "installer-hooks.nsh");
   // Allowlist the entire executable hook, not just the presence of two safe
   // commands: another command, macro or include could touch the user's data.
+  // Besides the two deletes it may only probe the main executable and the
+  // bundled node.exe (each opened for append, which writes nothing), wait, and
+  // abort before the deletes while either is in use.
   const hook = readTauri(nsis.installerHooks);
   assert.doesNotMatch(hook, /\\[ \t]*$/m, "no NSIS line continuations in the allowlisted hook");
   const instructions = hook.split(/\r?\n/)
     .map((line) => line.replace(/\s*;.*$/, "").trim()).filter(Boolean);
   assert.deepEqual(instructions, [
     "!macro NSIS_HOOK_PREINSTALL",
+    "Push $R8",
+    "Push $R9",
+    "StrCpy $R8 0",
+    "pi_probe_retry:",
+    String.raw`IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 pi_probe_node`,
+    "ClearErrors",
+    String.raw`FileOpen $R9 "$INSTDIR\${MAINBINARYNAME}.exe" a`,
+    "IfErrors pi_probe_busy",
+    "FileClose $R9",
+    "pi_probe_node:",
+    String.raw`IfFileExists "$INSTDIR\resources\node\node.exe" 0 pi_probe_done`,
+    "ClearErrors",
+    String.raw`FileOpen $R9 "$INSTDIR\resources\node\node.exe" a`,
+    "IfErrors pi_probe_busy",
+    "FileClose $R9",
+    "Goto pi_probe_done",
+    "pi_probe_busy:",
+    "IntOp $R8 $R8 + 1",
+    "IntCmp $R8 20 pi_probe_ask pi_probe_wait pi_probe_ask",
+    "pi_probe_wait:",
+    "Sleep 500",
+    "Goto pi_probe_retry",
+    "pi_probe_ask:",
+    String.raw`MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Pi Agent files are still in use, so they cannot be replaced yet. Pi Agent may still be running in the background.$\r$\n$\r$\nQuit Pi Agent (including the tray icon) and stop any running Pi tasks or terminals, then click Retry.$\r$\n$\r$\nCancel stops the installation and keeps the current version unchanged." /SD IDCANCEL IDRETRY pi_probe_retry`,
+    "Pop $R9",
+    "Pop $R8",
+    String.raw`Abort "Pi Agent files are in use. Installation cancelled before any file was changed."`,
+    "pi_probe_done:",
+    "Pop $R9",
+    "Pop $R8",
     String.raw`RMDir /r "$INSTDIR\resources\server\node_modules"`,
     String.raw`RMDir /r "$INSTDIR\resources\server\.next-desktop\server\route-cache"`,
     "!macroend",
   ]);
+  // The in-use probe must come before either delete, so an abort removes nothing.
+  const abortAt = instructions.findIndex((line) => line.startsWith("Abort "));
+  const firstDeleteAt = instructions.findIndex((line) => line.startsWith("RMDir "));
+  assert.ok(abortAt > 0 && abortAt < firstDeleteAt);
 });
 
 test("the native sidecar launch does not replace the inherited Agent-directory inputs", () => {

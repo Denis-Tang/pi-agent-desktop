@@ -42,6 +42,27 @@ use shell::{build_linux_tray, show_main_window};
 
 const DESKTOP_API_TOKEN_ENV: &str = "PI_DESKTOP_API_TOKEN";
 const DESKTOP_INSTANCE_ID_ENV: &str = "PI_DESKTOP_INSTANCE_ID";
+/// Start of the startup error shown for an incomplete installation. Reopening
+/// the app cannot fix that, so the dialog leaves out its "retry" hint.
+const INCOMPLETE_INSTALL_ERROR: &str = "The Pi Agent installation is incomplete";
+/// The desktop package file this shell was compiled from. Packaging stages the
+/// same file into the server payload, so the two versions match in every
+/// complete install, including test builds whose Tauri version gets a suffix.
+#[cfg(feature = "custom-protocol")]
+const BUILT_DESKTOP_PACKAGE: &str = include_str!("../pi-agent-desktop-package.json");
+/// Where packaging stages that file inside `resources/server`.
+#[cfg(feature = "custom-protocol")]
+const PAYLOAD_PACKAGE_FILE: &str = "src-tauri/pi-agent-desktop-package.json";
+/// Files the packaged server cannot start without: the launcher, the
+/// standalone entrypoint and the two Next modules that entrypoint requires.
+#[cfg(feature = "custom-protocol")]
+const PAYLOAD_REQUIRED_FILES: &[&str] = &[
+    "desktop-server.cjs",
+    "server.js",
+    "node_modules/next/package.json",
+    "node_modules/next/dist/server/next.js",
+    "node_modules/next/dist/server/lib/start-server.js",
+];
 const DESKTOP_INSTANCE_ID_HEADER: &str = "x-pi-desktop-instance";
 #[cfg(not(feature = "custom-protocol"))]
 const DEV_SERVER_URL: &str = "http://127.0.0.1:30141";
@@ -845,6 +866,59 @@ fn spawn_server_monitor(app: AppHandle, address: SocketAddr, instance_id: String
         });
 }
 
+/// What is wrong with the installed server payload, if anything. The Windows
+/// installer writes the shell first and the server last, with no rollback, and
+/// its pre-install hook has already removed node_modules: an update that stops
+/// part-way leaves this new shell next to an old or half-written server (the
+/// 1.0.6 update ended with an empty node_modules tree, and every launch died
+/// on "Cannot find module 'next'"). The old launcher left in place cannot
+/// detect that, so the shell checks before starting it.
+#[cfg(feature = "custom-protocol")]
+fn payload_problems(server_dir: &Path, built_package: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let package_version = |text: &str| -> Option<String> {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()?
+            .get("version")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    let expected = package_version(built_package);
+    let payload_package = server_dir.join(PAYLOAD_PACKAGE_FILE);
+    match fs::read_to_string(&payload_package) {
+        Ok(text) => {
+            let found = package_version(&text);
+            if found.is_none() || found != expected {
+                problems.push(format!(
+                    "server files are version {}, the app is {}",
+                    found.as_deref().unwrap_or("unknown"),
+                    expected.as_deref().unwrap_or("unknown")
+                ));
+            }
+        }
+        Err(error) => problems.push(format!("cannot read {PAYLOAD_PACKAGE_FILE}: {error}")),
+    }
+    for file in PAYLOAD_REQUIRED_FILES {
+        if !server_dir.join(file).is_file() {
+            problems.push(format!("missing {file}"));
+        }
+    }
+    problems
+}
+
+#[cfg(feature = "custom-protocol")]
+fn incomplete_install_message(server_dir: &Path, problems: &[String]) -> String {
+    format!(
+        "{INCOMPLETE_INSTALL_ERROR}: the last install or update was probably interrupted.\n\
+         Download the latest installer from \
+         https://github.com/Denis-Tang/pi-agent-desktop/releases/latest and run it. \
+         Your settings, projects and sessions are kept.\n\
+         Details ({}): {}",
+        server_dir.display(),
+        problems.join("; ")
+    )
+}
+
 #[cfg(feature = "custom-protocol")]
 fn wait_for_server(
     child: &mut Child,
@@ -940,13 +1014,11 @@ fn start_packaged_server(
 
     let server_dir = resource_dir.join("resources/server");
     let server_script = server_dir.join("desktop-server.cjs");
-    if !server_script.is_file() {
+    let problems = payload_problems(&server_dir, BUILT_DESKTOP_PACKAGE);
+    if !problems.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!(
-                "Bundled Next.js server is missing: {}",
-                server_script.display()
-            ),
+            incomplete_install_message(&server_dir, &problems),
         )
         .into());
     }
@@ -1111,6 +1183,77 @@ mod tests {
     use super::{logging::format_utc_millis, native_prefs::is_inline_frame_document};
 
     use std::path::{Path, PathBuf};
+
+    /// A server payload in a fresh temp directory: the package file at
+    /// `version` (none if `None`) plus the given required files.
+    fn staged_payload(name: &str, version: Option<&str>, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pi-payload-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        if let Some(version) = version {
+            let package = dir.join(super::PAYLOAD_PACKAGE_FILE);
+            std::fs::create_dir_all(package.parent().unwrap()).unwrap();
+            std::fs::write(package, format!(r#"{{"version":"{version}"}}"#)).unwrap();
+        }
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const BUILT: &str = r#"{"name":"pi-agent-desktop","version":"1.0.7"}"#;
+
+    #[test]
+    fn a_complete_payload_of_the_built_version_passes() {
+        let dir = staged_payload("complete", Some("1.0.7"), super::PAYLOAD_REQUIRED_FILES);
+        assert_eq!(super::payload_problems(&dir, BUILT), Vec::<String>::new());
+        // The embedded package file must yield a version, or no install could pass.
+        let shipped = super::payload_problems(&dir, super::BUILT_DESKTOP_PACKAGE);
+        assert!(shipped.iter().all(|p| !p.ends_with("the app is unknown")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_update_is_reported_as_incomplete() {
+        // The 1.0.6 incident: new shell, old launcher and server.js, empty node_modules.
+        let dir = staged_payload(
+            "interrupted",
+            Some("1.0.6"),
+            &["desktop-server.cjs", "server.js"],
+        );
+        std::fs::create_dir_all(dir.join("node_modules/next/dist/server/lib")).unwrap();
+        let problems = super::payload_problems(&dir, BUILT);
+        assert_eq!(
+            problems,
+            vec![
+                "server files are version 1.0.6, the app is 1.0.7".to_owned(),
+                "missing node_modules/next/package.json".to_owned(),
+                "missing node_modules/next/dist/server/next.js".to_owned(),
+                "missing node_modules/next/dist/server/lib/start-server.js".to_owned(),
+            ]
+        );
+        let message = super::incomplete_install_message(&dir, &problems);
+        assert!(message.starts_with(super::INCOMPLETE_INSTALL_ERROR));
+        assert!(message.contains("releases/latest"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_payload_without_its_package_file_is_reported() {
+        let dir = staged_payload("nopackage", None, super::PAYLOAD_REQUIRED_FILES);
+        let problems = super::payload_problems(&dir, BUILT);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("cannot read src-tauri/pi-agent-desktop-package.json"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn inline_frame_documents_stay_in_the_app() {
@@ -1336,18 +1479,26 @@ mod tests {
 
 /// The server never came up. Log it and quit cleanly. A manual launch also
 /// tells the user and points at the logs; a login launch stays silent because
-/// nobody is waiting on it, and opening the app again retries.
+/// nobody is waiting on it, and opening the app again retries. An incomplete
+/// installation is the exception: retrying cannot fix it, so it is always
+/// reported, with reinstall guidance in place of the retry hint.
 fn report_startup_failure(app: &AppHandle, error: &str) {
     desktop_log(app, &format!("startup failed: {error}"));
-    if launched_at_login() {
+    let incomplete_install = error.starts_with(INCOMPLETE_INSTALL_ERROR);
+    if launched_at_login() && !incomplete_install {
         app.exit(1);
         return;
     }
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     let handle = app.clone();
+    let retry_hint = if incomplete_install {
+        ""
+    } else {
+        "\n\nOpening the app again retries."
+    };
     app.dialog()
         .message(format!(
-            "Pi Agent could not start its background service.\n\n{error}\n\nOpening the app again retries."
+            "Pi Agent could not start its background service.\n\n{error}{retry_hint}"
         ))
         .title("Pi Agent")
         .kind(MessageDialogKind::Error)
