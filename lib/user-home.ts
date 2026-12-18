@@ -32,3 +32,18 @@ import { homedir } from "os";
 export function userHome(): string {
   return process.env.PI_AGENT_HOME || homedir();
 }
+
+/**
+ * Exactly `os.homedir()`, for code that must resolve the home directory the
+ * way the pi SDK does (lib/agent-dir.ts), so without the PI_AGENT_HOME override.
+ *
+ * libuv's uv_os_homedir() returns USERPROFILE on Windows and HOME elsewhere
+ * when that variable is set and non-empty, and only then asks the system. This
+ * reads the same variable first for the same result, which also keeps nft from
+ * folding the expression (see userHome() above). On a Windows desktop the
+ * folded form made every packaging run glob the builder's whole user profile:
+ * the 1.0.7 build spent its 12 GB heap on it and died.
+ */
+export function osHomeDir(): string {
+  return (process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME) || homedir();
+}

@@ -1,6 +1,6 @@
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { osHomeDir } from "./user-home";
 
 /**
  * The agent directory pi keeps its global files in (`~/.pi/agent/`), resolved
@@ -13,17 +13,21 @@ import { fileURLToPath } from "node:url";
  * turns into tens of seconds before the desktop window can appear (#299).
  * `lib/http-dispatcher.test.mjs` checks this against the SDK's own result, and
  * `lib/startup-graph.test.mjs` keeps the startup graph free of pi packages.
+ *
+ * The home directory comes from osHomeDir(), not a literal homedir(): Next's
+ * file tracer would fold that and glob the whole user profile at build time
+ * (lib/user-home.ts).
  */
 export function defaultAgentDir(): string {
   let configured = process.env.PI_CODING_AGENT_DIR;
-  if (!configured) return join(homedir(), ".pi", "agent");
+  if (!configured) return join(osHomeDir(), ".pi", "agent");
 
   // pi's normalizePath(): Git Bash, MSYS, Cygwin and WSL drive paths on
   // Windows, then `~`, then file: URLs. The value is not trimmed.
   if (process.platform === "win32") configured = windowsShellPath(configured);
-  if (configured === "~") return homedir();
+  if (configured === "~") return osHomeDir();
   if (configured.startsWith("~/") || (process.platform === "win32" && configured.startsWith("~\\"))) {
-    return join(homedir(), configured.slice(2));
+    return join(osHomeDir(), configured.slice(2));
   }
   if (/^file:\/\//.test(configured)) return fileURLToPath(configured);
   return configured;

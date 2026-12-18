@@ -43,6 +43,20 @@ test("session modules reach the home directory only through userHome()", () => {
   assert.deepEqual(offenders, [], "call userHome() from lib/user-home.ts instead of homedir()");
 });
 
+test("no server code builds a path from a literal homedir()", () => {
+  // The same fold outside the session modules: lib/agent-dir.ts once returned
+  // homedir() and joined it with a dynamic suffix, so every Windows packaging
+  // run globbed the builder's entire profile and the 1.0.7 build ran out of
+  // heap. Passing homedir() as a spawn cwd or a JSON value is not folded into
+  // an asset, so only path-shaped uses are refused.
+  const pathShaped = /\b(?:join|resolve)\(\s*homedir\s*\(|\breturn\s+homedir\s*\(/;
+  const offenders = ["lib", "app", "components", "hooks"]
+    .flatMap(sourceFiles)
+    .filter((path) => !path.replaceAll("\\", "/").endsWith("lib/user-home.ts"))
+    .filter((path) => pathShaped.test(stripComments(read(path))));
+  assert.deepEqual(offenders, [], "use userHome() or osHomeDir() from lib/user-home.ts");
+});
+
 function thinkingLevelStateWrites(source) {
   return stripComments(source).match(/\bstate\.thinkingLevel\s*=(?!=)/g) ?? [];
 }
