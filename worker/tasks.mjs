@@ -50,7 +50,15 @@ export function writeTaskFile(path, value) {
   const temp = join(dirname(path), `.${randomUUID()}.tmp`);
   try {
     writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
-    renameSync(temp, path);
+    // On Windows a status reader can briefly prevent replacement. Retry only
+    // the rename of this complete snapshot, yielding between short bursts.
+    for (let attempt = 1; ; attempt++) {
+      try { return renameSync(temp, path); }
+      catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 128) throw error;
+        if (attempt % 16 === 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+      }
+    }
   } finally {
     rmSync(temp, { force: true });
   }
