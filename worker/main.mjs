@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { auth } from './auth.mjs';
 import { isUuid, deliveryPage, openDeliveryFile } from './deliver.mjs';
 import { tasks } from './tasks.mjs';
+import { projects } from './projects.mjs';
 import { github } from './git.mjs';
 import { history } from './history.mjs';
 import { follow } from './follow.mjs';
@@ -41,6 +42,8 @@ async function deliveryRead({ id, deliveryId, path, offset }) {
 
 async function handle(req) {
   switch (req.action) {
+    case 'projects': case 'projectSet': case 'clearCache': case 'deleteProject': case 'setupLog': case 'finish':
+      return projects(root, req);
     case 'deliveries': return deliveryPage(deliveryTask(req.id), req.cursor);
     case 'probe': {
       const github = spawnSync('gh', ['auth', 'status', '--hostname', 'github.com'], { stdio: 'ignore', timeout: 12000 }).status === 0;

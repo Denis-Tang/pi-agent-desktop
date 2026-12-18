@@ -218,11 +218,15 @@ test('newest valid manifests win, malformed and mismatched entries do not count 
 });
 
 test('main lists snapshots and sends one header with exactly the remaining raw bytes or a static error line', async t => {
-  const { taskId: id, repo, put, create, rpc } = await fixture(t);
+  const { taskId: id, task, runKey, run, repo, put, create, rpc } = await fixture(t);
   const bytes = Buffer.from([0, 255, 10, 13, 128, 0]);
   const path = 'movie.mov';
   await put(path, bytes);
   const manifest = await create({ discovered: await discoverOutputs(repo) });
+  assert.deepEqual(JSON.parse(rpc({ action: 'deliveries', id })), { deliveries: [manifest] });
+  await writeFile(join(task, 'task.json'), JSON.stringify({ id, repo: 'owner/repo', run: { key: runKey } }));
+  await writeFile(join(run, 'progress.json'), '{"state":"completed"}');
+  assert.deepEqual(JSON.parse(rpc({ action: 'finish', id, force: true })), { id, finished: true });
   assert.deepEqual(JSON.parse(rpc({ action: 'deliveries', id })), { deliveries: [manifest] });
   assert.ok(JSON.parse(rpc({ action: 'deliveries', id: '../invalid' })).error);
   const req = { action: 'deliveryRead', id, deliveryId: manifest.id, path, offset: 2 };
