@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validSendImages } from './chat.mjs';
 
 const runner = fileURLToPath(new URL('./run.mjs', import.meta.url));
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -24,8 +25,9 @@ function branch(value) {
     && value.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock'));
 }
 
-function prompt(value) {
-  if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > 256 * 1024) {
+function prompt(value = '', images) {
+  if (!validSendImages(images)) throw new TaskError('Invalid images');
+  if (typeof value !== 'string' || (!value.trim() && !images?.length) || Buffer.byteLength(value) > 256 * 1024) {
     throw new TaskError('Invalid prompt');
   }
   return value;
@@ -99,7 +101,7 @@ function identity(pid) {
   }
 }
 
-function snapshot(dir, task) {
+export function snapshot(dir, task) {
   const { id, repo, base, branch, model, run } = task;
   const runDir = join(dir, 'runs', run.key);
   directory(runDir);
@@ -120,13 +122,42 @@ function snapshot(dir, task) {
     ...(progress.error ? { error: progress.error } : {}) };
 }
 
-function launch(root, dir, task, text, requestId) {
+function firstTitle(dir, task) {
+  try {
+    const runs = join(dir, 'runs');
+    // Pre-0.3 tasks identify their first request only by its initial flag.
+    for (const key of task.firstRunKey ? [task.firstRunKey] : readdirSync(runs)) {
+      if (!uuid.test(key) || !directory(join(runs, key))) continue;
+      const request = readTaskFile(join(runs, key, 'request.json'));
+      if (request?.initial || task.firstRunKey) {
+        return request?.prompt.replace(/\r\n?|\n/g, ' ').match(/^.{0,200}/su)[0] || undefined;
+      }
+    }
+  } catch { /* A missing title must not hide a task. */ }
+}
+
+function listItem(dir, task) {
+  const item = snapshot(dir, task);
+  const runKey = task.run.key;
+  const session = lstatSync(join(dir, 'session.jsonl'), { throwIfNoEntry: false });
+  const progress = lstatSync(join(dir, 'runs', runKey, 'progress.json'), { throwIfNoEntry: false });
+  const updated = Math.max(session?.mtimeMs ?? 0, progress?.mtimeMs ?? 0)
+    || lstatSync(join(dir, 'task.json')).mtimeMs;
+  const output = Buffer.from(item.output ?? '');
+  let start = Math.max(0, output.length - 1024);
+  while ((output[start] & 0xc0) === 0x80) start++;
+  const title = firstTitle(dir, task);
+  return { ...item, output: output.toString('utf8', start), ...(title ? { title } : {}),
+    updatedAt: new Date(updated).toISOString(), runKey, sessionBytes: session?.size ?? 0 };
+}
+
+function launch(root, dir, task, text, images, requestId) {
   const key = randomUUID();
   const runs = join(dir, 'runs');
   directory(runs, true);
   const runDir = join(runs, key);
   mkdirSync(runDir, { mode: 0o700 });
-  writeTaskFile(join(runDir, 'request.json'), { prompt: text, initial: requestId === undefined });
+  writeTaskFile(join(runDir, 'request.json'), { prompt: text, images, initial: requestId === undefined, previous: task.run?.key });
 
   const child = spawn(process.execPath, [runner, root, task.id, key], {
     detached: true, stdio: 'ignore', windowsHide: true, cwd: root,
@@ -135,10 +166,14 @@ function launch(root, dir, task, text, requestId) {
   child.on('error', () => {}); // A failed spawn has no process identity and is recorded below.
   child.unref();
   const run = { key, pid: child.pid, identity: identity(child.pid) };
-  if (!run.identity) writeTaskFile(join(runDir, 'progress.json'), {
-    state: 'failed', output: 'Worker task did not start.', error: 'Could not start the worker process.',
-  });
-  const next = { ...task, run, requests: requestId ? [...task.requests, requestId] : task.requests };
+  if (!run.identity) {
+    writeTaskFile(join(runDir, 'request.json'), { prompt: text });
+    writeTaskFile(join(runDir, 'progress.json'), {
+      state: 'failed', output: 'Worker task did not start.', error: 'Could not start the worker process.', lastSeq: 0,
+    });
+  }
+  const next = { ...task, run, ...(requestId ? {} : { firstRunKey: key }),
+    requests: requestId ? [...task.requests, requestId] : task.requests };
   // This is the commit point. The child will not touch the workspace before it
   // can see this exact run key. If the RPC dies before this write, a retry can
   // safely launch a new child; after it, retries observe the committed run.
@@ -163,7 +198,7 @@ export async function tasks(root, req) {
         if (!entry.isDirectory() || !uuid.test(entry.name) || entry.name.length !== 36) continue;
         const dir = join(store, entry.name);
         const task = readTaskFile(join(dir, 'task.json'));
-        if (task) results.push(snapshot(dir, task));
+        if (task) results.push(listItem(dir, task));
       }
       return { tasks: results };
     }
@@ -182,11 +217,11 @@ export async function tasks(root, req) {
       if (typeof model !== 'string' || model.length > 256 || !modelName.test(model) || /\s/.test(model)) {
         throw new TaskError('Invalid model');
       }
-      const text = prompt(req.prompt);
+      const text = prompt(req.prompt, req.images);
       directory(dir, true);
       const existing = readTaskFile(join(dir, 'task.json'));
       if (existing) return snapshot(dir, existing);
-      return launch(root, dir, { id: taskId, repo, base, branch: selected, model, requests: [] }, text);
+      return launch(root, dir, { id: taskId, repo, base, branch: selected, model, requests: [] }, text, req.images);
     }
 
     const task = directory(dir) && readTaskFile(join(dir, 'task.json'));
@@ -202,12 +237,12 @@ export async function tasks(root, req) {
 
     const requestId = id(req.requestId, 'request ID');
     if (task.requests.includes(requestId)) return current;
-    const text = prompt(req.prompt);
+    const text = prompt(req.prompt, req.images);
     if (active(current.state)) throw new TaskError('Task is still active');
     if (!readTaskFile(join(dir, 'checkout.json')) || !directory(join(dir, 'repo'))) {
       throw new TaskError('Task checkout is not ready');
     }
-    return launch(root, dir, task, text, requestId);
+    return launch(root, dir, task, text, req.images, requestId);
   } catch (error) {
     if (error instanceof TaskError) throw error;
     throw new TaskError('Could not access worker task storage');

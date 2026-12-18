@@ -8,6 +8,9 @@ import { auth } from './auth.mjs';
 import { isUuid, deliveryPage, openDeliveryFile } from './deliver.mjs';
 import { tasks } from './tasks.mjs';
 import { github } from './git.mjs';
+import { history } from './history.mjs';
+import { follow } from './follow.mjs';
+import { encodeFrame } from './chat.mjs';
 
 process.umask(0o077);
 const root = join(homedir(), '.pi-worker');
@@ -61,7 +64,14 @@ async function handle(req) {
 try {
   const req = JSON.parse(readFileSync(0, 'utf8'));
   if (req.action === 'deliveryRead') await deliveryRead(req);
-  else process.stdout.write(JSON.stringify(await handle(req)));
+  else if (req.action === 'follow') await follow(root, req);
+  else if (req.action === 'history') {
+    let result;
+    try { result = history(root, req); }
+    catch { result = { header: { error: 'Could not read Worker history.' } }; }
+    process.stdout.write(encodeFrame(result.header));
+    if (result.data) process.stdout.write(result.data);
+  } else process.stdout.write(JSON.stringify(await handle(req)));
 } catch (error) {
   // Only worker-defined, static messages may leave the host. Never print CLI
   // stderr, the request, provider failures, paths or raw exceptions.
