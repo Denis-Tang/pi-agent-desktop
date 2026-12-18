@@ -5,6 +5,7 @@ import { AppSelect } from "./AppSelect";
 import { AtelierIcon } from "./AtelierIcon";
 import type { CloudLocationPicker } from "./ComposerWorkLocation";
 import { localProjectKey, readCloudProjectChoices } from "./composer-cloud-projects";
+import { ConnectionNote, connectionInfo } from "./ServerWorkerControls";
 import { WorkerTaskDetail } from "./WorkerTaskDetail";
 import { cachedWorkerTasks, isWorkerModel, rememberWorkerTasks, requestWorker, workerErrorDetail, workerMergeIntent, type WorkerError, type WorkerProbe, type WorkerStart, type WorkerTask } from "./worker-task-client";
 import { useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
@@ -144,6 +145,10 @@ function WorkerServerView({ serverId, repoHint, tr }: { serverId: string; repoHi
         </>}
       </div>}
       {probeError && !probeError.transport && <p role="alert" className="worker-task-error">{probeError.message || tr("workerTask.readFailed")}</p>}
+      {/* Same notice as Settings › Dev servers: a moved server found by its host key, or a host-key / alias problem. */}
+      <ConnectionNote info={probeError && "sshIssue" in probeError && probeError.sshIssue ? { sshIssue: probeError.sshIssue }
+        : listError && "sshIssue" in listError && listError.sshIssue ? { sshIssue: listError.sshIssue } : connectionInfo(probe)}
+        errorClassName="worker-task-error" />
       <button type="button" className="worker-task-button" disabled={action.busy || (!probe && probeError === null)} onClick={() => {
         setProbe(undefined); recheckProbe((n) => n + 1);
       }}>{tr("workerTask.recheck")}</button>

@@ -64,8 +64,10 @@ export async function cachedWorkerTasks(serverId: string, signal: AbortSignal): 
   return Array.isArray(data?.tasks) ? data.tasks.map((task: unknown) => record(task) && { ...task, output: "" }).filter(isTask) : [];
 }
 
+export type SshIssue = "host-key" | "missing-alias";
+
 export class WorkerResponseError extends Error {
-  constructor(message: string, readonly transport?: keyof Actions) { super(message); }
+  constructor(message: string, readonly transport?: keyof Actions, readonly sshIssue?: SshIssue) { super(message); }
 }
 
 export async function requestWorker<A extends keyof Actions>(serverId: string, action: A, fields: Actions[A][0], signal: AbortSignal): Promise<Actions[A][1]> {
@@ -82,13 +84,15 @@ export async function requestWorker<A extends keyof Actions>(serverId: string, a
   signal.throwIfAborted();
   if (!response.ok || !validResult(action, data, fields)) {
     const message = !response.ok && record(data) && text(data.error) ? data.error : "";
-    throw new WorkerResponseError(message, response.status === 502 || response.status === 503 ? action : undefined);
+    // A host-key mismatch is a security signal, not just an offline server.
+    const sshIssue = !response.ok && record(data) && (data.sshIssue === "host-key" || data.sshIssue === "missing-alias") ? data.sshIssue : undefined;
+    throw new WorkerResponseError(message, response.status === 502 || response.status === 503 ? action : undefined, sshIssue);
   }
   return data as Actions[A][1];
 }
 
 export function workerErrorDetail(error: unknown) {
-  if (error instanceof WorkerResponseError && error.transport) return { transport: error.transport };
+  if (error instanceof WorkerResponseError && error.transport) return { transport: error.transport, sshIssue: error.sshIssue };
   return { message: error instanceof WorkerResponseError ? error.message : "" };
 }
 export type WorkerError = ReturnType<typeof workerErrorDetail>;

@@ -11,9 +11,11 @@ export function connectionInfo(data: unknown): ConnectionInfo | null {
   return typeof rediscoveredAddress === "string" ? { rediscoveredAddress } : null;
 }
 
-export function ConnectionNote({ info }: { info: ConnectionInfo | null }) {
+// errorClassName lets a host other than Settings style the host-key alert as
+// its own error (a security warning must never look like a muted hint).
+export function ConnectionNote({ info, errorClassName = "settings-general-error" }: { info: ConnectionInfo | null; errorClassName?: string }) {
   const { t } = useI18n();
-  if (info?.sshIssue === "host-key") return <p role="alert" className="settings-general-error">{t("servers.hostKeyFailed")}</p>;
+  if (info?.sshIssue === "host-key") return <p role="alert" className={errorClassName}>{t("servers.hostKeyFailed")}</p>;
   if (info?.sshIssue === "missing-alias") return <p className="settings-option-hint">{t("servers.hostKeyAliasHint")}</p>;
   return info?.rediscoveredAddress
     ? <p className="settings-option-hint">{t("servers.rediscovered", { address: info.rediscoveredAddress })}</p>
