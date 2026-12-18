@@ -137,6 +137,18 @@ async function revision(dir, name) {
   return sha;
 }
 
+export async function contentTree(dir) {
+  const head = await revision(dir, 'HEAD');
+  const tree = await scratch(async path => {
+    const index = join(path, 'index');
+    await git(dir, ['read-tree', head], { index });
+    await git(dir, ['add', '--all', '--', '.'], { index });
+    return (await git(dir, ['write-tree'], { index })).trim();
+  });
+  requireThat(oid(tree) && await revision(dir, 'HEAD') === head, 'stale_review');
+  return { head, tree };
+}
+
 async function snapshot(dir, spec, saved) {
   const head = await revision(dir, 'HEAD');
   const base = await revision(dir, `refs/remotes/origin/${target}`);
