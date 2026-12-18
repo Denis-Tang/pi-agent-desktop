@@ -129,7 +129,8 @@ import {
 import { ComposerQueue } from "./composer-queue";
 import type { PendingComposerMessage } from "./composer-queue-types";
 import { getCloudTask } from "./cloud-task";
-import { cloudCwdIdentity } from "./cloud-cwd";
+import { parseWorkerSessionId } from "./worker-chat";
+import { cloudCwdIdentity, isWorkerCloudPath } from "./cloud-cwd";
 import { createCloudTools } from "./cloud-tools";
 import { assertCloudPromptText, assertCloudRpcCommand, CLOUD_SWARM_BOARD, CLOUD_SWARM_RUN, cloudSwarmFileTools, createCloudAgentSession, createCloudSessionServices } from "./cloud-session-policy";
 import { CloudSwarm } from "./cloud-swarm";
@@ -3647,6 +3648,7 @@ export async function setRpcSessionTools(
   sessionFile: string | undefined,
   requestedToolNames: unknown,
 ): Promise<SetRpcSessionToolsResult> {
+  if (parseWorkerSessionId(sessionId) || isWorkerCloudPath(sessionFile)) throw new Error("Worker session");
   const toolNames = requestedToolNames === undefined
     ? undefined
     : validateSessionToolSelection(requestedToolNames);
@@ -3750,6 +3752,7 @@ export async function setRpcChatUnlock(
   sessionFile: string | undefined,
   unlocked: boolean,
 ): Promise<SetRpcSessionToolsResult> {
+  if (parseWorkerSessionId(sessionId) || isWorkerCloudPath(sessionFile)) throw new Error("Worker session");
   if (unlocked && isNetworkExposedServer()) {
     throw new Error("A chat cannot use this computer while the server is open to other machines.");
   }
@@ -4137,6 +4140,7 @@ export async function startRpcSession(
   cwd: string | undefined,
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
+  if (parseWorkerSessionId(sessionId) || isWorkerCloudPath(sessionFile) || isWorkerCloudPath(cwd)) throw new Error("Worker session");
   const reservation = !sessionFile && cwd ? cloudCwdIdentity(cwd) : undefined;
   if (!sessionFile && options.cloudTask !== reservation?.task) {
     throw new Error("New cloud task sessions require a matching cloud task binding");

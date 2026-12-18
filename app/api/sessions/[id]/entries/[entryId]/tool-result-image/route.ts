@@ -1,3 +1,4 @@
+import { readWorker, workerFailure } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { readSessionEntryById } from "@/lib/session-entry-read";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "@/lib/tool-result-images";
@@ -46,6 +47,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string; entryId: string }> },
 ) {
   const { id, entryId } = await params;
+  const worker = await readWorker(req, id);
+  if (worker instanceof Response) return worker;
   const blockIndexParam = new URL(req.url).searchParams.get("blockIndex");
   const blockIndex = blockIndexParam === null ? Number.NaN : Number(blockIndexParam);
   if (!Number.isSafeInteger(blockIndex) || blockIndex < 0) {
@@ -53,7 +56,7 @@ export async function GET(
   }
 
   try {
-    const read = await readSessionEntryById(id, entryId);
+    const read = worker ? { entry: worker.sm.getEntry(entryId) } : await readSessionEntryById(id, entryId);
     if (!read) return NextResponse.json({ error: "Session not found" }, { status: 404 });
 
     const { entry } = read;
@@ -85,6 +88,7 @@ export async function GET(
       },
     });
   } catch (error) {
+    if (worker) return workerFailure();
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }

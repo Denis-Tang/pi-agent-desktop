@@ -1,3 +1,5 @@
+import { parseWorkerSessionId } from "@/lib/worker-chat";
+import { workerConflict } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { deleteSessions, MAX_SESSION_DELETE_IDS, type SessionDeleteResult } from "@/lib/session-delete";
@@ -29,6 +31,7 @@ export async function POST(req: Request) {
   }
   const ids = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as { ids?: unknown }).ids : undefined;
   if (!Array.isArray(ids) || ids.length === 0) return refusal(400, "ids must be a non-empty array");
+  if (ids.some(parseWorkerSessionId)) return workerConflict(req);
   if (ids.length > MAX_SESSION_DELETE_IDS) return refusal(400, `ids may hold at most ${MAX_SESSION_DELETE_IDS} session ids`);
   if (!ids.every((id) => typeof id === "string" && SESSION_ID_PATTERN.test(id))) return refusal(400, "ids must be session ids");
 
@@ -36,6 +39,7 @@ export async function POST(req: Request) {
     const result = await deleteSessions(ids as string[], { keepRunning: true });
     return NextResponse.json(result satisfies SessionDeleteResult, { headers: NO_STORE });
   } catch (error) {
+    if ((error as { code?: string })?.code === "worker_session") return workerConflict(req);
     return refusal(500, error instanceof Error ? error.message : String(error));
   }
 }

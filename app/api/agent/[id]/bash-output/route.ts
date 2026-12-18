@@ -1,3 +1,4 @@
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
@@ -17,6 +18,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const denied = rejectWorker(_req, id);
+  if (denied) return denied;
   let path: string | null = null;
   let download = false;
   try {

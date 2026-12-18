@@ -1,3 +1,4 @@
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { randomUUID } from "node:crypto";
 import { isCloudRequest } from "@/lib/cloud-picker";
 import { honorControllerIssue } from "@/lib/cloud-servers";
@@ -12,6 +13,9 @@ export async function POST(req: Request) {
   if (!isCloudRequest(req)) return new Response(null, { status: 403 });
   if (!hasJsonContentType(req)) return new Response(null, { status: 415 });
   const input = await req.json().catch(() => null);
+  const denied = rejectWorker(req, input?.sessionId);
+  if (denied) return denied;
+  let blocked: Response | undefined;
   const result = await startCloudSubmission(input, {
     agentDir: getAgentDir(),
     create: createCloudTask,
@@ -20,6 +24,8 @@ export async function POST(req: Request) {
     checkController: honorControllerIssue,
     resume: task => cloudTaskAction(task, "resume"),
     async sessionState(id, task) {
+      blocked = rejectWorker(req, id);
+      if (blocked) return "busy";
       const live = getRpcSession(id);
       if (live) {
         if (!live.isAlive() || cloudTaskForCwd(live.cwd) !== task) return "busy";
@@ -48,5 +54,6 @@ export async function POST(req: Request) {
       };
     },
   });
+  if (blocked) return blocked;
   return Response.json(result.body, { status: result.status, headers: { "Cache-Control": "no-store" } });
 }
