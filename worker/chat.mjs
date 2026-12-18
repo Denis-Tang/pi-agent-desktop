@@ -11,8 +11,9 @@
 //   (lib/agent-event-wire.ts toClientAgentEvent), produced here by slimEvent();
 // - every event frame carries `bytes`, the size of session.jsonl right after the
 //   SDK handled that event. The SDK emits message_end before it appends the
-//   message, so the runner records each line on the next tick (setImmediate),
-//   after the synchronous append. The desktop shows only the mirrored bytes up
+//   message, with no await in between, so the runner takes the size in a
+//   queueMicrotask callback: after this event's synchronous append and before
+//   the next event (a setImmediate could run after later events). The desktop shows only the mirrored bytes up
 //   to the watermark of the events it has forwarded: a page never sees a
 //   message in the file before its event, the same order as a local session.
 

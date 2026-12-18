@@ -165,28 +165,30 @@ P3 引入 `projects/` 时，`tasks/<id>` 作为旧任务继续可读；用户明
 
 本地会话之所以消息不重不漏，靠的是两点：SDK **先**把 `message_end` 发给订阅者，**再**同步追加到 JSONL（`agent-session.js` 的 `_processAgentEvent`）；页面收到事件就追加消息，而读取会话时整体替换消息数组，并在 `agent_end`、`agent_settled`、`prompt_done` 之后重新读取（`hooks/useAgentSession.ts`）。P2 原样保留这个顺序：
 
-- **可见水位**：Worker 记录每个事件时，同时记下 SDK 处理完这个事件后 `session.jsonl` 的字节数 `bytes`。记录推迟到 `setImmediate`，也就是 SDK 同步追加之后。桌面端代理按顺序转发事件，并把**可见水位**推进到已转发事件的 `bytes`。正在运行的会话，读取时只解析镜像中水位以内的部分，所以页面绝不会在收到某条消息的事件之前，就从文件里读到这条消息。
+- **可见水位**：Worker 记录每个事件时，同时记下 SDK 处理完这个事件后 `session.jsonl` 的字节数 `bytes`。监听器里同步拿到事件内容，用 `queueMicrotask` 取文件大小。SDK 从 `_emit` 到同步追加之间没有 `await`，所以 microtask 一定在这次追加之后、下一个事件之前执行；`setImmediate` 会被后面的事件抢先，不能用。日志可以之后再异步写。桌面端代理按顺序转发事件，并把**可见水位**推进到已转发事件的 `bytes`。正在运行的会话，读取时只解析镜像中水位以内的部分，所以页面绝不会在收到某条消息的事件之前，就从文件里读到这条消息。
 - **快照一致**：`streaming.json` 原子保存 `{runKey, seq, bytes, streaming}`。`follow` 的 header 就是这份快照，之后从 `seq+1` 开始补发事件，因此中途打开的页面得到的进行中消息不会缺头少尾。
 - **页面只用一个 epoch**：代理在自己的生命周期内只用一个 `AgentEventLog`（一个 SSE epoch）。Worker 每轮的 `runKey` 和 `seq` 由代理内部管理，换轮次不换 epoch。浏览器只在 `connected` 帧更新 epoch（`lib/agent-event-connection.ts`）。
-- **一轮的结束由代理统一发布**：SDK 的 `agent_end` 照常转发，但转发前先把镜像同步到可见水位，因为页面收到它会重新读取。SDK 的 `agent_settled` 先暂存；等 Worker 进入终态、`end` 帧到达、镜像同步到 `end.bytes` 之后，再依次发出 `agent_settled{aborted}` 和 `prompt_done{aborted}`；失败时改为固定文案的 `prompt_error`。原因是页面在发送后只靠 `prompt_done` 解除等待（`rpcPromptPendingRef`），而 Worker 的 SDK 不会产生这个桌面端事件。旧轮次迟到的 `end` 不能结束新的一轮。
+- **一轮的结束由代理统一发布**：SDK 的 `agent_end` 照常转发，但转发前先把镜像同步到可见水位，因为页面收到它会重新读取。SDK 的 `agent_settled` 先暂存；等 Worker 进入终态、`end` 帧到达、镜像同步到 `end.bytes` 之后，再依次发出 `agent_settled{aborted}` 和 `prompt_done{aborted}`。失败时**先**发固定文案的 `prompt_error`，**再**照常走完 `agent_settled` 和 `prompt_done`，因为 `prompt_error` 只显示通知，不解除页面的等待状态。原因是页面在发送后只靠 `prompt_done` 解除等待（`rpcPromptPendingRef`），而 Worker 的 SDK 不会产生这个桌面端事件。旧轮次迟到的 `end` 不能结束新的一轮。
+- **读取时机**：运行中的会话，读取路由先同步镜像，**同步完成之后**才取 `visibleBytes`。如果同步期间水位又前进了，就再同步一次，然后只解析到这个水位并立即返回，让“取水位”到“返回响应”之间的时间尽量短，和本地会话一样。
+- **已知局限，与本地会话相同**：页面读取时整体替换消息，收到事件时追加（`hooks/useAgentSession.ts`）。如果历史响应和 SSE 事件的到达顺序交错，运行中可能短暂出现一条重复或缺失，一轮结束时的整体重读会修正。本地会话也有同样的窗口。彻底解决需要页面参与：历史响应带上 SSE 的 epoch 和 seq，页面暂存读取期间收到的事件。这要改受硬规则保护的 `useAgentSession`，并且应当连同本地会话一起处理，所以单独立项，不在 P2 里做。
 - **无法恢复的缺口**（不可丢弃的事件丢了、续传失败、代理重建）：代理要让页面整体重新读取，并从当前快照重新开始。施工时找出页面现有的触发方式；如果不改 `useAgentSession` 就做不到，就在报告里说明，不要自行修改。
 
 ### 2. Worker 端（`worker/*`，版本升到 0.3.0）
 
 1. **事件日志** `runs/<runKey>/events.jsonl`：
-   - 每个事件经 `slimEvent()` 精简后，在 `setImmediate` 中写一行 `{seq, bytes, event}`；
+   - 每个事件经 `slimEvent()` 精简后，用 `queueMicrotask` 取得 `bytes`，再写一行 `{seq, bytes, event}`（写入可以异步，但顺序必须和 `seq` 一致）；
    - `seq` 每一轮从 1 开始；精简结果为 `null` 的事件不占序号；
    - 单行超过 `EVENT_MAX_BYTES` 时写 `{seq, gap:true, bytes}`；文件超过 `EVENT_LOG_MAX_BYTES` 后，可丢弃事件只占序号、不写入；
    - 写日志失败**不能**让这一轮失败；
    - 新一轮开始时，删除上一轮的 `events.jsonl` 和 `streaming.json`。上一轮的结果已经在 `session.jsonl` 里了。
-2. **快照** `runs/<runKey>/streaming.json`：在同一个 `setImmediate` 写入流程里原子写 `{runKey, seq, bytes, streaming}`，最多每 `STREAMING_SNAPSHOT_INTERVAL_MS` 一次；每个 `message_end` 和一轮结束时，写 `streaming: null`。
+2. **快照** `runs/<runKey>/streaming.json`：在同一个写入流程里原子写 `{runKey, seq, bytes, streaming}`，最多每 `STREAMING_SNAPSHOT_INTERVAL_MS` 一次；每个 `message_end` 和一轮结束时，写 `streaming: null`。
 3. **`history` RPC**：
    - 不取任务锁；
    - 用同一个文件描述符做 `fstat` 和读取；文件必须是普通文件、`nlink === 1`，检查方法照 `worker/deliver.mjs`；
    - 回包规则：`offset > 0` 时校验尾部哈希；不一致或 `offset > size` 时回 `reset`；否则回首行 `{ok, size, offset, length}`，后面紧跟 `length` 个字节，`length = min(HISTORY_MAX_BYTES, size - offset)`，通常一次就传完整个增量；
    - 文件不存在时 `size` 为 0。
 4. **`follow` RPC**：
-   - 不取任务锁；
+   - 不取任务锁；`events.jsonl` 和 `streaming.json` 的读取同样要求普通文件、`nlink === 1`，`fstat` 和读取用同一个文件描述符；
    - 首帧是 header（快照）；请求带的 `runKey` 等于当前轮时，从 `afterSeq` 之后补发；否则从快照的 `seq` 之后补发；
    - 只发完整的行；每 `FOLLOW_POLL_MS` 轮询一次；没有其他帧时每 `FOLLOW_HEARTBEAT_MS` 发一次心跳；
    - 终态用 `tasks.mjs` 的 `snapshot()` 判断，包括子进程已死的情况；所有事件发完后发 `{end, state, bytes, error?}`；
@@ -213,6 +215,7 @@ P3 引入 `projects/` 时，`tasks/<id>` 作为旧任务继续可读；用户明
   - 大小没变就跳过（`list` 里的 `sessionBytes` 和本地一样时，不发起 SSH）；
   - `waitMs` 到了就先返回已有镜像，并标记 `offline: true`；
   - 零字节的镜像**不能**交给 SDK 打开，因为 SDK 会自己写一个新的会话头进去；读取方要直接返回空对话。
+  - **按前缀解析**：`lib/session-reader.ts` 的 `openSessionManager()` 会解析并缓存整个文件，没有字节上限。需要新增一个只读的前缀解析入口，只读前 N 个字节，并且截断点必须落在行边界上；缓存的键要包含 N，或者干脆不缓存。
 - **`lib/worker-session-proxy.ts`**：
   - 每个会话一个单例，挂在 `globalThis`；
   - 只在有页面观看、并且这一轮正在进行时保持一条 `follow`；最后一个页面离开 `PROXY_IDLE_CLOSE_MS` 后关闭，服务器上的任务照常继续；
@@ -236,7 +239,7 @@ P3 引入 `projects/` 时，`tasks/<id>` 作为旧任务继续可读；用户明
   - **路径防线**：`lib/session-reader.ts` 的路径缓存和解析、`lib/session-replacement.ts` 的 `switchSession`、`lib/rpc-manager.ts` 的 `startRpcSession` 与工具设置、聊天解锁、`lib/subagent-runtime.ts` 的按路径恢复，都拒绝 `pi-web/cloud` 下的真实路径。`lib/cloud-cwd.ts` 的 `isCloudCwd()` 也覆盖 `pi-web/cloud`，这样新建本地会话、终端、文件索引、`cwd/validate` 会自动拒绝 Worker 项目目录。
 - **发送**：
   - `prompt` 只在空闲时接受；运行中、请求无效、Worker 明确拒绝时，返回 `{code:"prompt_rejected", accepted:false}`，页面据此恢复草稿（`lib/agent-client.ts`）；
-  - 图片用 `validSendImages` 校验；
+  - 图片用 `validSendImages` 校验。`/api/cloud/worker` 目前把请求体限制在 512 KiB，对带图片的 `start` 和 `send` 要放宽到能容纳 `MAX_SEND_IMAGES_TOTAL_BYTES` 的 base64（约 28 MiB），其他操作保持 512 KiB；
   - `requestId`：用请求体里的合法 UUID，没有就由代理在**这次用户提交**里生成一次，结果不明时重试复用同一个；
   - `abort` 转成 `stop`；`get_state` 由代理合成；其余命令返回 409。
 
