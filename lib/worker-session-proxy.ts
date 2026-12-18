@@ -1,14 +1,300 @@
-// P2 skeleton: job B1 implements the per-session proxy (one globalThis singleton per session).
-import type { WorkerSessionProxy, WorkerSessionRef } from "./worker-chat";
+import { randomUUID } from "node:crypto";
+import { AgentEventLog } from "./agent-event-log";
+import type { AgentEventLike, ClientAssistantMessageEvent } from "./agent-event-wire";
+import { isUuid } from "./cloud-delivery.ts";
+import { enabledServer } from "./cloud-delivery-sync.ts";
+import { INITIAL_STREAMING_STATE, streamReducer } from "./streaming-message";
+import type { AgentMessage } from "./types";
+import {
+  PROXY_IDLE_CLOSE_MS, validSendImages, workerSessionId,
+  type FollowFrame, type WorkerSessionProxy, type WorkerSessionRef,
+} from "./worker-chat.ts";
+import { syncWorkerSessionMirror } from "./worker-session-mirror.ts";
+import { activeWorkerState, setWorkerRun, watchWorkerTask, workerRow } from "./worker-session-registry";
+import { workerFollow, workerSSH } from "./worker-ssh.ts";
 
-/** The proxy of a Worker session, created on first use. */
-export function getWorkerSessionProxy(ref: WorkerSessionRef): WorkerSessionProxy {
-  void ref;
-  throw new Error("P2: worker session proxy not implemented");
+declare global {
+  var __piWorkerProxies: Map<string, WorkerSessionProxy> | undefined;
+}
+const proxies = globalThis.__piWorkerProxies ??= new Map<string, WorkerSessionProxy>();
+
+function rejected() {
+  return Object.assign(Error("Worker prompt rejected"), { code: "prompt_rejected", accepted: false, status: 409 });
 }
 
-/** The proxy if one exists, without creating it (reads of an idle session need none). */
+type Listener = (event: AgentEventLike, seq?: number) => void;
+
+class ProxySession implements WorkerSessionProxy {
+  readonly ref: WorkerSessionRef;
+  private log = new AgentEventLog();
+  private listeners = new Set<Listener>();
+  private waiting = new Set<() => void>();
+  private stream = INITIAL_STREAMING_STATE;
+  private active = false;
+  private admitting = false;
+  private bytes = 0;
+  private cursor?: { runKey: string; afterSeq: number };
+  private expected?: string;
+  private previousRun?: string;
+  private settled?: AgentEventLike;
+  private connection?: AbortController;
+  private idle?: NodeJS.Timeout;
+  private retry?: NodeJS.Timeout;
+  private delay = 250;
+  private resnapshot = false;
+
+  constructor(ref: WorkerSessionRef) {
+    this.ref = ref;
+    const row = workerRow(ref);
+    this.active = activeWorkerState(row?.state);
+    this.expected = row?.runKey;
+    watchWorkerTask(ref, {
+      tracking: () => !!this.connection || !!this.retry || this.admitting,
+      update: next => {
+        if (this.admitting) return;
+        const running = activeWorkerState(next.state);
+        if (running === this.active && next.runKey === this.expected) return;
+        this.close();
+        this.active = running;
+        if (this.expected !== next.runKey) this.previousRun = this.expected;
+        this.expected = next.runKey;
+        this.cursor = undefined;
+        this.settled = undefined;
+        this.stream = INITIAL_STREAMING_STATE;
+        if (running && this.listeners.size) {
+          this.emit({ type: "agent_start" });
+          this.resnapshot = true;
+          this.start();
+        }
+      },
+    });
+  }
+
+  get streamingMessage() { return this.stream.streamingMessage; }
+  get isStreaming() { return this.stream.isStreaming; }
+  get eventEpoch() { return this.log.epoch; }
+  get lastEventSeq() { return this.log.lastSeq; }
+  eventsSince(epoch: string, seq: number) {
+    const replay = this.log.since(epoch, seq);
+    if (!replay && this.active) {
+      // createAgentEventStream subscribes synchronously after eventsSince.
+      // A snapshot alone cannot repair missed completed messages.
+      queueMicrotask(() => {
+        if (!this.active || !this.listeners.size) return;
+        this.close();
+        this.resnapshot = true;
+        this.start();
+      });
+    }
+    return replay;
+  }
+  visibleBytes() { return this.bytes; }
+  isRunning() { return this.active || this.admitting; }
+  runState() {
+    return { isRunning: this.isRunning(), isAgentRunActive: this.active, isStreaming: this.isStreaming,
+      isPromptRunning: this.admitting, isCompacting: false, isBashRunning: false };
+  }
+
+  private emit(event: AgentEventLike) {
+    const seq = this.log.append(event);
+    for (const listener of this.listeners) listener(event, seq);
+  }
+
+  private reload() {
+    // agent_end reloads the transcript without settling the prompt. Restore
+    // the current bubble after the hook clears its streaming reducer.
+    this.emit({ type: "agent_end" });
+    if (this.streamingMessage) this.emit({ type: "message_start", message: this.streamingMessage });
+  }
+
+  onEvent(listener: Listener) {
+    clearTimeout(this.idle);
+    this.idle = undefined;
+    this.listeners.add(listener);
+    this.start();
+    return () => {
+      this.listeners.delete(listener);
+      this.scheduleClose();
+    };
+  }
+
+  private scheduleClose() {
+    if (!this.listeners.size && !this.idle && (this.connection || this.retry)) {
+      this.idle = setTimeout(() => this.close(), PROXY_IDLE_CLOSE_MS);
+      this.idle.unref();
+    }
+  }
+
+  private close() {
+    clearTimeout(this.idle);
+    clearTimeout(this.retry);
+    this.idle = this.retry = undefined;
+    this.connection?.abort();
+    this.connection = undefined;
+  }
+
+  async ready(waitMs: number) {
+    if (!this.active) return;
+    this.start();
+    this.scheduleClose();
+    if (this.cursor && !this.resnapshot && this.hasHeader) return;
+    await new Promise<void>(resolve => {
+      const done = () => { clearTimeout(timer); this.waiting.delete(done); resolve(); };
+      const timer = setTimeout(done, waitMs);
+      this.waiting.add(done);
+    });
+  }
+
+  private hasHeader = false;
+  private start() {
+    if (!this.active || this.connection || this.retry) return;
+    const controller = this.connection = new AbortController();
+    this.hasHeader = false;
+    void this.follow(controller.signal).catch(() => {
+      // Only a terminal frame proves completion. SSH and mirror errors retry.
+    }).finally(() => {
+      if (this.connection !== controller) return;
+      this.connection = undefined;
+      if (!this.active) return;
+      this.retry = setTimeout(() => { this.retry = undefined; this.start(); }, this.delay);
+      this.retry.unref();
+      this.delay = Math.min(30_000, this.delay * 2);
+    });
+  }
+
+  private async sync(bytes: number, signal: AbortSignal) {
+    const result = await syncWorkerSessionMirror(this.ref, { signal, minBytes: bytes });
+    signal.throwIfAborted();
+    if (result.size < bytes) throw Error("Incomplete worker history");
+  }
+
+  private async follow(signal: AbortSignal) {
+    const server = await enabledServer(this.ref.serverId);
+    if (!server) throw Error("Worker unavailable");
+    const resume = this.resnapshot ? undefined : this.cursor;
+    await workerFollow(server.sshHost, { id: this.ref.taskId, ...resume }, async frame => {
+      signal.throwIfAborted();
+      if (!this.active) return;
+      if (frame.kind === "header") {
+        if (frame.runKey === this.previousRun && frame.runKey !== this.expected) throw Error("Stale worker run");
+        // A same-run reconnect replays from our committed cursor. Its newer
+        // snapshot includes events we have not forwarded yet: applying both
+        // would duplicate deltas and expose message_end too early.
+        if (frame.runKey !== resume?.runKey) {
+          const repair = this.resnapshot || !!resume || !!this.listeners.size;
+          if (repair && frame.bytes) await this.sync(frame.bytes, signal);
+          const missedStart = !this.expected && this.resnapshot && frame.seq > 0;
+          if (missedStart) this.emit({ type: "agent_start" });
+          this.expected = frame.runKey;
+          this.cursor = { runKey: frame.runKey, afterSeq: frame.seq };
+          this.bytes = frame.bytes;
+          this.stream = frame.streaming
+            ? streamReducer(INITIAL_STREAMING_STATE, { type: "snapshot", message: frame.streaming as unknown as AgentMessage })
+            : INITIAL_STREAMING_STATE;
+          if (repair && (frame.bytes || (this.resnapshot && !missedStart))) this.reload();
+          else if (this.listeners.size && this.streamingMessage) this.emit({ type: "message_start", message: this.streamingMessage });
+          this.resnapshot = false;
+        }
+        this.hasHeader = true;
+        for (const done of this.waiting) done();
+        return;
+      }
+      if (frame.kind === "heartbeat") { this.delay = 250; return; }
+      if (frame.kind === "error" || !this.cursor) throw Error("Worker unavailable");
+      if (frame.kind === "end") {
+        await this.finish(frame, signal);
+        return;
+      }
+      if (frame.seq <= this.cursor.afterSeq) return;
+      if (frame.kind === "gap") {
+        this.resnapshot = true;
+        throw Error("Worker snapshot required");
+      }
+      const { event } = frame;
+      if (event.type === "agent_end") await this.sync(frame.bytes, signal);
+      this.delay = 250;
+      this.cursor.afterSeq = frame.seq;
+      this.bytes = frame.bytes;
+      if (event.type === "agent_settled") { this.settled = event; return; }
+      if (event.type === "agent_start") this.stream = streamReducer(this.stream, { type: "start" });
+      if (event.type === "message_start" && event.message) {
+        this.stream = streamReducer(this.stream, { type: "snapshot", message: event.message as AgentMessage });
+      }
+      if (event.type === "message_update" && event.assistantMessageEvent) {
+        this.stream = streamReducer(this.stream, { type: "delta", event: event.assistantMessageEvent as ClientAssistantMessageEvent });
+      }
+      if (event.type === "message_end" || event.type === "agent_end") this.stream = INITIAL_STREAMING_STATE;
+      this.emit(event);
+    }, { signal });
+  }
+
+  private async finish(frame: Extract<FollowFrame, { kind: "end" }>, signal: AbortSignal) {
+    await this.sync(frame.bytes, signal);
+    signal.throwIfAborted();
+    this.bytes = frame.bytes;
+    this.stream = INITIAL_STREAMING_STATE;
+    this.active = false;
+    this.close();
+    const aborted = frame.state === "stopped" || this.settled?.aborted === true;
+    if (frame.state === "failed") this.emit({ type: "prompt_error", errorMessage: "Pi could not complete this turn." });
+    this.emit({ ...this.settled, type: "agent_settled", aborted });
+    this.emit({ type: "prompt_done", aborted });
+    setWorkerRun(this.ref, frame.state, this.expected, frame.bytes);
+  }
+
+  async send(command: { type: string; [key: string]: unknown }) {
+    const { type, message = "", images } = command;
+    const row = workerRow(this.ref);
+    if (type === "get_state") {
+      const model = row?.model;
+      const split = model?.indexOf("/") ?? -1;
+      return { ...this.runState(), streamingMessage: this.streamingMessage, queuedMessages: null, contextUsage: null,
+        extensionStatuses: [], extensionWidgets: [],
+        model: model && { provider: model.slice(0, split), id: model.slice(split + 1) } };
+    }
+    if (type === "abort") {
+      const server = await enabledServer(this.ref.serverId);
+      if (!server) throw Error("Worker unavailable");
+      const result = await workerSSH(server.sshHost, { action: "stop", id: this.ref.taskId }).catch(() => null);
+      if (!result || result.id !== this.ref.taskId) throw Error("Worker stop failed");
+      return {};
+    }
+    if (type !== "prompt") throw Object.assign(Error("Unsupported worker command"), { status: 409, code: "worker_session" });
+    if (this.isRunning() || row?.workerOutdated || command.streamingBehavior !== undefined ||
+      typeof message !== "string" || Buffer.byteLength(message) > 256 * 1024 || !validSendImages(images)
+      || (!message.trim() && !(Array.isArray(images) && images.length))) throw rejected();
+
+    this.admitting = true;
+    try {
+      const server = await enabledServer(this.ref.serverId);
+      if (!server) throw rejected();
+      const requestId = isUuid(command.requestId) ? command.requestId : randomUUID();
+      const req = { action: "send", id: this.ref.taskId, prompt: message, images, requestId };
+      const result = await workerSSH(server.sshHost, req).catch(() => workerSSH(server.sshHost, req))
+        .catch(() => { throw Error("Worker submission unconfirmed"); });
+      if (result.id !== req.id) throw rejected();
+      this.active = true;
+      this.previousRun = this.expected;
+      this.expected = isUuid(result.runKey) ? result.runKey : undefined;
+      this.cursor = this.expected ? { runKey: this.expected, afterSeq: 0 } : undefined;
+      this.settled = undefined;
+      this.hasHeader = false;
+      this.resnapshot = !this.cursor;
+      this.admitting = false;
+      setWorkerRun(this.ref, "starting", this.expected);
+      if (this.listeners.size) this.start();
+      return { accepted: true };
+    } finally { this.admitting = false; }
+  }
+}
+
+export function getWorkerSessionProxy(ref: WorkerSessionRef): WorkerSessionProxy {
+  const id = workerSessionId(ref);
+  let proxy = proxies.get(id);
+  if (!proxy) proxies.set(id, proxy = new ProxySession(ref));
+  return proxy;
+}
+
 export function peekWorkerSessionProxy(ref: WorkerSessionRef): WorkerSessionProxy | undefined {
-  void ref;
-  return undefined;
+  return proxies.get(workerSessionId(ref));
 }
