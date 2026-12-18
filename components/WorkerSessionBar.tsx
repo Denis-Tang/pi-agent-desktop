@@ -1,0 +1,158 @@
+"use client";
+
+import { useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useI18n } from "@/hooks/useI18n";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { cloudPromptTextError, isCloudSwarmPrompt } from "@/lib/cloud-prompt";
+import { getDraft, restoreDraftSubmission, setDraft, type ChatDraft } from "@/lib/draft-store";
+import { getBase64DecodedByteLength } from "@/lib/image-attachments";
+import { isImeComposing } from "@/lib/ime";
+import {
+  MAX_SEND_IMAGES, MAX_SEND_IMAGE_BYTES, MAX_SEND_IMAGES_TOTAL_BYTES, SEND_IMAGE_TYPES,
+  validSendImages, type WorkerSessionInfo,
+} from "@/lib/worker-chat";
+import type { AttachedImage, ChatInputHandle } from "./ChatInput";
+import { AtelierIcon } from "./AtelierIcon";
+import { useWorkerTaskText } from "./worker-task-text";
+
+export type WorkerSection = "changes" | "deliveries";
+
+export function WorkerSessionBar({ worker, onOpen }: {
+  worker: WorkerSessionInfo;
+  onOpen?: (section: WorkerSection) => void;
+}) {
+  const { t } = useI18n();
+  const tr = useWorkerTaskText();
+  return <div className="worker-session-bar">
+    <div><AtelierIcon kind="cloud" size={16} />
+      <span>{[worker.serverName, worker.repo, worker.branch || worker.base,
+        worker.offline ? t("worker.offline") : tr(`workerTask.state.${worker.state}`)].join(" · ")}</span>
+    </div>
+    <div>
+      {(["changes", "deliveries"] as const).map(section =>
+        <button key={section} className="worker-task-button" onClick={() => onOpen?.(section)}>
+          {t(`worker.${section}`)}
+        </button>)}
+    </div>
+  </div>;
+}
+
+const empty = { value: "", images: [] };
+const mib = 1024 * 1024;
+
+// Worker prompts have no local expansion, shortcuts, queue or model picker.
+// Keep the shared draft and submission contract so a rejected turn restores here.
+export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref }: {
+  sessionId: string;
+  model: string;
+  running: boolean;
+  onSend: (text: string, images?: AttachedImage[]) => void;
+  onAbort: () => void;
+  ref?: Ref<ChatInputHandle>;
+}) {
+  const { t } = useI18n();
+  const mobile = useIsMobile();
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [draft, setCurrent] = useState<ChatDraft>(() => getDraft(sessionId) ?? empty);
+  const [reading, setReading] = useState(false);
+  const [rejected, setRejected] = useState(false);
+  const { value, images } = draft;
+  const limits = t("worker.limits", {
+    count: MAX_SEND_IMAGES, each: MAX_SEND_IMAGE_BYTES / mib, total: MAX_SEND_IMAGES_TOTAL_BYTES / mib,
+  });
+  const blocked = !!cloudPromptTextError(value) || isCloudSwarmPrompt(value);
+  const canSend = !running && !reading && !blocked && (!!value.trim() || images.length > 0);
+  function update(next: ChatDraft) {
+    setDraft(sessionId, next);
+    setCurrent(next);
+  }
+  async function addImages(files: File[]) {
+    if (reading || !files.length) return;
+    const total = images.reduce((sum, image) => sum + (getBase64DecodedByteLength(image.data) ?? 0), 0);
+    if (files.length + images.length > MAX_SEND_IMAGES
+      || files.some(file => !SEND_IMAGE_TYPES.includes(file.type) || !file.size || file.size > MAX_SEND_IMAGE_BYTES)
+      || files.reduce((sum, file) => sum + file.size, total) > MAX_SEND_IMAGES_TOTAL_BYTES) {
+      setRejected(true);
+      return;
+    }
+    setReading(true);
+    try {
+      const added = await Promise.all(files.map(file => new Promise<{ data: string; mimeType: string }>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ data: String(reader.result).split(",")[1], mimeType: file.type });
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      })));
+      if (!editor.current) return;
+      const current = getDraft(sessionId) ?? empty;
+      const next = [...current.images, ...added];
+      if (!validSendImages(next)) return setRejected(true);
+      update({ ...current, images: next });
+      setRejected(false);
+    } catch {
+      setRejected(true);
+    } finally {
+      setReading(false);
+    }
+  }
+  function submit() {
+    if (!canSend) return;
+    if (!validSendImages(images)) return setRejected(true);
+    update(empty);
+    setRejected(false);
+    onSend(value.trim(), images.map(image => ({ ...image, previewUrl: `data:${image.mimeType};base64,${image.data}` })));
+  }
+  useImperativeHandle(ref, () => ({
+    focus: () => editor.current?.focus(),
+    addImages,
+    restoreSubmission(text, attachments, key = sessionId) {
+      const restored = restoreDraftSubmission(key, text, attachments);
+      if (key === sessionId) setCurrent(restored);
+    },
+    // The task id is permanent. Local project and extension edits are unavailable.
+    flushDraft() {}, rekeyDraft() {}, insertText() {}, insertQuote() {}, insertIfEmpty() {},
+    setText() {}, pasteText() {}, prependText() {}, replaceMessage: () => false, addTextFiles: async () => [],
+  }));
+  const action = t(running ? "chat.stopAgent" : "chat.send");
+  return <div className="worker-composer">
+    {images.length > 0 && <div className="worker-images">
+      {images.map((image, index) => <button key={index} aria-label={t("worker.remove", { index: index + 1 })}
+        onClick={() => { update({ value, images: images.filter((_, i) => i !== index) }); setRejected(false); }}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img alt="" src={`data:${image.mimeType};base64,${image.data}`} />
+        <AtelierIcon kind="close" size={12} />
+      </button>)}
+    </div>}
+    <div className="worker-editor">
+      <input hidden type="file" multiple accept={SEND_IMAGE_TYPES.join(",")} ref={picker}
+        onChange={e => { void addImages(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+      <button title={limits} aria-label={t("chat.attachImage")} onClick={() => picker.current?.click()}>
+        <AtelierIcon kind="plus" size={16} />
+      </button>
+      <textarea rows={2} ref={editor} value={value} placeholder={t("worker.prompt")} aria-label={t("worker.prompt")}
+        onChange={e => update({ images, value: e.target.value })}
+        onPaste={e => {
+          if (!e.clipboardData.files.length) return;
+          e.preventDefault();
+          void addImages(Array.from(e.clipboardData.files));
+        }}
+        onKeyDown={e => {
+          if (e.key === "Enter" && !mobile && !e.shiftKey && !isImeComposing(e)) {
+            e.preventDefault();
+            submit();
+          }
+        }} />
+      <button className="native-primary-button composer-send-button" data-action={running ? "stop" : "send"}
+        aria-label={action} title={action} disabled={!running && !canSend} onClick={running ? onAbort : submit}>
+        <AtelierIcon kind={running ? "stop" : "send"} size={16} />
+      </button>
+    </div>
+    <div className="worker-caption" role="status">
+      <span>{model}</span>
+      {running && <span>{t("worker.busy")}</span>}
+      {blocked && <span>{t("worker.unsupported")}</span>}
+      {rejected && <span>{limits}</span>}
+    </div>
+  </div>;
+}
