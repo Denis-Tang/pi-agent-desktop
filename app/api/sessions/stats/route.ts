@@ -1,3 +1,6 @@
+import { isLocalRequest } from "@/lib/remote-access";
+import { workerConflict } from "@/lib/worker-session-dispatch";
+import { parseWorkerSessionId } from "@/lib/worker-chat";
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getRpcSession } from "@/lib/rpc-manager";
@@ -35,6 +38,7 @@ function refusal(status: number, error: string) {
 }
 
 async function readSummary(id: string): Promise<SessionUsageSummary | null> {
+  if (parseWorkerSessionId(id)) return null;
   const rpc = getRpcSession(id);
   let sm: SessionManagerLike;
   if (rpc?.isAlive()) {
@@ -77,6 +81,7 @@ export async function POST(req: Request) {
   }
   const ids = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as { ids?: unknown }).ids : undefined;
   if (!Array.isArray(ids) || ids.length === 0) return refusal(400, "ids must be a non-empty array");
+  if (ids.some(parseWorkerSessionId) && !isLocalRequest(req)) return workerConflict(req);
   if (ids.length > MAX_SESSION_STATS_IDS) return refusal(400, `ids may hold at most ${MAX_SESSION_STATS_IDS} session ids`);
   if (!ids.every((id) => typeof id === "string" && SESSION_ID_PATTERN.test(id))) return refusal(400, "ids must be session ids");
 

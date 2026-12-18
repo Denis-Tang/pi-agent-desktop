@@ -16,7 +16,8 @@ import { readAgentRunActivity, readConnectedRunActivity } from "@/lib/agent-run-
 import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
 import { normalizeToolCalls } from "@/lib/normalize";
 import { attachmentAwareTitle, splitAttachedFiles } from "@/lib/chat-attachments";
-import { isPromptRejectedError, sendAgentCommand } from "@/lib/agent-client";
+import { parseWorkerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
+import { AgentCommandError, isPromptRejectedError, sendAgentCommand } from "@/lib/agent-client";
 import { mergeComposerQueueSnapshot, type ComposerQueueActionResult, type PendingComposerMessage } from "@/lib/composer-queue-types";
 import { fetchWithRetry } from "@/lib/fetch-timeout";
 import type { ModelScopeWarning } from "@/lib/model-scope-warnings";
@@ -78,6 +79,8 @@ import {
 } from "@/lib/streaming-message";
 
 export interface SessionData {
+  worker?: WorkerSessionInfo;
+  offline?: boolean;
   sessionId: string;
   filePath: string;
   totalActiveMs: number;
@@ -848,6 +851,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         deleteSessionViewSnapshot(sid);
         return null;
       }
+      if (res.status === 409 && parseWorkerSessionId(sid)) {
+        const conflict = await res.json().catch(() => null);
+        if (isCurrent()) setError(conflict?.code === "worker_outdated" ? "worker_outdated" : "worker_session");
+        return null;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as SessionData;
       if (!isCurrent()) return null;
@@ -1030,6 +1038,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, []);
 
   const loadTools = useCallback(async (sid: string) => {
+    if (parseWorkerSessionId(sid)) return null;
     const requestId = ++toolsLoadIdRef.current;
     const isCurrent = () => (
       sessionIdRef.current === sid
@@ -2256,8 +2265,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         void waitForPromptSettlement(sentSessionId, promptRunId);
       }
     } catch (e) {
-      console.error("Failed to send message:", e);
-      const definitivelyRejected = !promptRequestStarted || isPromptRejectedError(e);
+      const workerConflict = e instanceof AgentCommandError && e.status === 409
+        && (e.code === "worker_session" || e.code === "worker_outdated");
+      if (!workerConflict) console.error("Failed to send message:", e);
+      const definitivelyRejected = !promptRequestStarted || isPromptRejectedError(e) || workerConflict;
       // A transport/proxy failure after dispatch is ambiguous: the server may
       // have accepted the prompt before the response was lost. Keep SSE alive
       // until server state confirms the run is idle.
@@ -2272,7 +2283,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           ? prev
           : [...prev.slice(0, optimisticIndex), ...prev.slice(optimisticIndex + 1)];
       });
-      addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
+      if (workerConflict && e.code === "worker_outdated") {
+        if (sessionIdRef.current === sentSessionId) setError("worker_outdated");
+      } else {
+        addNotice(workerConflict ? { type: "info", message: t("worker.unsupported") }
+          : { type: "error", message: e instanceof Error ? e.message : String(e) });
+      }
       restoreSubmission(message, images, composerDraftKey);
       optimisticUserMessageKeyRef.current = null;
       // Rejection only describes this submission. Another tab or an event we
@@ -2352,9 +2368,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (texts.length > 0) opts.chatInputRef?.current?.prependText(texts.join("\n\n"));
       }
     } catch (e) {
-      console.error("Failed to abort:", e);
+      if (e instanceof AgentCommandError && e.status === 409 && parseWorkerSessionId(sid)) {
+        if (sessionIdRef.current !== sid) return;
+        if (e.code === "worker_outdated") setError("worker_outdated");
+        else addNotice({ type: "info", message: t("worker.unsupported") });
+      } else console.error("Failed to abort:", e);
     }
-  }, [opts.chatInputRef]);
+  }, [opts.chatInputRef, addNotice, t]);
 
   const { handleAbortRetry, handleSetAutomation } = useSessionAutomationActions<AgentStateResponse>({
     sessionIdRef, setAutomation, addNotice, resync: syncLiveModel,

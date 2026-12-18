@@ -4,7 +4,7 @@ export type WorkerTask = {
   id: string; repo: string; base: string; branch: string; state: (typeof taskStates)[number];
   output: string; error?: string; model: string;
 };
-export type WorkerProbe = { installed: boolean; github: boolean; authorized: boolean; models: string[] };
+export type WorkerProbe = { installed: boolean; version?: string; github: boolean; authorized: boolean; models: string[] };
 export type WorkerReview = { diff: string; head: string; reviewId: string };
 export type WorkerPR = { number: number; url: string; head: string; state: string };
 export type WorkerStart = { repo: string; base: string; branch?: string; prompt: string; model: string };
@@ -35,7 +35,8 @@ const isPR = (data: Record<string, unknown>) => Number.isSafeInteger(data.number
 function validResult(action: keyof Actions, data: unknown, fields: Actions[keyof Actions][0]) {
   if (!record(data)) return false;
   switch (action) {
-    case "probe": return typeof data.installed === "boolean" && typeof data.github === "boolean" && typeof data.authorized === "boolean"
+    case "probe": return typeof data.installed === "boolean" && (data.version === undefined || text(data.version))
+      && typeof data.github === "boolean" && typeof data.authorized === "boolean"
       && Array.isArray(data.models) && data.models.every((model) => typeof model === "string");
     case "list": return Array.isArray(data.tasks) && data.tasks.every(isTask);
     case "diff": return typeof data.diff === "string" && text(data.head) && text(data.reviewId);

@@ -1,11 +1,14 @@
+import { isWorkerCloudPath } from "./cloud-cwd";
+import { parseWorkerSessionId } from "./worker-chat";
 import {
   CURRENT_SESSION_VERSION,
+  parseSessionEntries as parseSdkEntries,
   SessionManager,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { closeSync, type Dirent, fstatSync, openSync, readSync, statSync } from "fs";
 import { open, readdir } from "fs/promises";
-import { isAbsolute, join, normalize as normalizePath, relative, resolve as resolvePath, sep } from "path";
+import { dirname, isAbsolute, join, normalize as normalizePath, relative, resolve as resolvePath, sep } from "path";
 import type { AgentMessage, ImageContent, SessionEntry, SessionHeader, SessionInfo, SessionContext } from "./types";
 import { normalizeToolCalls } from "./normalize";
 import { withoutMessageSignatures } from "./message-signatures";
@@ -132,7 +135,7 @@ function readEntryId(line: string): string | undefined {
  * in-memory wrapper never saw means another pi process appended to the file.
  */
 export function readLatestSessionEntryId(filePath: string | undefined): string | undefined {
-  if (!filePath) return undefined;
+  if (!filePath || isWorkerCloudPath(filePath)) return undefined;
   for (let maxBytes = SESSION_TAIL_PROBE_MAX_BYTES; ; maxBytes *= 4) {
     let lines: string[];
     let fileSize: number;
@@ -297,7 +300,25 @@ function mapScannedSession(
   };
 }
 
+// A junction may have been retargeted since the last scan. Consumers such
+// as artifact search read these paths directly, including stale cache hits.
+// One real-path probe per session directory, not per session: the sidebar polls
+// this list, and a probe per row cost ~100 ms for ~370 sessions (2026-12-18).
+function localSessions<T extends { id: string; path: string }>(rows: T[]): T[] {
+  const byDir = new Map<string, boolean>();
+  const blocked = (row: T) => {
+    if (parseWorkerSessionId(row.id)) return true;
+    if (!row.path) return false;
+    const dir = dirname(row.path);
+    let hit = byDir.get(dir);
+    if (hit === undefined) byDir.set(dir, hit = isWorkerCloudPath(dir));
+    return hit;
+  };
+  return rows.some(blocked) ? rows.filter(row => !blocked(row)) : rows;
+}
+
 async function buildSessionList(scanned: ScannedSessionInfo[]): Promise<SessionInfo[]> {
+  scanned = localSessions(scanned);
   const pathToId = new Map<string, string>();
   for (const session of scanned) pathToId.set(sessionPathKey(session.path), session.id);
   return attachSessionProjectInfo(scanned.map((session) => mapScannedSession(session, pathToId)));
@@ -310,6 +331,7 @@ async function buildSessionList(scanned: ScannedSessionInfo[]): Promise<SessionI
  * is scanned: a fork's `originSessionId` is the caller's to add.
  */
 export async function readSessionInfo(filePath: string): Promise<SessionInfo | null> {
+  if (isWorkerCloudPath(filePath)) return null;
   const scanned = await scanSessionFileInfo(filePath);
   return scanned ? (await buildSessionList([scanned]))[0] ?? null : null;
 }
@@ -335,7 +357,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
   // and re-spawning git processes on every page load).
   const cache = globalThis.__piSessionListCache;
   if (cache && cache.generation === generation && Date.now() - cache.ts < SESSION_LIST_CACHE_TTL_MS) {
-    return cache.data;
+    return localSessions(cache.data);
   }
 
   // Callers that only need session metadata — mapping search hits onto sidebar
@@ -345,7 +367,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
   // activity rather than by anything the caller did.
   if (options.allowStale && cache) {
     void listAllSessions().catch(() => undefined);
-    return cache.data;
+    return localSessions(cache.data);
   }
 
   // Coalescing dedup: concurrent callers share the same in-flight promise
@@ -430,7 +452,7 @@ async function findSessionPathById(sessionId: string): Promise<string | null> {
       join(sessionsDir, projectDir.name),
       sessionsDir,
     );
-    if (!projectPath) continue;
+    if (!projectPath || isWorkerCloudPath(projectPath)) continue;
 
     let files: string[];
     try {
@@ -467,7 +489,7 @@ function findSessionIdByPath(filePath: string): string | undefined {
   if (!candidate) return undefined;
   try {
     const sessionId = readSessionHeader(candidate)?.id;
-    if (!sessionId) return undefined;
+    if (!sessionId || parseWorkerSessionId(sessionId)) return undefined;
     cacheSessionPath(sessionId, candidate);
     return sessionId;
   } catch {
@@ -621,6 +643,7 @@ export function openSessionManager(
   filePath: string,
   options: { mutable?: boolean } = {},
 ): SessionManager {
+  if (isWorkerCloudPath(filePath)) throw new Error("Worker session");
   if (options.mutable) return SessionManager.open(filePath, undefined);
 
   const cache = getSmCache();
@@ -656,9 +679,36 @@ export function openSessionManager(
   return sm;
 }
 
+/** Read only complete visible lines. As in session-slim-load, preload the SDK
+ * index with persistence disabled. No file is bound, even during migration. */
+export function openSessionManagerPrefix(filePath: string | null, bytes: number): SessionManager {
+  let entries: ReturnType<typeof parseSdkEntries> = [];
+  if (filePath && bytes > 0) {
+    const fd = openSync(filePath, "r");
+    try {
+      const buffer = Buffer.allocUnsafe(Math.min(bytes, fstatSync(fd).size));
+      let offset = 0;
+      while (offset < buffer.length) {
+        const count = readSync(fd, buffer, offset, buffer.length - offset, offset);
+        if (!count) break;
+        offset += count;
+      }
+      const end = buffer.subarray(0, offset).lastIndexOf(10);
+      if (end >= 0) entries = parseSdkEntries(buffer.toString("utf8", 0, end));
+    } finally {
+      closeSync(fd);
+    }
+  }
+  const Manager = SessionManager as unknown as new (
+    cwd: string, dir: undefined, file: undefined, persist: false, options: undefined, data: typeof entries,
+  ) => SessionManager;
+  return new Manager(process.cwd(), undefined, undefined, false, undefined, entries);
+}
+
 export async function resolveSessionPath(sessionId: string): Promise<string | null> {
+  if (parseWorkerSessionId(sessionId)) return null;
   const cached = getPathCache().get(sessionId);
-  if (cached) return cached;
+  if (cached) return isWorkerCloudPath(cached) ? null : cached;
 
   const targetedPath = await findSessionPathById(sessionId);
   if (targetedPath) {
@@ -669,10 +719,12 @@ export async function resolveSessionPath(sessionId: string): Promise<string | nu
   // Unknown layouts, malformed candidates, and duplicate IDs retain the
   // existing authoritative catalogue scan instead of negative-caching a miss.
   await listAllSessions();
-  return getPathCache().get(sessionId) ?? null;
+  const path = getPathCache().get(sessionId);
+  return isWorkerCloudPath(path) ? null : path ?? null;
 }
 
 export async function resolveSessionIdByPath(filePath: string): Promise<string | undefined> {
+  if (isWorkerCloudPath(filePath)) return undefined;
   const pathKey = sessionPathKey(filePath);
   const cached = getPathToIdCache().get(pathKey);
   if (cached) return cached;
@@ -685,6 +737,7 @@ export async function resolveSessionIdByPath(filePath: string): Promise<string |
 }
 
 export function cacheSessionPath(sessionId: string, filePath: string): void {
+  if (parseWorkerSessionId(sessionId) || isWorkerCloudPath(filePath)) return;
   const normalizedPath = normalizePath(filePath);
   const pathKey = sessionPathKey(normalizedPath);
   const pathCache = getPathCache();
@@ -720,6 +773,7 @@ export function invalidateSessionPathCache(sessionId: string): void {
 }
 
 export function readSessionHeader(filePath: string): SessionHeader | null {
+  if (isWorkerCloudPath(filePath)) return null;
   const firstLine = readBoundedLines(filePath, SESSION_HEADER_MAX_BYTES, 1)[0]?.trimEnd();
   if (!firstLine) return null;
   try {
@@ -748,6 +802,7 @@ const SESSION_ENTRY_SCAN_CHUNK_BYTES = 1024 * 1024;
  * `SessionManager`, whose migration gives entries their ids and rewrites the file.
  */
 export async function readSessionEntry(filePath: string, entryId: string): Promise<SessionEntry | undefined> {
+  if (isWorkerCloudPath(filePath)) return undefined;
   if (!entryId) return undefined;
   const stats = sessionFileStats(filePath);
   if (stats === null || stats.bytes <= SM_CACHE_LIMITS.maxFileBytes) {

@@ -1,3 +1,4 @@
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { existsSync } from "fs";
 import { NextResponse } from "next/server";
 import { isChatFolderPath } from "@/lib/chat-workspace";
@@ -33,6 +34,8 @@ export async function POST(request: Request) {
     if (typeof body.sessionId !== "string" || !body.sessionId.trim()) {
       return NextResponse.json({ error: "sessionId-required" }, { status: 400 });
     }
+    const denied = rejectWorker(request, body.sessionId);
+    if (denied) return denied;
     const live = getRpcSession(body.sessionId);
     const filePath = await resolveSessionPath(body.sessionId);
     const cwd = live?.isAlive() ? live.cwd : filePath && existsSync(filePath) ? readSessionHeader(filePath)?.cwd : undefined;

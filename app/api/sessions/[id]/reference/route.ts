@@ -1,3 +1,4 @@
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { buildSessionContext, resolveSessionPath } from "@/lib/session-reader";
 import { openSessionManagerForRead } from "@/lib/session-manager-access";
@@ -8,6 +9,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const denied = rejectWorker(_req, id);
+  if (denied) return denied;
   try {
     const filePath = await resolveSessionPath(id);
     if (!filePath) return NextResponse.json({ error: "Session not found" }, { status: 404 });

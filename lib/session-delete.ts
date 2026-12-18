@@ -1,3 +1,5 @@
+import { isWorkerCloudPath } from "./cloud-cwd";
+import { parseWorkerSessionId } from "./worker-chat";
 /**
  * Deleting session files: DELETE /api/sessions/[id] (a row's Delete) and
  * POST /api/sessions/delete (a project group's "Delete all sessions"). Each
@@ -59,6 +61,10 @@ export async function deleteSessions(
   ids: readonly string[],
   options: { keepRunning?: boolean } = {},
 ): Promise<SessionDeleteResult> {
+  function refuseWorker(): never {
+    throw Object.assign(new Error("Worker session"), { code: "worker_session", status: 409 });
+  }
+  if (ids.some(parseWorkerSessionId)) refuseWorker();
   const targets = new Map<string, string>();
   const missing: string[] = [];
   for (const id of new Set(ids)) {
@@ -100,6 +106,7 @@ export async function deleteSessions(
     try {
       for (const file of readdirSync(dir).filter((name) => name.endsWith(".jsonl"))) {
         const childPath = join(dir, file);
+        if (isWorkerCloudPath(childPath)) continue;
         if (targetPathKeys.has(sessionPathKey(childPath))) continue;
         try {
           const lines = readFileSync(childPath, "utf8").split("\n");
@@ -135,6 +142,7 @@ export async function deleteSessions(
     const seen = new Set<string>();
     const visit = (sessionId: string) => {
       if (seen.has(sessionId) || deletedSessionIds.has(sessionId)) return;
+      if (parseWorkerSessionId(sessionId)) refuseWorker();
       seen.add(sessionId);
       for (const childId of childrenByParent.get(sessionId) ?? []) visit(childId);
       family.push(sessionId);
@@ -151,6 +159,7 @@ export async function deleteSessions(
   for (const deletedId of deletedSessionIds) {
     const sessionPath = targets.get(deletedId) ?? sessionPaths.get(deletedId) ?? getRpcSession(deletedId)?.sessionFile
       ?? await resolveSessionPath(deletedId);
+    if (isWorkerCloudPath(sessionPath)) refuseWorker();
     if (sessionPath) deletedPaths.set(deletedId, sessionPath);
   }
   const deletedPathKeys = new Map([...deletedPaths.values()].map((path) => [sessionPathKey(path), path]));
@@ -185,6 +194,7 @@ export async function deleteSessions(
         );
         for (const file of files) {
           const childPath = join(dir, file);
+          if (isWorkerCloudPath(childPath)) continue;
           try {
             // The bounded header says whether it needs a rewrite at all.
             const childParent = readSessionHeader(childPath)?.parentSession;
@@ -243,6 +253,7 @@ export async function deleteSessions(
   }
   for (const [deletedId, deletedPath] of deletedPaths) {
     try {
+      if (isWorkerCloudPath(deletedPath)) refuseWorker();
       unlinkSync(deletedPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

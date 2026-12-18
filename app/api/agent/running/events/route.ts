@@ -1,3 +1,4 @@
+import { runningIds, watchWorkers } from "@/lib/worker-session-dispatch";
 import { getRunningRpcSessionIds, subscribeRunningSessions } from "@/lib/rpc-manager";
 import { getSessionListVersion } from "@/lib/session-reader";
 import { getSessionUiStateRevision } from "@/lib/session-ui-state";
@@ -45,13 +46,15 @@ export async function GET(req: Request) {
       // another window (one stat while the state file is unchanged).
       const frame = (ids: string[]) => ({
         type: "running",
-        runningSessionIds: ids,
+        runningSessionIds: runningIds(req, ids),
         sessionListVersion: getSessionListVersion(),
         sessionUiStateRevision: getSessionUiStateRevision(),
       });
-      const nextUnsubscribe = subscribeRunningSessions((ids) => {
+      const unwatch = watchWorkers(req, () => encode(frame(getRunningRpcSessionIds())));
+      const unsubscribeLocal = subscribeRunningSessions((ids) => {
         encode(frame(ids));
       });
+      const nextUnsubscribe = () => { unwatch(); unsubscribeLocal(); };
       if (closed) nextUnsubscribe();
       else unsubscribe = nextUnsubscribe;
 

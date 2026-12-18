@@ -2,7 +2,9 @@
 
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
+import { parseWorkerSessionId } from "@/lib/worker-chat";
+import type { WorkerSection } from "./WorkerSessionBar";
+import { isCloudProjectHint as isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -256,6 +258,7 @@ export function AppShell() {
     setSelectedSession((current) => {
       if (!current) return current;
       const refreshed = sessions.find((session) => session.id === current.id);
+      if (refreshed?.worker) return refreshed;
       return refreshed ? mergeCatalogRow(current, refreshed) : current;
     });
   }, []);
@@ -759,7 +762,10 @@ export function AppShell() {
   const isChatWorkspaceActive = activeWorkspaceKind === "chat";
   // Project-scoped chrome (trust, pickers, file tree, window title) must never
   // receive the hidden chat workspace path.
-  const isRemoteTask = isCloudWorkspaceHint(selectedSession?.cwd ?? activeCwd);
+  const isWorker = selectedSession?.source === "worker" || !!parseWorkerSessionId(selectedSession?.id);
+  const [workerSection, setWorkerSection] = useState<WorkerSection>("changes");
+  const [workerSlot, setWorkerSlot] = useState<HTMLDivElement | null>(null);
+  const isRemoteTask = isWorker || isCloudWorkspaceHint(selectedSession?.cwd ?? activeCwd);
   const terminalsAllowed = !isChatWorkspaceActive && !isRemoteTask;
 
   // Files unmount when inactive; workspace terminals stay mounted until closed.
@@ -2188,7 +2194,7 @@ export function AppShell() {
       : showChat
         ? translate(isChatWorkspaceActive ? "sidebar.newChatTitle" : "appshell.newTask")
         : PRODUCT_NAME;
-  const topBarSubtitle = pageOpen
+  const topBarSubtitle = pageOpen || isWorker
     ? ""
     : isChatWorkspaceActive
       ? translate("workspace.chatTitle")
@@ -2230,6 +2236,7 @@ export function AppShell() {
     <>
       <SessionSidebar
         selectedSessionId={selectedSession?.id ?? null}
+        transientWorker={selectedSession?.worker && selectedSession.transient ? selectedSession : undefined}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         initialSessionId={initialSessionId}
@@ -2548,7 +2555,7 @@ export function AppShell() {
               {!isMobile && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{translate("trust.resourcesNotLoaded")}</span>}
             </button>
           )}
-          {showChat && !pageOpen && (
+          {showChat && !pageOpen && !isWorker && (
             <div className="app-topbar-actions" style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
               {/* Branches opens from the More menu; this instance only hosts its dropdown. */}
               {!isChatWorkspaceActive && sessionHasBranches && (
@@ -3129,13 +3136,25 @@ export function AppShell() {
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
               onRemoteSessionCreated={handleRemoteSessionCreated}
+              onWorkerSessionCreated={(session) => {
+                setRefreshKey(k => k + 1);
+                const project = sessionCatalog.find(row => row.worker && row.worker.serverId === session.worker?.serverId
+                  && row.worker.repo === session.worker.repo);
+                handleSelectSession(project ? { ...session, cwd: project.cwd } : session);
+                hydrateSelectedSession(session.id);
+              }}
+              workerPanel={rightPanelOpen && workerSlot ? { slot: workerSlot, section: workerSection } : undefined}
+              onWorkerPanelOpen={section => {
+                setWorkerSection(section);
+                setRightPanelOpen(true);
+              }}
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               workspaceUnavailable={unavailableWorkspace}
               onRecheckWorkspace={recheckWorkspace}
               chatInputRef={chatInputRef}
               conversationNavigatorEnabled={!rightPanelOpen}
-              onBranchDataChange={isChatWorkspaceActive ? undefined : handleBranchDataChange}
+              onBranchDataChange={isChatWorkspaceActive || isWorker ? undefined : handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
               onSystemToolsChange={handleSystemToolsChange}
               onSystemInfoLoaderChange={handleSystemInfoLoaderChange}
@@ -3400,14 +3419,14 @@ export function AppShell() {
           {...windowDrag}
         >
           <div className="file-tab-bar-slot">
-            <TabBar
+            {isWorker ? <span className="worker-panel-title">{translate(`worker.${workerSection}`)}</span> : <TabBar
               tabs={panelTabs}
               activeTabId={activeFileTabId ?? ""}
               onSelectTab={setActiveFileTabId}
               onCloseTab={handleCloseFileTab}
               onNewTerminal={visibleProjectCwd ? () => handleOpenTerminal(visibleProjectCwd) : undefined}
               onReorderTab={handleReorderTab}
-            />
+            />}
           </div>
           {workbenchCwd && (
             <button
@@ -3451,6 +3470,7 @@ export function AppShell() {
 
         {/* Only the active viewer is mounted. Lightweight per-tab state is restored on activation. */}
         <div ref={panelBodyRef} className="right-panel-body" style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
+        {isWorker ? <div className="worker-panel-slot" ref={setWorkerSlot} /> :
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
           {activeSideTab ? (
             <div className="session-chat-panel" key={activeSideTab.sessionId}>
@@ -3521,7 +3541,7 @@ export function AppShell() {
             </div>
           ) : null}
           <div ref={setPanelTerminalSlot} className="terminal-slot" hidden={!panelTerminalActive} />
-        </div>
+        </div>}
       
         {/* Explorer column — always-on project file tree */}
           {workbenchCwd && fileTreeShown && (

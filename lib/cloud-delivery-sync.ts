@@ -100,12 +100,52 @@ function summary(value: unknown): value is TaskSummary {
     && ["starting", "running", "completed", "failed", "stopped"].includes(state);
 }
 
+type ChatFields = { title?: string; serverUpdatedAt?: string; runKey?: string; sessionBytes?: number };
+
+function taskSummary(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { title, updatedAt, runKey, sessionBytes, ...task } = value as Record<string, unknown>;
+  if (!summary(task)) return;
+  const fields: ChatFields = {};
+  if (title !== undefined) {
+    if (typeof title !== "string" || [...title].length > 200 || /[\r\n]/.test(title)) return;
+    fields.title = title;
+  }
+  if (updatedAt !== undefined) {
+    if (typeof updatedAt !== "string" || !Number.isFinite(Date.parse(updatedAt))) return;
+    fields.serverUpdatedAt = updatedAt;
+  }
+  if (runKey !== undefined) {
+    if (!isUuid(runKey)) return;
+    fields.runKey = runKey;
+  }
+  if (sessionBytes !== undefined) {
+    if (typeof sessionBytes !== "number" || !Number.isSafeInteger(sessionBytes) || sessionBytes < 0) return;
+    fields.sessionBytes = sessionBytes;
+  }
+  return { ...task, ...fields };
+}
+
 export async function rememberTasks(serverId: string, tasks: unknown) {
-  if (!Array.isArray(tasks) || !tasks.every(summary)) return false;
+  if (!Array.isArray(tasks)) return false;
+  const rows = tasks.map(taskSummary);
+  if (!rows.every(row => row !== undefined)) return false;
   const updatedAt = new Date().toISOString();
-  for (const task of tasks) {
+  for (const task of rows) {
     const dir = await directory(sessionDir(serverId, task.id), true);
-    writePrivateFileAtomicSync(join(dir, "task.json"), JSON.stringify({ ...task, updatedAt }));
+    const path = join(dir, "task.json");
+    // The P1 panel still posts six fields. Keep a known run's metadata
+    // across those writes, but never reuse its size after a state change.
+    if (task.runKey === undefined) {
+      const previous = await json(path).catch(() => undefined);
+      if (previous?.id === task.id) {
+        const { title, serverUpdatedAt, runKey, sessionBytes } = previous;
+        const merged = taskSummary({ title, ...(previous.state === task.state
+          ? { updatedAt: serverUpdatedAt, runKey, sessionBytes } : {}), ...task });
+        if (merged) Object.assign(task, merged);
+      }
+    }
+    writePrivateFileAtomicSync(path, JSON.stringify({ ...task, updatedAt }));
   }
   return true;
 }
@@ -114,12 +154,13 @@ export async function cachedTasks(serverId: string) {
   if (!isUuid(serverId)) throw Error("Invalid server");
   const dir = join(cloudRoot(), serverId, "sessions");
   const ids = await directory(dir).then(path => readdir(path)).catch(() => []);
-  const tasks: (TaskSummary & { updatedAt: string })[] = [];
+  const tasks: (TaskSummary & ChatFields & { updatedAt: string })[] = [];
   for (const id of ids.filter(isUuid)) {
     try {
       const folder = await directory(sessionDir(serverId, id));
-      const { updatedAt, ...task } = await json(join(folder, "task.json"));
-      if (summary(task) && task.id === id && typeof updatedAt === "string"
+      const { updatedAt, serverUpdatedAt, ...rest } = await json(join(folder, "task.json"));
+      const task = taskSummary({ ...rest, updatedAt: serverUpdatedAt });
+      if (task && task.id === id && typeof updatedAt === "string"
         && new Date(updatedAt).toISOString() === updatedAt) tasks.push({ ...task, updatedAt });
     } catch { /* A missing or invalid summary must not hide other tasks. */ }
   }

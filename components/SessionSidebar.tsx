@@ -18,7 +18,8 @@ import {
   subscribeExpandedSubagentRows,
 } from "@/lib/sidebar-subagent-expansion";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
-import { isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
+import { isCloudProjectHint } from "@/lib/cloud-workspace-hint";
+import { isWorkerProjectCwdHint } from "@/lib/worker-chat";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { useI18n } from "@/hooks/useI18n";
@@ -90,6 +91,10 @@ import {
 import { useMenuPlacement } from "@/hooks/useMenuPlacement";
 import type { MenuAnchor } from "@/lib/menu-placement";
 
+function isWorkerRow(session: SessionInfo) {
+  return session.source === "worker" || isWorkerProjectCwdHint(session.cwd);
+}
+
 function sessionListUrl(summary: boolean, force: boolean): string {
   if (summary) return "/api/sessions?summary=1";
   if (force) return "/api/sessions?force=1";
@@ -100,6 +105,7 @@ interface Props {
   onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void;
   onNewSession?: (sessionId: string, cwd: string, workspaceKind?: SessionWorkspaceKind) => void;
   initialSessionId?: string | null;
+  transientWorker?: SessionInfo;
   skipInitialProjectSelection?: boolean;
   onInitialRestoreDone?: () => void;
   refreshKey?: number;
@@ -304,9 +310,15 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
   archivedProjectRoots: [],
 };
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
+export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
+  const isCloudWorkspaceHint = useMemo(() => {
+    // A just-started task may not have its canonical project path yet.
+    const workers = new Set(allSessions.filter(isWorkerRow).map((session) => session.cwd));
+    if (transientWorker) workers.add(transientWorker.cwd);
+    return (cwd?: string | null) => isCloudProjectHint(cwd) || (cwd != null && workers.has(cwd));
+  }, [allSessions, transientWorker]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
   // Same fold model as a project: folding drops the extra pages, so the next
   // unfold starts again from the first five chats.
@@ -416,6 +428,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const projectRootFor = useCallback((cwd: string | null): string | null => {
     if (!cwd) return null;
     if (isChatCwd(cwd)) return null;
+    if (isCloudWorkspaceHint(cwd)) return cwd;
     if (worktreeState && worktreeState.forCwd === cwd) return worktreeState.projectRoot;
     // Any path in the loaded worktree list belongs to that project — covers
     // worktrees without sessions, so switching to them keeps the row mounted.
@@ -424,7 +437,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     if (worktreeState?.isTopLevel && worktreeState.worktrees.some((w) => w.path === cwd)) return worktreeState.projectRoot;
     const match = allSessions.find((s) => s.cwd === cwd);
     return match?.projectRoot ?? cwd;
-  }, [allSessions, isChatCwd, worktreeState]);
+  }, [allSessions, isChatCwd, isCloudWorkspaceHint, worktreeState]);
   // Branch currently being checked out (name shown dimmed with a spinner)
   const [wtSwitchingBranch, setWtSwitchingBranch] = useState<string | null>(null);
   // Ticked by the poll/focus effect below so the worktree row reflects
@@ -1040,7 +1053,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         if (!cancelled) setWorktreeState(null);
       });
     return () => { cancelled = true; };
-  }, [selectedCwd, selectedCwdIsChat, wtRefreshKey, refreshKey, wtPollTick]);
+  }, [selectedCwd, selectedCwdIsChat, isCloudWorkspaceHint, wtRefreshKey, refreshKey, wtPollTick]);
 
   // Keep the worktree/branch display honest when branches are switched outside
   // pi (terminal, IDE, another client): poll while the tab is visible and
@@ -1294,7 +1307,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     onNewSession?.(tempId, cwd, workspaceKind);
-  }, [selectedCwd, newSessionDefaultCwd, archivedProjectRoots, onNewSession, projectRootFor, isChatCwd, t]);
+  }, [selectedCwd, newSessionDefaultCwd, archivedProjectRoots, onNewSession, projectRootFor, isChatCwd, isCloudWorkspaceHint, t]);
 
   const handleAddProject = useCallback(async () => {
     if (!isTauriDesktop()) {
@@ -1327,6 +1340,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const ids: string[] = [];
     let kept = 0;
     for (const session of allSessions) {
+      if (isWorkerRow(session)) continue;
       if (session.transient || session.relation?.kind === "subagent" || session.relation?.kind === "scheduled") continue;
       if (session.workspaceKind === "chat" || isChatCwd(session.cwd)) continue;
       if ((session.projectRoot || session.cwd) !== projectRoot) continue;
@@ -1374,7 +1388,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // One request per source at a time.
   const forkingIdsRef = useRef(new Set<string>());
   const forkSession = useCallback(async (source: SessionInfo) => {
-    if (source.transient || isCloudWorkspaceHint(source.cwd) || forkingIdsRef.current.has(source.id)) return;
+    if (source.transient || isWorkerRow(source) || isCloudProjectHint(source.cwd) || forkingIdsRef.current.has(source.id)) return;
     forkingIdsRef.current.add(source.id);
     try {
       const res = await fetch(`/api/sessions/${encodeURIComponent(source.id)}/fork`, {
@@ -1514,6 +1528,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // Runs of scheduled tasks live under Scheduled, not in the project tree: an
   // hourly task would otherwise bury the sessions the user started themselves.
   const treeSessions = allSessions.filter((session) => session.relation?.kind !== "scheduled");
+  if (transientWorker && !allSessions.some((session) => session.id === transientWorker.id)) {
+    treeSessions.unshift(transientWorker);
+  }
   const filteredSessions = trimmedSessionQuery
     ? treeSessions.filter((session) =>
         (session.name ?? "").toLowerCase().includes(trimmedSessionQuery)
@@ -1524,7 +1541,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     .sort((a, b) => b.modified.localeCompare(a.modified));
   const projectSessions = filteredSessions.filter(
     (session) => session.workspaceKind !== "chat" && !isChatCwd(session.cwd),
-  );
+  ).map((session) => isWorkerRow(session) && session.projectRoot !== session.cwd
+    ? { ...session, projectRoot: session.cwd }
+    : session);
   const allChatFamilies = listSessionFamilies(chatSessions);
   // Pinned first, then by recency. Archived chats leave the list unless a search is looking for them.
   const orderedChatFamilies = orderChatFamilies(allChatFamilies, pinnedChats);
@@ -1543,6 +1562,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   );
   const activeProjectRoots = activeProjects.map((group) => group.projectRoot);
   const projectDisplayNames = getProjectDisplayNames(activeProjectRoots);
+  for (const group of activeProjects) {
+    const worker = group.sessions[0]?.worker;
+    if (worker) projectDisplayNames.set(group.projectRoot, `${worker.repo} · ${worker.serverName}`);
+  }
   // A search looks inside the archive too, and unfolds it to show the matches.
   const archivedProjects = allProjects.filter((group) => archivedProjectRoots.has(group.projectRoot));
   const archivedDisplayNames = getProjectDisplayNames(archivedProjects.map((group) => group.projectRoot));
@@ -1562,7 +1585,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   useEffect(() => {
     const projectRoots = activeProjects.map((group) => group.projectRoot).filter((root) => !isCloudWorkspaceHint(root));
     onProjectsChange?.(projectRoots);
-  }, [activeProjects, onProjectsChange]);
+  }, [activeProjects, isCloudWorkspaceHint, onProjectsChange]);
   // Sessions of every worktree in the selected project are shown together
   const selectedProjectObject = projectFor(selectedCwd);
   const selectedProjectRoot = selectedProjectObject?.kind === "project"
@@ -1633,7 +1656,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   });
 
   const renderProjectGroup = (group: ReturnType<typeof groupByProject>[number], archived = false) => {
-    const cloudGroup = isCloudWorkspaceHint(group.projectRoot);
+    const workerGroup = group.sessions.some(isWorkerRow);
+    const cloudGroup = workerGroup || isCloudWorkspaceHint(group.projectRoot);
     // Archived projects open folded and unfold only for this visit.
     const isCollapsed = !trimmedSessionQuery && (archived
       ? !expandedArchivedProjects.has(group.projectRoot)
@@ -1688,7 +1712,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const displayName = (archived ? archivedDisplayNames : projectDisplayNames).get(group.projectRoot) ?? group.displayName;
 
     return (
-      <div key={group.projectRoot} className={`sidebar-project-tree-group${isCollapsed ? " is-collapsed" : ""}${isActive ? " is-active" : ""}${archived ? " is-archived" : ""}`}>
+      <div key={group.projectRoot} data-worker={workerGroup || undefined} className={`sidebar-project-tree-group${isCollapsed ? " is-collapsed" : ""}${isActive ? " is-active" : ""}${archived ? " is-archived" : ""}`}>
         <div
           className={`sidebar-project-tree-row${isMenuOpen ? " is-menu-open" : ""}`}
           onContextMenu={cloudGroup ? undefined : (e) => openProjectMenu(e, group.projectRoot, archived)}
@@ -1703,7 +1727,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             onClick={toggleCollapse}
             aria-expanded={!isCollapsed}
             aria-label={`${displayName} · ${rowTitle}`}
-            onMouseEnter={(e) => scheduleProjectPathHint(e.currentTarget, group.projectRoot)}
+            onMouseEnter={(e) => scheduleProjectPathHint(e.currentTarget, workerGroup ? displayName : group.projectRoot)}
             onMouseLeave={hideProjectPathHint}
             onClickCapture={hideProjectPathHint}
             onKeyDown={(e) => handleSidebarTreeKeyDown(e, {
@@ -1717,7 +1741,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             })}
           >
             <span className="sidebar-project-tree-folder" aria-hidden="true">
-              <AtelierIcon kind="folder" size={16} open={!isCollapsed} active={isActive} />
+              {workerGroup ? <AtelierIcon kind="cloud" size={16} /> : <AtelierIcon kind="folder" size={16} open={!isCollapsed} active={isActive} />}
             </span>
             <span className="sidebar-project-tree-name">
               {displayName}
@@ -2514,6 +2538,7 @@ function SessionFamilyItem({
   subtitle?: string;
 }) {
   const { t } = useI18n();
+  const isCloudWorkspaceHint = (cwd: string) => node.session.source === "worker" || isCloudProjectHint(cwd);
   // Subagent runs and side chats start folded under their row; the rows the
   // user unfolds are remembered (#237). Folded, the row still carries their
   // running and selected state (familySessions) and shows how many there are.
@@ -2771,7 +2796,9 @@ function SessionItem({
     setTouchMode(window.matchMedia?.("(hover: none)").matches ?? false);
   }, []);
 
-  const cloud = isCloudWorkspaceHint(session.cwd);
+  const workerRow = isWorkerRow(session);
+  const cloud = workerRow || isCloudProjectHint(session.cwd);
+  const showActions = hovered || treeFocused || touchMode || menuOpen ? !workerRow : false;
 
   // A stored first message may be an SDK-expanded <skill> block; collapse it
   // back to the compact /skill:name args command the user typed before using
@@ -2780,17 +2807,19 @@ function SessionItem({
   const title = sideTitle ?? (session.name || displayFirstMessage.slice(0, 50) || session.id.slice(0, 12));
 
   const startRename = useCallback(() => {
+    if (workerRow) return;
     if (session.transient) return;
     setRenameValue(session.name ?? "");
     setRenaming(true);
-  }, [session.name, session.transient]);
+  }, [session.name, session.transient, workerRow]);
 
   const beginDeleteConfirmation = useCallback(() => {
+    if (workerRow) return;
     if (session.transient) return;
     setDeleteError(null);
     if (session.chatFolder) setFolderDeleteOpen(true);
     else setConfirmDelete(true);
-  }, [session.chatFolder, session.transient]);
+  }, [session.chatFolder, session.transient, workerRow]);
 
   const reportActionError = useCallback((message: string) => {
     appNotify.error({ message });
@@ -2887,6 +2916,7 @@ function SessionItem({
   }, [archive, beginDeleteConfirmation, onContinueInProject, onFork, pin, session, locale, startRename, t]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (workerRow) return;
     const handled = !cloud && dispatchSessionRowContextMenu({
       id: session.id,
       path: session.path,
@@ -2909,7 +2939,7 @@ function SessionItem({
       e.stopPropagation();
       void showNativeSessionMenu({ x: e.clientX, y: e.clientY });
     }
-  }, [cloud, onRenamed, session.cwd, session.id, session.name, session.path, session.transient, showNativeSessionMenu]);
+  }, [cloud, workerRow, onRenamed, session.cwd, session.id, session.name, session.path, session.transient, showNativeSessionMenu]);
 
   const toggleMenu = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -3079,6 +3109,8 @@ function SessionItem({
           >
             {title}
           </span>
+          {session.worker?.offline && <span className="worker-session-badge">{t("worker.offline")}</span>}
+          {session.worker?.workerOutdated && <span className="worker-session-badge">{t("worker.outdated")}</span>}
           {pin?.pinned && (
             <AtelierIcon kind="pin" size={12} className="session-item-pin" aria-label={t("sidebar.unpinChat")} />
           )}
@@ -3121,17 +3153,17 @@ function SessionItem({
               <span
                 className="session-item-time"
                 title={formatRelativeTime(session.modified, locale)}
-                aria-hidden={hovered || treeFocused || touchMode || menuOpen ? true : undefined}
+                aria-hidden={showActions || undefined}
                 style={{
                   fontSize: "var(--fs-micro)", lineHeight: 1, color: "var(--text-dim)",
                   whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums",
                   paddingRight: 2,
-                  visibility: hovered || treeFocused || touchMode || menuOpen ? "hidden" : undefined,
+                  visibility: showActions ? "hidden" : undefined,
                 }}
               >
                 {formatCompactRelativeTime(session.modified, locale)}
               </span>
-              {hovered || treeFocused || touchMode || menuOpen ? (
+              {showActions ? (
                 <button
                   ref={menuButtonRef}
                   onClick={toggleMenu}

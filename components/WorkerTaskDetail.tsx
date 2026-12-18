@@ -1,13 +1,38 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { CloudDeliveries } from "./CloudDeliveries";
-import type { WorkerAction } from "./WorkerTaskPanel";
+import { ConnectionNote, connectionInfo } from "./ServerWorkerControls";
+import type { WorkerSessionInfo } from "@/lib/worker-chat";
 import {
   requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRUrl, workerTaskActive,
-  type WorkerError, type WorkerPR, type WorkerReview, type WorkerTask,
+  type WorkerError, type WorkerPR, type WorkerProbe, type WorkerReview, type WorkerTask,
 } from "./worker-task-client";
-import type { WorkerTaskText } from "./worker-task-text";
+import { useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
+
+// Serialize mutations in a server view. Leaving the view cancels the HTTP
+// wait, not the remote task; re-entering always recovers via list/status.
+export function useWorkerAction() {
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<WorkerError | null>(null);
+  useLayoutEffect(() => () => { pending.current?.abort(); }, []);
+  const run = async (work: (signal: AbortSignal) => Promise<void>) => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setError(null);
+    try { await work(controller.signal); }
+    catch (error) { if (!controller.signal.aborted) setError(workerErrorDetail(error)); }
+    finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+  return { pending, busy, error, clearError: () => setError(null), run };
+}
+export type WorkerAction = ReturnType<typeof useWorkerAction>;
 
 function prStateLabel(state: string, tr: WorkerTaskText) {
   const normalized = state.toLowerCase();
@@ -20,15 +45,52 @@ async function readPR(serverId: string, id: string, signal: AbortSignal) {
   return result.state !== "none" && "number" in result ? result : null;
 }
 
-export function WorkerTaskDetail({ initial, offline, serverId, action, canPublish, canUseModel, updateTask, tr }: {
-  initial: WorkerTask; offline: boolean; serverId: string; action: WorkerAction; canPublish: boolean; canUseModel: boolean; updateTask: (task: WorkerTask) => void; tr: WorkerTaskText;
+type SessionSection = "changes" | "deliveries";
+
+export function WorkerSessionDetail({ worker, section }: { worker: WorkerSessionInfo; section: SessionSection }) {
+  const { serverId, taskId, offline } = worker;
+  const tr = useWorkerTaskText();
+  const action = useWorkerAction();
+  const [probe, setProbe] = useState<WorkerProbe>();
+  const [error, setError] = useState<WorkerError>();
+  useEffect(() => {
+    if (offline || section !== "changes") return;
+    const controller = new AbortController();
+    void requestWorker(serverId, "probe", {}, controller.signal).then((result) => {
+      if (!controller.signal.aborted) { setProbe(result); setError(undefined); }
+    }).catch((cause) => {
+      if (!controller.signal.aborted) { setProbe(undefined); setError(workerErrorDetail(cause)); }
+    });
+    return () => controller.abort();
+  }, [serverId, offline, section]);
+  return <section className="worker-task-panel worker-session-detail">
+    <div className="worker-task-card">
+      <WorkerTaskDetail key={section === "changes" ? `${taskId}:${worker.state}` : taskId}
+        section={section} initial={{ ...worker, id: taskId, output: "" }} offline={offline} serverId={serverId}
+        action={action} canPublish={section === "changes" && Boolean(probe?.installed && probe.github)} canUseModel={false} tr={tr} />
+      {!offline && section === "changes" && <>
+        <ConnectionNote info={error?.sshIssue ? { sshIssue: error.sshIssue } : connectionInfo(probe)} errorClassName="worker-task-error" />
+        {probe && !probe.github && <p>{tr("workerTask.ghSignIn")}</p>}
+        {error && <p role="status">{tr("workerTask.readFailed")}</p>}
+        {action.busy && <p role="status">{tr("workerTask.pending")}</p>}
+        {action.error && <p role="alert" className="worker-task-error">{tr(action.error.transport ? "workerTask.unreachable" : "workerTask.requestFailed")}</p>}
+      </>}
+    </div>
+  </section>;
+}
+
+export function WorkerTaskDetail({ initial, offline, serverId, action, canPublish, canUseModel, updateTask, tr, section }: {
+  initial: WorkerTask; offline: boolean; serverId: string; action: WorkerAction; canPublish: boolean; canUseModel: boolean; updateTask?: (task: WorkerTask) => void; tr: WorkerTaskText;
+  section?: SessionSection;
 }) {
   const { id } = initial;
   const { busy, pending, run } = action;
-  const [task, setTask] = useState(initial);
+  const [snapshot, setTask] = useState(initial);
+  // Chat owns its task state through the session read and event stream.
+  const task = section ? initial : snapshot;
   const [statusError, setStatusError] = useState<WorkerError | null>(null);
   const [statusVersion, refreshStatus] = useState(0);
-  const [fresh, setFresh] = useState(false);
+  const [fresh, setFresh] = useState(Boolean(section));
   const [followUp, setFollowUp] = useState("");
   const sendAttempt = useRef<{ prompt: string; requestId: string } | null>(null);
   const [review, setReview] = useState<WorkerReview>();
@@ -50,7 +112,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
   const prUrl = pr ? workerPRUrl(pr.url) : undefined;
 
   useEffect(() => {
-    if (busy || offline) return;
+    if (section || busy || offline) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
@@ -59,7 +121,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
         const data = await requestWorker(serverId, "status", { id }, controller.signal);
         if (controller.signal.aborted || pending.current) return;
         setTask(data);
-        updateTask(data);
+        updateTask?.(data);
         setStatusError(null);
         setFresh(true);
         if (workerTaskActive(data)) setReview(undefined);
@@ -73,7 +135,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
     };
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [busy, id, offline, pending, serverId, statusVersion, updateTask]);
+  }, [section, busy, id, offline, pending, serverId, statusVersion, updateTask]);
 
   useEffect(() => {
     // The Worker rejects Git operations while it is running a task, even
@@ -134,7 +196,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
       const next = await requestWorker(serverId, "send", { id, prompt, requestId }, signal);
       sendAttempt.current = null;
       setTask(next);
-      updateTask(next);
+      updateTask?.(next);
       setFollowUp("");
     });
   };
@@ -167,17 +229,17 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
       <span role="status" className="worker-task-state" data-state={task.state}>{tr(`workerTask.state.${task.state}`)}</span>
     </div>
     <p>{tr("workerTask.metadata", { base: task.base, branch: workingBranch, model: task.model })}</p>
-    <code>{id}</code>
+    {!section && <code>{id}</code>}
   </>;
   if (offline) return <div className="worker-task-form">
     {heading}
     <p role="status">{tr("workerTask.offline")}</p>
-    <CloudDeliveries serverId={serverId} taskId={id} taskState={task.state} readOnly />
+    {section !== "changes" && <CloudDeliveries serverId={serverId} taskId={id} taskState={task.state} readOnly />}
   </div>;
 
   return <div className="worker-task-form">
     {heading}
-    <div className="worker-task-actions">
+    {!section && <div className="worker-task-actions">
       <button type="button" className="worker-task-button" disabled={busy} onClick={() => {
         setFresh(false); refreshStatus((n) => n + 1);
       }}>{tr("workerTask.refreshStatus")}</button>
@@ -185,17 +247,19 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
         setReview(undefined);
         const next = await requestWorker(serverId, "stop", { id }, signal);
         setTask(next);
-        updateTask(next);
+        updateTask?.(next);
       })}>{tr("workerTask.stop")}</button>}
-    </div>
+    </div>}
     {!action.error?.transport && (statusError?.transport || (canPublish && prReadError?.transport)) &&
       <p role="alert" className="worker-task-error">{tr("workerTask.unreachable")}</p>}
     {statusError && !statusError.transport && <p role="alert" className="worker-task-error">{statusError.message || tr("workerTask.readFailed")}</p>}
     {task.error && <p role="alert" className="worker-task-error">{task.error}</p>}
-    <h3>{tr("workerTask.output")}</h3>
-    {task.output ? <pre className="worker-task-output" tabIndex={0} aria-label={tr("workerTask.output")}>{task.output}</pre> : <p>{tr("workerTask.noOutput")}</p>}
-    <CloudDeliveries serverId={serverId} taskId={id} taskState={task.state} />
-    <form className="worker-task-form" onSubmit={send}>
+    {!section && <>
+      <h3>{tr("workerTask.output")}</h3>
+      {task.output ? <pre className="worker-task-output" tabIndex={0} aria-label={tr("workerTask.output")}>{task.output}</pre> : <p>{tr("workerTask.noOutput")}</p>}
+    </>}
+    {section !== "changes" && <CloudDeliveries serverId={serverId} taskId={id} taskState={task.state} />}
+    {!section && <form className="worker-task-form" onSubmit={send}>
       <label className="worker-task-field">{tr("workerTask.followUp")}
         <textarea rows={3} value={followUp} disabled={busy} onChange={(event) => { setFollowUp(event.target.value); setMergeError(null); }} required />
       </label>
@@ -204,8 +268,8 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
         <button type="submit" className="worker-task-button worker-task-primary"
           disabled={!canOperate || !followUp.trim() || (!canUseModel && !workerMergeIntent(followUp))}>{tr("workerTask.send")}</button>
       </div>
-    </form>
-    <div className="worker-task-review worker-task-form">
+    </form>}
+    {section !== "deliveries" && <div className="worker-task-review worker-task-form">
       <h3>{tr("workerTask.review")}</h3>
       <p>{tr("workerTask.publishHint")}</p>
       <div className="worker-task-actions">
@@ -237,6 +301,6 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
           </fieldset>
         </form>}
       </>}
-    </div>
+    </div>}
   </div>;
 }

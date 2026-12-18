@@ -1,3 +1,4 @@
+import { workerAgent } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { hasUnsettledSubagentRun } from "@/lib/subagent-runtime";
@@ -12,6 +13,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const worker = await workerAgent(_req, id, "lease");
+  if (worker) return worker;
   const session = getRpcSession(id);
   const alive = Boolean(session?.isAlive());
   // A wrapper built before a hot reload lacks the method; its own timer still runs.

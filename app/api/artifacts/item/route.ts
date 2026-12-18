@@ -1,3 +1,5 @@
+import { isWorkerCloudPath } from "@/lib/cloud-cwd";
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { getArtifact } from "@/lib/artifact-index";
 import { listAllSessions } from "@/lib/session-reader";
@@ -9,6 +11,8 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const sessionId = params.get("session") ?? "";
+  const denied = rejectWorker(request, sessionId);
+  if (denied) return denied.status === 403 ? denied : NextResponse.json({ error: "Artifact not found" }, { status: 404 });
   const identifier = params.get("identifier") ?? "";
   const latestOnly = params.get("latest") === "1";
   const headers = { "Cache-Control": "no-store" };
@@ -19,7 +23,7 @@ export async function GET(request: Request) {
     let session = (await listAllSessions({ allowStale: true })).find((item) => item.id === sessionId);
     // A session written since the stale catalogue was built.
     if (!session) session = (await listAllSessions()).find((item) => item.id === sessionId);
-    const artifact = session && session.relation?.kind !== "subagent" ? await getArtifact(session, identifier) : null;
+    const artifact = session && !isWorkerCloudPath(session.path) && session.relation?.kind !== "subagent" ? await getArtifact(session, identifier) : null;
     if (!artifact) {
       return NextResponse.json({ error: "Artifact not found" }, { status: 404, headers });
     }

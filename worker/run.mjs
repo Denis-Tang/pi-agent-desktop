@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DELIVER_TOOL_NAME, createDelivery, credentialPath, discoverOutputs, resolveDeclared } from './deliver.mjs';
 import { readTaskFile, writeTaskFile } from './tasks.mjs';
+import { createEventLog } from './events.mjs';
 
 const policy = `Work locally in this checkout only. Never push, create or update a pull request, or merge through shell commands, scripts or HTTP. Only the separate, user-authorized Worker RPC may publish or merge changes. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
 const publishing = /\b(?:(?:gh|hub)(?:\.exe)?|git-(?:send-pack|credential[\w-]*))\b|\bgit(?:\.exe)?\b[^;&|\n]*\b(?:push|send-pack|request-pull|merge|pull|credential[\w-]*)\b|\bapi\.github\.com\b/i;
@@ -122,18 +123,25 @@ async function run(root, id, key) {
   const runDir = join(taskDir, 'runs', key);
   const task = await loadJob(taskDir, key);
   if (!task) return;
-  const { prompt, initial } = readTaskFile(join(runDir, 'request.json'));
+  const requestPath = join(runDir, 'request.json');
+  const { prompt, initial, previous, images } = readTaskFile(requestPath);
+  const log = createEventLog(taskDir, key, { previous });
   const repo = join(taskDir, 'repo');
   const stopPath = join(runDir, 'stop.json');
   const controller = new AbortController();
   let session, runtime, home, unsubscribe, deliveryError;
   let output = initial ? 'Checking out repository…' : 'Opening task conversation…';
   let lastWritten = '';
+  let writtenSeq, writtenLogError;
   let state = initial ? 'starting' : 'running';
   let error = initial ? 'Repository checkout failed. Check the source branch and GitHub authorization.' : 'Could not reopen the task.';
   const update = (updateState = state, detail) => {
-    if (updateState === state && output === lastWritten && !detail) return;
-    writeTaskFile(join(runDir, 'progress.json'), { state: updateState, output, deliveryError, ...(detail ? { error: detail } : {}) });
+    const { lastSeq, eventLogError } = log;
+    if (updateState === state && output === lastWritten && !detail && lastSeq === writtenSeq && eventLogError === writtenLogError) return;
+    writeTaskFile(join(runDir, 'progress.json'), { state: updateState, output, lastSeq, eventLogError,
+      deliveryError, ...(detail ? { error: detail } : {}) });
+    writtenSeq = lastSeq;
+    writtenLogError = eventLogError;
     lastWritten = output;
     state = updateState;
   };
@@ -230,6 +238,7 @@ async function run(root, id, key) {
     let lastAssistant;
     let streamingText = '';
     unsubscribe = session.subscribe(event => {
+      log.record(event);
       if (event.type === 'agent_start' && controller.signal.aborted) queueMicrotask(onStop);
       if (event.type === 'message_start' && event.message.role === 'assistant') streamingText = '';
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
@@ -249,7 +258,8 @@ async function run(root, id, key) {
     output = 'Waiting for the model…';
     update('running');
     error = 'Pi could not complete this turn. Check Worker authorization and the model provider.';
-    await session.prompt(prompt, { expandPromptTemplates: false });
+    await session.prompt(prompt, { expandPromptTemplates: false,
+      images: images?.map(image => ({ ...image, type: 'image' })) });
     if (!lastAssistant || ['error', 'aborted'].includes(lastAssistant.stopReason)) throw new Error('No successful reply');
     successful = true;
     if (output === 'Waiting for the model…' || output === 'Running a repository tool…') output = 'Turn completed.';
@@ -257,8 +267,15 @@ async function run(root, id, key) {
     // Provider/Git errors can contain credentials, URLs, prompt text or host paths.
     // The runner only publishes stable phase-level errors, never raw diagnostics.
   } finally {
+    unsubscribe?.();
+    await log.finish();
     try {
-      unsubscribe?.();
+      writeTaskFile(requestPath, { prompt });
+    } catch {
+      successful = false;
+      error = 'Could not clean up the task request.';
+    }
+    try {
       session?.dispose();
       if (runtime) await runtime.settleCredentialWrites();
       if (home) rmSync(home, { recursive: true, force: true });

@@ -9,7 +9,7 @@
 - **手机换了局域网地址**。在设置 → 开发服务器点「测试连接」或「检测 Worker」。若原地址连接失败，且 SSH 别名的 HostName 是与电脑同 /24 的私有 IPv4，已配置稳定的 HostKeyAlias 和对应的可信主机密钥，Worker 会在该网段尝试原端口，约 15 秒内查找并验证服务器。成功后显示新地址，后续请求和下载优先复用它，无需改 SSH 配置。跨网段、换端口或缺少 HostKeyAlias 时请手动检查连接配置。认证或主机密钥验证失败时停止，请先核实身份，不要关闭严格校验。旧版 Windows 控制器的检查仍独立执行。详见[局域网地址变化](cloud-workspaces.md#局域网地址变化)。
 - **Worker 0.2.0 成果交付**。模型可用 `deliver_outputs` 每次登记 1–100 个仓库相对路径，写入 `runs/<runKey>/declared.json`。已就绪的工作副本在本轮完成或失败后，合并登记项、本轮修改的可预览文件和指定输出目录中的忽略文件，补齐 glTF 的本地资源。停止的轮次不打包。打包失败仅在 `progress.json` 记下 `deliveryError`，保留原任务结果。
 - `worker/deliver.mjs` 校验路径和链接、检查空间、复制并计算 SHA-256，跳过与上一份清单同路径同内容的文件，最后原子写入 `tasks/<id>/deliveries/<deliveryId>/manifest.json`。`deliveries` 返回最近 50 份有效清单，`deliveryRead` 只读清单内的快照文件，首行给出完整大小和摘要，随后从请求偏移发送原始字节。大小限制、排除规则和帧格式见 [P1 成果回收](cloud-workspaces.md#p1-成果回收本阶段施工范围)。
-- **每次 SSH 都启动并销毁 PRoot 的设备**：仅 `detached` 不足以保活。需在外层宿主常驻启动 `worker/bridge.mjs`，它仅通过私有 Unix socket 接收请求。荣耀手机已在 Termux 端启动；手机重启或 Termux 被系统清理后，重新执行以下命令。普通 Linux 无需此步骤。不要在有任务执行时重启服务。
+- **每次 SSH 都启动并销毁 PRoot 的设备**：仅 `detached` 不足以保活。需在外层宿主常驻启动 `worker/bridge.mjs`，它仅通过私有 Unix socket 接收请求。荣耀手机上 bridge 由 Termux 的 runit 服务 `honor-pi-bridge` 托管（2026-12-18 起，脚本在 `D:\荣耀手机开发\server-tuning\honor-pi-bridge-run`），与 `honor-sshd` 一起由 Termux:Boot 开机拉起；两次无人干预重启实测约 51 秒 SSH 可用、59 秒 Worker 可用，日志在 Termux `~/.local/var/pi-bridge.log`。服务用阻塞的 `flock -o bridge.lock`，与手动启动的 bridge 不会重复。只有 Android 强停 Termux 等情况才需要手动执行下面的旧命令。普通 Linux 无需此步骤。不要在有任务执行时重启服务。
 
 ```sh
 ssh -T honor-fast 'nohup setsid proot-distro login --user dev debian -- sh -lc "umask 077; cd ~/.pi-worker && exec flock -n -o bridge.lock node current/bridge.mjs --serve" </dev/null >/dev/null 2>&1 &'

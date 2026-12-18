@@ -1,3 +1,5 @@
+import { isWorkerCloudPath } from "./cloud-cwd";
+import { parseWorkerSessionId } from "./worker-chat";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   createAgentSessionFromServices,
@@ -981,6 +983,7 @@ export function createSubagentController(
   }
 
   async function resume(request: ResumeSubagentRequest): Promise<SubagentExecution> {
+    if (parseWorkerSessionId(request.sessionId)) throw new Error("Worker session");
     const enabled = dependencies.isBuiltInSubagentsEnabled ?? isBuiltInSubagentsEnabled;
     if (!enabled()) throw new Error("Pi Web built-in sub-agents are disabled");
     const parentSessionId = request.parentContext.sessionManager.getSessionId();
@@ -991,6 +994,7 @@ export function createSubagentController(
     const parent = dependencies.getSession(parentSessionId);
     if (!parent?.isAlive()) throw new Error("Parent session is no longer available");
     const sessionPath = existing.sessionPath || await dependencies.resolveSessionPath(request.sessionId);
+    if (isWorkerCloudPath(sessionPath)) throw new Error("Worker session");
     if (!sessionPath) throw new Error(`Subagent session file not found: ${request.sessionId}`);
     let wrapper = dependencies.getSession(request.sessionId);
     if (!wrapper?.isAlive()) {
@@ -1149,6 +1153,7 @@ export function createSubagentController(
   }
 
   async function get(sessionId: string): Promise<SubagentRunInfo | null> {
+    if (parseWorkerSessionId(sessionId)) return null;
     const stored = getSubagentRuns().get(sessionId);
     if (stored) return stored.run;
     const wrapper = dependencies.getSession(sessionId);
@@ -1162,13 +1167,14 @@ export function createSubagentController(
       if (run) return settleOrphanedRun(run);
     }
     const sessionPath = await dependencies.resolveSessionPath(sessionId);
-    if (!sessionPath) return null;
+    if (!sessionPath || isWorkerCloudPath(sessionPath)) return null;
     const manager = SessionManager.open(sessionPath);
     const run = readSubagentRun(manager.getEntries() as unknown as SessionEntry[], sessionId, sessionPath);
     return run && settleOrphanedRun(run);
   }
 
   async function steer(sessionId: string, message: string): Promise<void> {
+    if (parseWorkerSessionId(sessionId)) throw new Error("Worker session is not running");
     const wrapper = dependencies.getSession(sessionId);
     if (!wrapper?.isAlive() || !wrapper.isRunning()) throw new Error("Subagent is not running");
     if (getSubagentRuns().get(sessionId)?.turnLimitReached) throw new Error("Subagent reached its turn limit and is stopping; resume it to continue");
@@ -1191,7 +1197,9 @@ export function createSubagentController(
     if (takeResultConsumed(run)) return;
     let parent = dependencies.getSession(run.parentSessionId);
     if (!parent?.isAlive()) {
+      if (parseWorkerSessionId(run.parentSessionId)) throw new Error("Worker session");
       const sessionFile = await dependencies.resolveSessionPath(run.parentSessionId);
+      if (isWorkerCloudPath(sessionFile)) throw new Error("Worker session");
       if (!sessionFile) throw new Error(`Parent session not found: ${run.parentSessionId}`);
       parent = await dependencies.reopenSession(run.parentSessionId, sessionFile);
     }
@@ -1253,6 +1261,7 @@ export function createSubagentController(
   }
 
   async function abort(sessionId: string): Promise<void> {
+    if (parseWorkerSessionId(sessionId)) throw new Error("Worker session is not running");
     const wrapper = dependencies.getSession(sessionId);
     const stored = getSubagentRuns().get(sessionId);
     if (stored?.run.status === "queued") {

@@ -1,3 +1,4 @@
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { isCloudRequest } from "@/lib/cloud-picker";
 import { cloudTaskAction, cloudTaskExecuting, cloudTaskForCwd, getCloudTask } from "@/lib/cloud-task";
 import { hasJsonContentType } from "@/lib/request-security";
@@ -9,8 +10,10 @@ type Context = { params: Promise<{ id: string }> };
 // Resolve the binding server-side. An action never accepts a task ID, path,
 // runtime, repository or SSH destination supplied by the client.
 async function handle(req: Request, { params }: Context) {
-  if (!isCloudRequest(req)) return new Response(null, { status: 403 });
   const { id } = await params;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
+  if (!isCloudRequest(req)) return new Response(null, { status: 403 });
   const live = getRpcSession(id);
   const file = live?.cwd ? null : await resolveSessionPath(id);
   const cwd = live?.cwd || (file && readSessionHeader(file)?.cwd);

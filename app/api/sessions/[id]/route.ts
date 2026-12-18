@@ -1,3 +1,6 @@
+import { parseWorkerSessionId } from "@/lib/worker-chat";
+import { isWorkerCloudPath } from "@/lib/cloud-cwd";
+import { readWorker, rejectWorker, workerConflict, workerFailure } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
@@ -36,6 +39,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const worker = await readWorker(req, id);
+  if (worker instanceof Response) return worker;
   const perf = startServerPerf("GET /api/sessions/[id]");
   try {
     perf?.span("resolve");
@@ -47,19 +52,19 @@ export async function GET(
     // stays stale. Only probe on ?force=1 (session mount / page refresh): two
     // processes writing one JSONL is unsupported, so post-turn reads must not
     // scan disk. Eviction is idle-only; mid-run the wrapper owns the write path.
-    let liveWrapper = getLiveRpcSession(id);
+    let liveWrapper = worker ? undefined : getLiveRpcSession(id);
     let wrapperRebuilt = false;
     if (force && liveWrapper?.evictIfDiskAhead()) {
       wrapperRebuilt = true;
       liveWrapper = undefined;
     }
     const liveRpc = liveWrapper;
-    const resolvedPath = liveRpc ? null : await resolveSessionPath(id);
-    if (!liveRpc && !resolvedPath) {
+    const resolvedPath = worker || liveRpc ? null : await resolveSessionPath(id);
+    if (!worker && !liveRpc && !resolvedPath) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    const sm = liveRpc?.inner.sessionManager ?? openSessionManager(resolvedPath!);
+    const sm = worker?.sm ?? liveRpc?.inner.sessionManager ?? openSessionManager(resolvedPath!);
     perf?.span("open");
     const filePath = liveRpc?.sessionFile || sm.getSessionFile() || resolvedPath || "";
     const entries = sm.getEntries();
@@ -89,6 +94,14 @@ export async function GET(
     // keep monotonic token/cost counters across compaction and page reloads.
     const stats = computeSessionStats(entries as unknown as SessionEntry[]);
     perf?.span("stats");
+    if (worker) {
+      const info = { ...worker.info, messageCount: stats.totalMessages };
+      return jsonResponse(req, {
+        sessionId: id, filePath: info.path, info, worker: info.worker, offline: worker.offline,
+        leafId, tree, ...(summaryTree ? { treeFormat: "summary" } : {}),
+        snapshotRevision: null, context, stats, totalActiveMs,
+      });
+    }
     // Opaque freshness token for the session view cache. Derived from the
     // disk fingerprint and the actual read source; null tells the client the
     // snapshot is unstable and must not be cached as fresh.
@@ -172,6 +185,7 @@ export async function GET(
       },
     );
   } catch (error) {
+    if (worker) return workerFailure();
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }
@@ -182,6 +196,8 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
   try {
     const { name } = await req.json() as { name?: string };
     if (typeof name !== "string") {
@@ -227,6 +243,8 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
   const trashChatFolder = new URL(req.url).searchParams.get("chatFolder") === "trash";
   try {
     const filePath = await resolveSessionPath(id);
@@ -274,6 +292,7 @@ export async function DELETE(
     try {
       for (const file of readdirSync(dir).filter((name) => name.endsWith(".jsonl"))) {
         const childPath = join(dir, file);
+        if (isWorkerCloudPath(childPath)) continue;
         if (sessionPathKey(childPath) === targetPathKey) continue;
         try {
           const lines = readFileSync(childPath, "utf8").split("\n");
@@ -301,6 +320,7 @@ export async function DELETE(
         pending.push(childId);
       }
     }
+    if ([...deletedSessionIds].some(parseWorkerSessionId)) return workerConflict(req);
     const deletedPaths = new Map<string, string>([[id, filePath]]);
     for (const deletedId of deletedSessionIds) {
       const sessionPath = sessionPaths.get(deletedId);
@@ -315,6 +335,7 @@ export async function DELETE(
         if (resolvedPath) deletedPaths.set(deletedId, resolvedPath);
       }
     }
+    if ([...deletedPaths.values()].some(isWorkerCloudPath)) return workerConflict(req);
     const deletedPathKeys = new Set([...deletedPaths.values()].map((path) => sessionPathKey(path)));
 
     // Re-attach all direct children to this session's parent (cascade re-parent)
@@ -325,6 +346,7 @@ export async function DELETE(
       );
       for (const file of files) {
         const childPath = join(dir, file);
+        if (isWorkerCloudPath(childPath)) continue;
         if (deletedPathKeys.has(sessionPathKey(childPath))) continue;
         try {
           const content = readFileSync(childPath, "utf8");
@@ -377,6 +399,7 @@ export async function DELETE(
     await getRpcSession(id)?.shutdown();
     for (const [deletedId, deletedPath] of deletedPaths) {
       try {
+        if (isWorkerCloudPath(deletedPath)) return workerConflict(req);
         unlinkSync(deletedPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
