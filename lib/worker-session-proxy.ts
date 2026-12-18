@@ -6,7 +6,7 @@ import { enabledServer } from "./cloud-delivery-sync.ts";
 import { INITIAL_STREAMING_STATE, streamReducer } from "./streaming-message";
 import type { AgentMessage } from "./types";
 import {
-  PROXY_IDLE_CLOSE_MS, validSendImages, workerSessionId,
+  PROXY_IDLE_CLOSE_MS, TERMINAL_STATES, validSendImages, workerSessionId,
   type FollowFrame, type WorkerSessionProxy, type WorkerSessionRef,
 } from "./worker-chat.ts";
 import { syncWorkerSessionMirror } from "./worker-session-mirror.ts";
@@ -195,6 +195,11 @@ class ProxySession implements WorkerSessionProxy {
           else if (this.listeners.size && this.streamingMessage) this.emit({ type: "message_start", message: this.streamingMessage });
           this.resnapshot = false;
         }
+        // A run that already ended (it ran unwatched) is settled by the end frame
+        // that follows. Keep readers waiting until then, so a page opened right
+        // after the read is told "idle", not "running" followed by a stale
+        // settle and completion (real phone, 2026-12-18).
+        if (TERMINAL_STATES.includes(frame.state as never)) return;
         this.hasHeader = true;
         for (const done of this.waiting) done();
         return;
@@ -240,6 +245,8 @@ class ProxySession implements WorkerSessionProxy {
     this.emit({ ...this.settled, type: "agent_settled", aborted });
     this.emit({ type: "prompt_done", aborted });
     setWorkerRun(this.ref, frame.state, this.expected, frame.bytes);
+    this.hasHeader = true;
+    for (const done of this.waiting) done();
   }
 
   async send(command: { type: string; [key: string]: unknown }) {
