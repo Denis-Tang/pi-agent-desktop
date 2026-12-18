@@ -209,7 +209,9 @@ try {
     await delay(250);
   }
 
-  assert.deepEqual(await api("/api/home"), { home: serverEnv.HOME }, "The app must use the isolated test home");
+  // The isolated home has no telemetry setting, so telemetry must be off (fork default).
+  assert.deepEqual(await api("/api/home"), { home: serverEnv.HOME, telemetryEnabled: false },
+    "The app must use the isolated test home, with telemetry off");
 
   const detail = await api(`/api/sessions/${LONG}?deferThinking=1&deferMedia=1`);
   assert.deepEqual(detail.context.entryIds, ids(4950, 5000));
