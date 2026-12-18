@@ -55,7 +55,7 @@ async function fixture(t, provider) {
   t.after(async () => { await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   await mkdir(modules);
   await mkdir(agentDir, { recursive: true });
-  await Promise.all(['tasks.mjs', 'run.mjs', 'deliver.mjs', 'events.mjs', 'chat.mjs']
+  await Promise.all(['tasks.mjs', 'run.mjs', 'deliver.mjs', 'events.mjs', 'chat.mjs', 'projects.mjs', 'project.mjs', 'history.mjs']
     .map(name => copyFile(new URL(name, packageDir), join(modules, name))));
   await writeFile(join(modules, 'git.mjs'), fixtureGit);
   const paths = [new URL('node_modules/', packageDir), new URL('../node_modules/', packageDir)];
