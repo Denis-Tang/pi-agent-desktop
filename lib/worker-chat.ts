@@ -4,9 +4,10 @@
 // the interfaces the P2 server modules implement.
 //
 // The one rule every P2 change keeps: a Worker session is never opened as a
-// local AgentSession. Its id is never resolved by resolveSessionPath(), its
-// mirror never lives under the SDK sessions/ directory, and every entry point
-// that takes a session id asks workerSessionRef() first.
+// local AgentSession. Its desktop id (`worker.<serverId>.<taskId>`) is never a
+// local SDK id, its mirror never lives under the SDK sessions/ directory, every
+// entry point that takes a session id asks parseWorkerSessionId() first, and
+// every entry point that takes a session file path refuses <AgentDir>/pi-web/cloud.
 import { join } from "node:path";
 import { cloudRoot, isUuid, sessionDir } from "./cloud-delivery.ts";
 import type { AgentEventStreamSession } from "./agent-event-stream";
@@ -15,7 +16,7 @@ import type { AgentEventLike } from "./agent-event-wire";
 export const CHAT_PROTOCOL_VERSION = 1;
 export const MIN_CHAT_WORKER_VERSION = "0.3.0";
 const MIB = 1024 * 1024;
-export const HISTORY_CHUNK_BYTES = 4 * MIB;
+export const HISTORY_MAX_BYTES = 64 * MIB;
 export const HISTORY_TAIL_CHECK_BYTES = 4096;
 export const FOLLOW_HEARTBEAT_MS = 15_000;
 export const FOLLOW_MAX_MS = 20 * 60 * 1000;
@@ -38,10 +39,30 @@ export const LIST_REFRESH_MS = 5_000;
 
 export const WORKER_SESSION_SOURCE = "worker" as const;
 
-/** Which Worker task a desktop session id names. The desktop session id is the task id. */
+/** Which Worker task a desktop session id names. */
 export interface WorkerSessionRef {
   serverId: string;
   taskId: string;
+}
+
+const workerIdPattern = /^worker\.([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
+
+/**
+ * The desktop session id of a Worker task. It is not a UUID, so it can never
+ * collide with a local SDK session id, and it names its server, so dispatch
+ * needs no cache lookup. The SDK id inside the mirrored file is a different,
+ * Worker-generated id and must never be used on the desktop.
+ */
+export function workerSessionId({ serverId, taskId }: WorkerSessionRef): string {
+  if (!isUuid(serverId) || !isUuid(taskId)) throw new Error("Invalid worker session");
+  return `worker.${serverId}.${taskId}`;
+}
+
+/** The Worker task a desktop session id names, by syntax alone (no I/O). */
+export function parseWorkerSessionId(id: unknown): WorkerSessionRef | undefined {
+  if (typeof id !== "string") return undefined;
+  const match = workerIdPattern.exec(id);
+  return match ? { serverId: match[1], taskId: match[2] } : undefined;
 }
 
 /**
@@ -113,8 +134,9 @@ export function validSendImages(images: unknown): boolean {
   let total = 0;
   for (const image of images) {
     if (!image || typeof image !== "object" || Array.isArray(image)) return false;
-    const { data, mimeType, ...rest } = image as Record<string, unknown>;
-    if (Object.keys(rest).length || typeof mimeType !== "string" || !SEND_IMAGE_TYPES.includes(mimeType)) return false;
+    const { type, data, mimeType, ...rest } = image as Record<string, unknown>;
+    if (Object.keys(rest).length || (type !== undefined && type !== "image")) return false;
+    if (typeof mimeType !== "string" || !SEND_IMAGE_TYPES.includes(mimeType)) return false;
     const bytes = base64Bytes(data);
     if (bytes === null || bytes > MAX_SEND_IMAGE_BYTES) return false;
     total += bytes;
@@ -139,46 +161,60 @@ export function parseHistoryHeader(value: unknown): HistoryHeader | null {
   const { offset, length } = v;
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length)) return null;
   const o = offset as number, l = length as number;
-  if (o < 0 || l < 0 || l > HISTORY_CHUNK_BYTES || o + l > size) return null;
+  if (o < 0 || l < 0 || l > HISTORY_MAX_BYTES || o + l > size) return null;
   return { ok: true, size, offset: o, length: l };
 }
 
+/**
+ * `bytes` is the size of the Worker's session.jsonl right after the SDK handled
+ * that event: the visibility watermark (see worker/chat.mjs). `seq` in a header
+ * is the last event the streaming snapshot already includes.
+ */
 export type FollowFrame =
-  | { kind: "header"; runKey: string; state: WorkerTaskState; lastSeq: number; streaming: Record<string, unknown> | null }
-  | { kind: "event"; seq: number; event: AgentEventLike }
-  | { kind: "gap"; seq: number }
+  | { kind: "header"; runKey: string; state: WorkerTaskState; seq: number; bytes: number; streaming: Record<string, unknown> | null }
+  | { kind: "event"; seq: number; bytes: number; event: AgentEventLike }
+  | { kind: "gap"; seq: number; bytes: number }
   | { kind: "heartbeat" }
-  | { kind: "end"; state: (typeof TERMINAL_STATES)[number]; error?: string }
+  | { kind: "end"; state: (typeof TERMINAL_STATES)[number]; bytes: number; error?: string }
   | { kind: "error"; error: string };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-/** Parse one NDJSON line of a follow stream. Mirrors worker followFrameKind(). */
+const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/**
+ * Parse one NDJSON line of a follow stream. Mirrors worker followFrameKind():
+ * marked frames first (a failed run's `end` carries `error`), a bare `{error}` last.
+ */
 export function parseFollowLine(line: string): FollowFrame | null {
   let frame: unknown;
   try { frame = JSON.parse(line); } catch { return null; }
   if (!isRecord(frame)) return null;
-  if (typeof frame.error === "string") return { kind: "error", error: frame.error };
   if (frame.ok === true) {
-    const { runKey, state, lastSeq, streaming } = frame;
+    const { runKey, state, seq, bytes, streaming } = frame;
     if (frame.protocol !== CHAT_PROTOCOL_VERSION || typeof runKey !== "string" || !uuid.test(runKey)
-      || !TASK_STATES.includes(state as WorkerTaskState) || !Number.isSafeInteger(lastSeq) || (lastSeq as number) < 0
+      || !TASK_STATES.includes(state as WorkerTaskState) || !count(seq) || !count(bytes)
       || !(streaming === null || isRecord(streaming))) return null;
-    return { kind: "header", runKey, state: state as WorkerTaskState, lastSeq: lastSeq as number, streaming };
+    return { kind: "header", runKey, state: state as WorkerTaskState, seq, bytes, streaming };
+  }
+  if (frame.end === true) {
+    const { state, bytes, error } = frame;
+    if (!TERMINAL_STATES.includes(state as never) || !count(bytes) || !(error === undefined || typeof error === "string")) return null;
+    return { kind: "end", state: state as (typeof TERMINAL_STATES)[number], bytes, ...(error !== undefined ? { error: error as string } : {}) };
   }
   if (frame.hb === true) return { kind: "heartbeat" };
-  if (frame.end === true) {
-    if (!TERMINAL_STATES.includes(frame.state as never) || !(frame.error === undefined || typeof frame.error === "string")) return null;
-    return { kind: "end", state: frame.state as (typeof TERMINAL_STATES)[number], ...(frame.error !== undefined ? { error: frame.error as string } : {}) };
+  if (frame.gap === true) {
+    return Number.isSafeInteger(frame.seq) && (frame.seq as number) > 0 && count(frame.bytes)
+      ? { kind: "gap", seq: frame.seq as number, bytes: frame.bytes } : null;
   }
-  const seq = frame.seq;
-  if (!Number.isSafeInteger(seq) || (seq as number) <= 0) return null;
-  if (frame.gap === true) return { kind: "gap", seq: seq as number };
-  const event = frame.event;
-  if (!isRecord(event) || typeof event.type !== "string") return null;
-  return { kind: "event", seq: seq as number, event: event as AgentEventLike };
+  if ("seq" in frame) {
+    const { seq, bytes, event } = frame;
+    if (!Number.isSafeInteger(seq) || (seq as number) <= 0 || !count(bytes) || !isRecord(event) || typeof event.type !== "string") return null;
+    return { kind: "event", seq: seq as number, bytes, event: event as AgentEventLike };
+  }
+  return typeof frame.error === "string" && Object.keys(frame).length === 1 ? { kind: "error", error: frame.error } : null;
 }
 
 /** Mirror of worker compareVersions(). */
@@ -198,10 +234,14 @@ export function compareVersions(a: string, b: string): number {
 
 /** lib/worker-session-registry.ts */
 export interface WorkerSessionRegistry {
-  /** The Worker session this id names, from the local cache only (no SSH). */
+  /** parseWorkerSessionId() plus: the task is in the local cache of a saved server (no SSH). */
   workerSessionRef(id: string): Promise<WorkerSessionRef | undefined>;
   /** Rows for GET /api/sessions, from the local cache only; schedules a background refresh. */
   listWorkerSessions(): Promise<WorkerSessionInfo[]>;
+  /** Ids of starting/running Worker sessions, for /api/agent/running and its events stream. */
+  runningWorkerSessionIds(): string[];
+  /** Subscribe to cache changes (a refresh changed a state, a session appeared). */
+  onWorkerSessionsChanged(listener: () => void): () => void;
 }
 
 /** lib/worker-session-mirror.ts */
@@ -218,6 +258,14 @@ export interface WorkerSessionMirror {
 /** lib/worker-session-proxy.ts: what /api/agent/[id] and its events route talk to. */
 export interface WorkerSessionProxy extends AgentEventStreamSession {
   readonly ref: WorkerSessionRef;
+  /**
+   * Mirror bytes a page may see now: the watermark of the last event forwarded
+   * to pages (header.bytes when following starts). A read of a running session
+   * syncs the mirror at least this far and parses it only up to here.
+   */
+  visibleBytes(): number;
+  /** Start following (if the run is active) and resolve after the header, or after `waitMs`. */
+  ready(waitMs: number): Promise<void>;
   /** prompt (idle only, optional images) -> Worker send; abort -> Worker stop; get_state -> synthesized. */
   send(command: { type: string; [key: string]: unknown }): Promise<unknown>;
 }

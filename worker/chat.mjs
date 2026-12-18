@@ -8,14 +8,20 @@
 // - follow: one long-lived RPC streams the current run's events as NDJSON
 //   frames, numbered per run, resumable after a drop;
 // - events are stored and sent in the desktop's client wire form
-//   (lib/agent-event-wire.ts toClientAgentEvent), produced here by slimEvent().
+//   (lib/agent-event-wire.ts toClientAgentEvent), produced here by slimEvent();
+// - every event frame carries `bytes`, the size of session.jsonl right after the
+//   SDK handled that event. The SDK emits message_end before it appends the
+//   message, so the runner records each line on the next tick (setImmediate),
+//   after the synchronous append. The desktop shows only the mirrored bytes up
+//   to the watermark of the events it has forwarded: a page never sees a
+//   message in the file before its event, the same order as a local session.
 
 export const CHAT_PROTOCOL_VERSION = 1;
 /** The first Worker version that serves history/follow and image prompts. */
 export const MIN_CHAT_WORKER_VERSION = '0.3.0';
 
-/** Bytes per `history` reply. The desktop loops until it reaches `size`. */
-export const HISTORY_CHUNK_BYTES = 4 * 1024 * 1024;
+/** Bytes per `history` reply: one SSH call normally carries the whole delta; the desktop loops past this. */
+export const HISTORY_MAX_BYTES = 64 * 1024 * 1024;
 /** The desktop proves its mirror matches by hashing this many bytes before its offset. */
 export const HISTORY_TAIL_CHECK_BYTES = 4096;
 
@@ -79,7 +85,9 @@ export function validSendImages(images) {
   if (!Array.isArray(images) || images.length > MAX_SEND_IMAGES) return false;
   let total = 0;
   for (const image of images) {
-    if (!isObject(image) || Object.keys(image).some((key) => key !== 'data' && key !== 'mimeType')) return false;
+    // The page sends pi's ImageContent ({type:'image', data, mimeType}); `type` is optional here.
+    if (!isObject(image) || Object.keys(image).some((key) => !['type', 'data', 'mimeType'].includes(key))) return false;
+    if (image.type !== undefined && image.type !== 'image') return false;
     if (!SEND_IMAGE_TYPES.includes(image.mimeType)) return false;
     const bytes = base64Bytes(image.data);
     if (bytes === null || bytes > MAX_SEND_IMAGE_BYTES) return false;
@@ -94,11 +102,14 @@ export function validSendImages(images) {
 //   {ok:true, reset:true, size}                 the mirror diverged: refetch from offset 0
 //   {error:"..."}                               static, safe message
 // `follow` reply: NDJSON, one frame per line.
-//   {ok:true, protocol, runKey, state, lastSeq, streaming}   header (streaming: message or null)
-//   {seq, event}                                one client-wire event
-//   {gap:true, seq}                             event `seq` was not recorded (too large / log full)
+//   {ok:true, protocol, runKey, state, seq, bytes, streaming}
+//                     header: streaming.json, written atomically as one consistent
+//                     snapshot {runKey, seq, bytes, streaming} (streaming: the
+//                     in-progress assistant message or null). Events follow from seq+1.
+//   {seq, bytes, event}                         one client-wire event
+//   {gap:true, seq, bytes}                      event `seq` was not recorded (too large / log full)
 //   {hb:true}                                   heartbeat
-//   {end:true, state, error?}                   the run reached a terminal state; stream closes
+//   {end:true, state, bytes, error?}            terminal state (after every event was sent); closes
 //   {error:"..."}                               static, safe message; stream closes
 
 export const FOLLOW_FRAME_KINDS = Object.freeze(['header', 'event', 'gap', 'heartbeat', 'end', 'error']);
@@ -109,22 +120,31 @@ export function encodeFrame(frame) {
   return `${JSON.stringify(frame)}\n`;
 }
 
-/** Classify one parsed follow line. Returns null for anything malformed. */
+const count = (value) => Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * Classify one parsed follow line. Returns null for anything malformed. A
+ * terminal frame may carry `error` (a failed run), so frames with a marker
+ * (ok/end/hb/gap/seq) are classified first; a bare `{error}` is a stream error.
+ */
 export function followFrameKind(frame) {
   if (!isObject(frame)) return null;
-  if (typeof frame.error === 'string') return 'error';
   if (frame.ok === true) {
     return frame.protocol === CHAT_PROTOCOL_VERSION && typeof frame.runKey === 'string' && uuid.test(frame.runKey)
-      && TASK_STATES.includes(frame.state) && Number.isSafeInteger(frame.lastSeq) && frame.lastSeq >= 0
+      && TASK_STATES.includes(frame.state) && count(frame.seq) && count(frame.bytes)
       && (frame.streaming === null || isObject(frame.streaming)) ? 'header' : null;
   }
-  if (frame.hb === true) return 'heartbeat';
   if (frame.end === true) {
-    return TERMINAL_STATES.includes(frame.state) && (frame.error === undefined || typeof frame.error === 'string') ? 'end' : null;
+    return TERMINAL_STATES.includes(frame.state) && count(frame.bytes)
+      && (frame.error === undefined || typeof frame.error === 'string') ? 'end' : null;
   }
-  if (frame.gap === true) return Number.isSafeInteger(frame.seq) && frame.seq > 0 ? 'gap' : null;
-  return Number.isSafeInteger(frame.seq) && frame.seq > 0 && isObject(frame.event) && typeof frame.event.type === 'string'
-    ? 'event' : null;
+  if (frame.hb === true) return 'heartbeat';
+  if (frame.gap === true) return Number.isSafeInteger(frame.seq) && frame.seq > 0 && count(frame.bytes) ? 'gap' : null;
+  if ('seq' in frame) {
+    return Number.isSafeInteger(frame.seq) && frame.seq > 0 && count(frame.bytes)
+      && isObject(frame.event) && typeof frame.event.type === 'string' ? 'event' : null;
+  }
+  return typeof frame.error === 'string' && Object.keys(frame).length === 1 ? 'error' : null;
 }
 
 // ------------------------------------------------------------------ events

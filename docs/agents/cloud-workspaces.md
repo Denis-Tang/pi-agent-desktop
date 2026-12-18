@@ -152,93 +152,138 @@ P3 引入 `projects/` 时，`tasks/<id>` 作为旧任务继续可读；用户明
 
 ## P2 正式云聊天（本阶段施工范围）
 
-目标：Worker 会话成为侧栏里的普通会话。点开后与本地会话用同一个聊天界面：完整对话和工具卡片、实时输出、追问（可附图）、停止。关闭 Pi 时服务器继续运行；重新打开能接上，消息不重复。
+目标：Worker 会话成为侧栏里的普通会话。点开后和本地会话用同一个聊天界面：完整对话、工具卡片、实时输出、追问（可附图）、停止都能用。关掉 Pi 后服务器继续干活；重新打开能接上，消息不重复也不缺失。
 
-**唯一的铁律**：Worker 会话**绝不**作为本地 AgentSession 打开。它的 id 不经过 `resolveSessionPath()`，镜像文件不放进 SDK 的 `sessions/` 目录；每个接收会话 id 的入口都先调用 `workerSessionRef(id)`，命中后走 Worker 分支，绝不落到 `startRpcSession()`。
+**铁律**：Worker 会话**绝不**作为本地 AgentSession 打开，也不被本地代码写入。具体落实为三条：
+- 桌面端会话 id 是 `worker.<serverId>.<taskId>`（`workerSessionId()` / `parseWorkerSessionId()`）。它不是 UUID，所以不会和本地 SDK 会话 id 冲突；只看字符串本身就能分发，不依赖缓存。镜像文件里 SDK 自己生成的会话 id 是 Worker 那边的，桌面端一律不用。
+- 每个接收会话 id 的入口，第一步都调用 `parseWorkerSessionId()`。
+- 每个接收会话文件**路径**的入口（路径缓存、`switchSession`、`startRpcSession`、子代理恢复、作品扫描、文件授权等）都拒绝真实路径位于 `<AgentDir>/pi-web/cloud/` 下的文件。
 
-协议常量、帧格式和事件精简规则：Worker 端以 `worker/chat.mjs` 为准，桌面端镜像在 `lib/worker-chat.ts`，由 `lib/worker-chat.contract.test.mjs` 保证两边一致。下列接口名和文件名已经固定，各施工任务按此并行。
+协议常量、帧格式和事件精简规则：Worker 端以 `worker/chat.mjs` 为准，桌面端镜像在 `lib/worker-chat.ts`，由 `lib/worker-chat.contract.test.mjs` 保证两边一致。文件名和接口名已经固定，各施工任务据此并行。本节经过一轮 Codex 独立审查（2026-12-18）修订。
 
-### 1. 身份与数据流
+### 1. 一致性模型：与本地会话相同的顺序
 
-- 桌面端会话 id 就是 Worker 任务 id（UUID）。`workerSessionRef(id)` 只查本机缓存 `pi-web/cloud/<serverId>/sessions/<taskId>/task.json`，不走 SSH。如果同一个 id 也有本地 SDK 会话（理论上不会发生），按本地处理并记一条警告。
-- **读取**：服务器上的 `tasks/<id>/session.jsonl` 按字节镜像到本机 `sessions/<taskId>/session.jsonl`，再用现有的 `openSessionManager()` 和 `buildSessionContext()` 解析，聊天界面不需要为云端另写一套。
-- **实时**：一条长连接 `follow` RPC 推送当前这一轮的事件。桌面端的 `WorkerSessionProxy` 实现 `AgentEventStreamSession`（`lib/agent-event-stream.ts`），所以 `/api/agent/[id]/events` 原样复用 `createAgentEventStream()`，包括页面断线续传（`?resume=epoch:seq`）、背压和心跳。
-- **发送 / 停止**：`/api/agent/[id]` 的 `prompt` 转成 Worker 的 `send`，`abort` 转成 `stop`，`get_state` 由代理合成。其余命令返回 409 和 `code: "worker_session"`。
+本地会话之所以消息不重不漏，靠的是两点：SDK **先**把 `message_end` 发给订阅者，**再**同步追加到 JSONL（`agent-session.js` 的 `_processAgentEvent`）；页面收到事件就追加消息，而读取会话时整体替换消息数组，并在 `agent_end`、`agent_settled`、`prompt_done` 之后重新读取（`hooks/useAgentSession.ts`）。P2 原样保留这个顺序：
+
+- **可见水位**：Worker 记录每个事件时，同时记下 SDK 处理完这个事件后 `session.jsonl` 的字节数 `bytes`。记录推迟到 `setImmediate`，也就是 SDK 同步追加之后。桌面端代理按顺序转发事件，并把**可见水位**推进到已转发事件的 `bytes`。正在运行的会话，读取时只解析镜像中水位以内的部分，所以页面绝不会在收到某条消息的事件之前，就从文件里读到这条消息。
+- **快照一致**：`streaming.json` 原子保存 `{runKey, seq, bytes, streaming}`。`follow` 的 header 就是这份快照，之后从 `seq+1` 开始补发事件，因此中途打开的页面得到的进行中消息不会缺头少尾。
+- **页面只用一个 epoch**：代理在自己的生命周期内只用一个 `AgentEventLog`（一个 SSE epoch）。Worker 每轮的 `runKey` 和 `seq` 由代理内部管理，换轮次不换 epoch。浏览器只在 `connected` 帧更新 epoch（`lib/agent-event-connection.ts`）。
+- **一轮的结束由代理统一发布**：SDK 的 `agent_end` 照常转发，但转发前先把镜像同步到可见水位，因为页面收到它会重新读取。SDK 的 `agent_settled` 先暂存；等 Worker 进入终态、`end` 帧到达、镜像同步到 `end.bytes` 之后，再依次发出 `agent_settled{aborted}` 和 `prompt_done{aborted}`；失败时改为固定文案的 `prompt_error`。原因是页面在发送后只靠 `prompt_done` 解除等待（`rpcPromptPendingRef`），而 Worker 的 SDK 不会产生这个桌面端事件。旧轮次迟到的 `end` 不能结束新的一轮。
+- **无法恢复的缺口**（不可丢弃的事件丢了、续传失败、代理重建）：代理要让页面整体重新读取，并从当前快照重新开始。施工时找出页面现有的触发方式；如果不改 `useAgentSession` 就做不到，就在报告里说明，不要自行修改。
 
 ### 2. Worker 端（`worker/*`，版本升到 0.3.0）
 
-1. **事件日志**：`run.mjs` 订阅会话事件，每个事件经 `slimEvent()` 精简后，作为一行 `{seq, event}` 追加到 `runs/<runKey>/events.jsonl`。`seq` 在每一轮内从 1 开始连续递增。规则：
-   - 单个事件超过 `EVENT_MAX_BYTES` 时，改写为 `{seq, gap:true}`；
-   - 文件超过 `EVENT_LOG_MAX_BYTES` 后，可丢弃的事件（`isDroppableWireEvent`）只占用序号、不再写入，不可丢弃的照常写；
-   - 只有 runner 一个写入方，用追加方式写，每行一次 `write`。
-2. **流式快照**：当前正在生成的 assistant 消息（`message_update` 里的 `event.message`）最多每 `STREAMING_SNAPSHOT_INTERVAL_MS` 原子写一次 `runs/<runKey>/streaming.json`；`message_end` 之后写 `null`。`progress.json` 增加 `lastSeq`。
-3. **`history` RPC**（`{action:'history', id, offset, tailSha256?}`，用 `validHistoryRequest` 校验）：不取任务锁。先读文件大小；`offset > 0` 时校验 `[max(0, offset-4096), offset)` 这段字节的 sha256，不一致或 `offset > size` 就回 `{ok:true, reset:true, size}`。一致则回首行 `{ok:true, size, offset, length}`，后面紧跟 `length` 个原始字节，`length ≤ HISTORY_CHUNK_BYTES`。写法照 `deliveryRead`。会话文件还不存在时回 `{ok:true, size:0, offset:0, length:0}`。
-4. **`follow` RPC**（`{action:'follow', id, runKey?, afterSeq?}`）：不取任务锁，长连接，每行一帧（格式见 `worker/chat.mjs`）。
-   - 首帧是 header，带当前轮的 `runKey`、`state`、`lastSeq`、`streaming`（`streaming.json` 的内容）。
-   - 请求带的 `runKey` 等于当前轮时，补发 `afterSeq` 之后的事件；不带或不相等时，只发 header 之后的新事件（桌面端把新的 `runKey` 当作新的 epoch）。
-   - 每 `FOLLOW_POLL_MS` 轮询一次 `events.jsonl` 和 `progress.json`；`FOLLOW_HEARTBEAT_MS` 内没有别的帧就发心跳。
-   - 当前轮进入终态（用现有 `snapshot()` 判断，包括子进程已死）并且事件全部发完后，发 `{end:true, state, error?}` 并关闭；超过 `FOLLOW_MAX_MS` 直接关闭，由桌面端重连。
-   - 经 bridge 时同样适用，`pipeRpc` 已支持流式。
-5. **图片**：`start` 和 `send` 接受 `images`（用 `validSendImages` 校验），存进 `runs/<runKey>/request.json`，runner 调用 `session.prompt(text, { images })`。文字为空但带图片的请求也合法。
-6. **`list`** 的每个任务增加 `title`（首条请求的前 200 个字符，去掉换行）、`updatedAt`（`session.jsonl` 或 `progress.json` 较新的 mtime，ISO 格式）、`runKey`、`sessionBytes`。
-7. `probe` 回 `version`（已有）。`lib/worker-ssh.ts` 的部署文件清单 `files` 必须加上 `chat.mjs` 和所有新增文件，否则部署后缺文件。
+1. **事件日志** `runs/<runKey>/events.jsonl`：
+   - 每个事件经 `slimEvent()` 精简后，在 `setImmediate` 中写一行 `{seq, bytes, event}`；
+   - `seq` 每一轮从 1 开始；精简结果为 `null` 的事件不占序号；
+   - 单行超过 `EVENT_MAX_BYTES` 时写 `{seq, gap:true, bytes}`；文件超过 `EVENT_LOG_MAX_BYTES` 后，可丢弃事件只占序号、不写入；
+   - 写日志失败**不能**让这一轮失败；
+   - 新一轮开始时，删除上一轮的 `events.jsonl` 和 `streaming.json`。上一轮的结果已经在 `session.jsonl` 里了。
+2. **快照** `runs/<runKey>/streaming.json`：在同一个 `setImmediate` 写入流程里原子写 `{runKey, seq, bytes, streaming}`，最多每 `STREAMING_SNAPSHOT_INTERVAL_MS` 一次；每个 `message_end` 和一轮结束时，写 `streaming: null`。
+3. **`history` RPC**：
+   - 不取任务锁；
+   - 用同一个文件描述符做 `fstat` 和读取；文件必须是普通文件、`nlink === 1`，检查方法照 `worker/deliver.mjs`；
+   - 回包规则：`offset > 0` 时校验尾部哈希；不一致或 `offset > size` 时回 `reset`；否则回首行 `{ok, size, offset, length}`，后面紧跟 `length` 个字节，`length = min(HISTORY_MAX_BYTES, size - offset)`，通常一次就传完整个增量；
+   - 文件不存在时 `size` 为 0。
+4. **`follow` RPC**：
+   - 不取任务锁；
+   - 首帧是 header（快照）；请求带的 `runKey` 等于当前轮时，从 `afterSeq` 之后补发；否则从快照的 `seq` 之后补发；
+   - 只发完整的行；每 `FOLLOW_POLL_MS` 轮询一次；没有其他帧时每 `FOLLOW_HEARTBEAT_MS` 发一次心跳；
+   - 终态用 `tasks.mjs` 的 `snapshot()` 判断，包括子进程已死的情况；所有事件发完后发 `{end, state, bytes, error?}`；
+   - 超过 `FOLLOW_MAX_MS` 就关闭；stdout 写不进去时等 `drain`；对端断开后立即退出。
+5. **图片**：`start` 和 `send` 接受 `images`，格式为 pi 的 `ImageContent`，`type` 可以省略；在 SDK 调用边界补齐 `type: 'image'`。允许只有图片、没有文字。一轮结束后，把 `request.json` 里的图片数据删掉，只留文字。
+6. **轻量 `list`**：
+   - 每个任务带 `title`（首条请求的前 200 个字符，单行）、`updatedAt`、`runKey`、`sessionBytes`；
+   - `output` 截短到最后 1 KiB，避免任务一多就超过 SSH 回复的 4 MiB 上限；
+   - 详细输出改由 `status` 获取。
+7. `lib/worker-ssh.ts` 的部署清单 `files` 加上新文件：`chat.mjs`、`events.mjs`、`history.mjs`、`follow.mjs`。
 
 ### 3. 桌面服务端
 
-- **`lib/worker-ssh.ts`**：
-  - 新增 `workerHistoryRead()`（照 `workerReadStream` 的写法：首行 JSON，然后 `length` 个字节）和 `workerFollow(host, req, onFrame, signal)`。`workerFollow` 按行切分，单行上限为 `EVENT_MAX_BYTES` 加 4 KiB；超过 `FOLLOW_IDLE_TIMEOUT_MS` 没有任何帧就中断。两者都走 `withCloudHost`，复用局域网地址找回。
-  - `history` 和 `follow` 只能在内部使用：`validWorkerRequest` 能识别它们，但 `/api/cloud/worker` 和 `deliveries` 一样拒绝转发。
+- **`lib/worker-ssh.ts`**：新增 `workerHistoryRead()`（照 `workerReadStream` 写）和 `workerFollow()`（按行解析，单行上限 `EVENT_MAX_BYTES + 4 KiB`，超过 `FOLLOW_IDLE_TIMEOUT_MS` 没有任何帧就中断）；两者都走 `withCloudHost`。`history` 和 `follow` 只供内部使用，`/api/cloud/worker` 拒绝转发它们。
 - **`lib/worker-session-registry.ts`**：
-  - `workerSessionRef(id)` 和 `listWorkerSessions()` 只读缓存。`rememberTasks` 扩展保存第 2 节第 6 条的新字段。
-  - 每个启用的服务器最多每 `LIST_REFRESH_MS` 在后台刷新一次 `list`，失败时标记 `offline`；Worker 版本低于 `MIN_CHAT_WORKER_VERSION` 时标记 `workerOutdated`。
-  - 侧栏行：`id` 为任务 id；`path` 为镜像路径；`cwd` 为 `workerProjectCwd(serverId, repo)`（需要先建这个空目录）；`name` 和 `firstMessage` 为 `title`；`source: "worker"`；`worker` 带 `WorkerSessionInfo`。
-  - 处于 `starting` 或 `running` 的任务并入 `runningSessionIds`，侧栏照常显示运行中。
-- **`lib/worker-session-mirror.ts`** `syncWorkerSessionMirror()`：
-  - 同一会话的同步串行执行，只追加写入；每次追加后原子更新 `mirror.json`（记录 `size` 和 `sha256`）；收到 `reset` 时写一个临时文件，再原子替换。
-  - 镜像不在 `/api/files` 白名单里。
-  - 服务器连不上时，最多等 `HISTORY_READ_WAIT_MS`，然后返回已有镜像并带上 `offline: true`。
+  - 实现 `WorkerSessionRegistry`；
+  - 每台服务器的 `list` 刷新同一时间只跑一个，最小间隔 `LIST_REFRESH_MS`，由 `/api/sessions` 和 running 通道的轮询触发；
+  - 版本信息来自 `probe`，可以缓存更久；版本过旧时标记 `workerOutdated`；
+  - 刷新失败只标记 `offline`，**不能**把任务当作已结束，否则会误发完成通知；
+  - 发现某个任务从运行中变为终态、而当时没有代理在跟踪时，同步一次它的镜像，并发出变化通知。
+- **`lib/worker-session-mirror.ts`**：
+  - 同一会话的同步串行执行，只追加写入，每次追加后原子写 `mirror.json`；收到 `reset` 时先写临时文件再原子替换；
+  - 镜像只发布完整的 JSONL 行；
+  - 大小没变就跳过（`list` 里的 `sessionBytes` 和本地一样时，不发起 SSH）；
+  - `waitMs` 到了就先返回已有镜像，并标记 `offline: true`；
+  - 零字节的镜像**不能**交给 SDK 打开，因为 SDK 会自己写一个新的会话头进去；读取方要直接返回空对话。
 - **`lib/worker-session-proxy.ts`**：
-  - 每个会话一个单例，挂在 `globalThis`（原因同 `__piSessions`）。
-  - 有页面在看时保持一条 `workerFollow`；最后一个页面离开 `PROXY_IDLE_CLOSE_MS` 后关闭连接，服务器上的任务照常继续。
-  - 用 `lib/agent-event-log.ts` 给事件编号，供页面续传；用 `lib/streaming-message.ts` 的同一套归并逻辑维护 `streamingMessage`，这样中途打开的页面也能看到完整的进行中消息。
-  - 收到新的 `runKey` 就换一个 epoch。断线后带 `runKey + afterSeq` 重连，退避重试；连续失败时把会话标记为离线，但保留已有内容。
-  - 收到 `end` 帧后：先同步镜像，再更新运行状态；如果这一轮没有发过 `agent_settled`，就补发一条，让页面照常执行一轮结束后的刷新。
-  - `runState()` 由 header 和 `end` 帧推出：`starting`/`running` 时 `isRunning`、`isAgentRunActive` 为真。
-- **入口分发**（`workerSessionRef` 必须先于 `getRpcSession`、`resolveSessionPath`、`startRpcSession` 调用）：
-  - `GET /api/sessions` 合并 `listWorkerSessions()`；
-  - `GET /api/sessions/[id]` 先同步镜像，再按本地流程解析，响应里加上 `worker` 和 `offline`；
-  - `GET` 和 `POST /api/agent/[id]`；
-  - `GET /api/agent/[id]/events`；
-  - `app/api/sessions/[id]/*` 的其余子路由（`context`、`fork`、`entries`、`export`、`state`、`reference`、`auto-name`、`chat-access`、`continue-in-project`）以及删除操作，对 Worker 会话一律返回 409 和 `code: "worker_session"`。
-- **本机限制**：所有 Worker 会话入口都要求 `isLocalRequest(req)`，带中继标记的请求一律 403，读取也一样。
-- **`prompt` 的约束**：只在空闲时接受，运行中返回 409（P2 不支持插话和排队）；图片用 `validSendImages` 校验；`requestId` 用请求体里合法的 UUID，没有就新生成一个。
+  - 每个会话一个单例，挂在 `globalThis`；
+  - 只在有页面观看、并且这一轮正在进行时保持一条 `follow`；最后一个页面离开 `PROXY_IDLE_CLOSE_MS` 后关闭，服务器上的任务照常继续；
+  - 用 `lib/streaming-message.ts` 的 `streamReducer` 维护 `streamingMessage`，注意保留流式工具参数里的原始输入；
+  - 按第 1 节维护可见水位和一轮结束的事件；
+  - 断线后带 `runKey + afterSeq` 重连，指数退避，上限 30 秒；
+  - `runState()` 由 header 和 `end` 帧推出；`send()` 见下面「发送」一条。
+- **入口**：每个入口先调用 `parseWorkerSessionId(id)`，命中后要求 `isLocalRequest(req)`（中继请求一律 403），然后：
+  - **分发**（只读或经过代理）：
+    - `GET /api/sessions` 合并 `listWorkerSessions()`；
+    - `GET /api/sessions/[id]`：运行中的会话先 `proxy.ready()`，再把镜像同步到可见水位，只解析到水位为止；非运行中的会话同步后解析完整镜像。用 `openSessionManager` 走原有的解析代码，响应里的 `info.id`、`cwd` 覆盖为桌面端的身份，镜像会话头里的 `cwd` 不能用于本机的任何文件系统或 git 操作；
+    - `GET /api/sessions/[id]/state`、`/context`（只读当前分支和分页）、`/entries`（按需加载工具图片和思考内容）；
+    - `GET` 和 `POST /api/agent/[id]`、`/api/agent/[id]/events`、`/api/agent/[id]/lease`（返回代理的活动状态）；
+    - `GET /api/agent/running` 和 `/api/agent/running/events` 合并 `runningWorkerSessionIds()`，并订阅 `onWorkerSessionsChanged`。
+  - **拒绝**（409，`code: "worker_session"`）：
+    - `PATCH /api/sessions/[id]`（重命名、可写打开）、单个删除和批量删除（`app/api/sessions/delete`、`lib/session-delete.ts`，包括递归目标）；
+    - `fork`、`export`、`reference`、`auto-name`、`chat-access`、`continue-in-project`；
+    - `/api/agent/[id]/bash-output`、`/api/chat-folder/reveal`；
+    - 旧 Debian 的 `/api/cloud/sessions`（两种会话严格分开）。
+  - **跳过**：`/api/sessions/stats`、作品扫描（`app/api/artifacts/item`）、文件授权（`app/api/files/[...path]`）不得因为 Worker 历史而授权任何本地路径。
+  - **路径防线**：`lib/session-reader.ts` 的路径缓存和解析、`lib/session-replacement.ts` 的 `switchSession`、`lib/rpc-manager.ts` 的 `startRpcSession` 与工具设置、聊天解锁、`lib/subagent-runtime.ts` 的按路径恢复，都拒绝 `pi-web/cloud` 下的真实路径。`lib/cloud-cwd.ts` 的 `isCloudCwd()` 也覆盖 `pi-web/cloud`，这样新建本地会话、终端、文件索引、`cwd/validate` 会自动拒绝 Worker 项目目录。
+- **发送**：
+  - `prompt` 只在空闲时接受；运行中、请求无效、Worker 明确拒绝时，返回 `{code:"prompt_rejected", accepted:false}`，页面据此恢复草稿（`lib/agent-client.ts`）；
+  - 图片用 `validSendImages` 校验；
+  - `requestId`：用请求体里的合法 UUID，没有就由代理在**这次用户提交**里生成一次，结果不明时重试复用同一个；
+  - `abort` 转成 `stop`；`get_state` 由代理合成；其余命令返回 409。
 
 ### 4. 界面
 
-- **侧栏**：按 `cwd`（即 Worker 项目）分组，组名显示「`owner/repo` · 服务器名」，带云朵标记，`isWorkerProjectCwdHint()` 与 `isCloudWorkspaceHint()` 同样用来屏蔽本地项目菜单。Worker 会话行隐藏分叉、侧聊、文件、终端、重命名、删除；离线时显示离线标记；运行中照常显示转圈。
+- **侧栏**：
+  - 按 `cwd`（Worker 项目目录）分组，组名为「`owner/repo` · 服务器名」，带云朵图标；
+  - `isWorkerProjectCwdHint()` 或 `source === "worker"` 时，屏蔽本地项目菜单；
+  - Worker 会话行隐藏分叉、侧聊、文件、终端、重命名、删除；
+  - 离线时显示离线标记；版本过旧时显示「需要更新 Worker」；
+  - 运行中照常转圈（状态来自 running 通道）。
 - **聊天页**：复用 `ChatWindow`。
-  - 输入框：模型显示为任务模型且不可切换；隐藏工具预设和 `!命令`；可以贴图（超限时提示）；运行中只能停止，不能发送，提示「云端任务运行中，完成后可继续追问」。
-  - 顶部状态条：显示「服务器 · 仓库 · 分支 · 状态」，按钮「改动与 PR」「成果」在右侧面板打开现有的 `WorkerTaskDetail`（审查改动、PR、合并、成果都沿用 P1 的界面）。
-  - 离线时整页只读，显示「无法连接服务器，已切换为离线查看。」（P1 已有这条文案）。
-- **新建**：在新会话里选「云开发 · 独立 Worker」并发送后，直接进入这个会话的聊天页，不再停在 Worker 面板。
-- **Worker 低于 0.3.0**：行内提示「请在设置 → 开发服务器部署 Worker 0.3.0」，点开仍是 P1 的面板。
-- 中英文案、动效规范（`prefers-reduced-motion`）、`.app-menu` 菜单一致性照常遵守。
+  - 输入框：
+    - 模型固定为任务模型，不能切换；
+    - 不提供本地会话引用和文件展开、文件附件、`@`、`!` 命令、队列、侧聊、工具预设；
+    - 可以贴图，前端按常量提示上限；
+    - **运行中无论输入框里有没有草稿，都能停止**；运行中不能发送，提示「云端任务运行中，完成后可继续追问」。
+  - 顶部状态条 `WorkerSessionBar`：显示「服务器 · 仓库 · 分支 · 状态」，按钮「改动与 PR」「成果」在右侧面板打开 `WorkerTaskDetail`。在这里打开时，它的状态取自会话，不再自己每 2 秒轮询；它原有的追问入口隐藏，追问统一走聊天输入框。
+  - 离线时只读，沿用 P1 的离线提示。
+- **新建**：在「云开发 · 独立 Worker」里启动任务后，直接进入这个会话（id 用 `workerSessionId()`）。
+- **版本过旧**：低于 0.3.0 时提示去「设置 → 开发服务器」部署，点开仍是 P1 的面板。
+- 中英文案、非线性动效（遵守 `prefers-reduced-motion`）、`.app-menu` 照常遵守。
 
 ### 5. 不在 P2 范围内
 
-运行中插话或排队；切换模型；分支导航和分叉；手动压缩；Worker 上的 `/swarm`；删除云端任务；持久环境（P3）。
+运行中插话或排队、切换模型、分支导航和分叉、手动压缩、Worker 上的 `/swarm`、删除云端任务、持久环境（P3）。
+
+对话内容（包括工具输出和模型返回的错误）按原样显示。这是用户自己服务器上的内容，和 Codex、Claude 的远程会话做法一致。P1 的「只返回固定文案」规则仍然只针对 RPC 错误。
 
 ### 6. P2 验收
 
-- Worker 单测：事件编号连续，超大事件记为 gap，日志写满后跳过可丢弃事件；`history` 的分块、尾部校验和 `reset`；`follow` 的补发、心跳、`end`、子进程已死；图片请求的上下限。
+- Worker 单测：
+  - 事件编号、`bytes` 在追加之后才记录（用真实 SDK 加 faux 模型验证）、gap、日志写满；
+  - 快照与 `seq` 一致；
+  - `history` 的分块、尾部哈希、`reset`、链接被拒绝；
+  - `follow` 的补发、心跳、`end`、子进程已死、半行、对端断开；
+  - 图片的上下限，以及一轮结束后删除图片数据。
 - 契约测试：`lib/worker-chat.contract.test.mjs`。
-- 集成测试（照 `lib/cloud-delivery.integration.test.mjs`，用本机 `node` 代替 ssh 运行真实的 `worker/main.mjs`；模型用 pi-ai 的 faux）：
-  - 发送 → 实时事件 → 镜像 → 用 `/api/sessions/[id]` 读出完整对话；
-  - 中途断开 `follow` 后带 `afterSeq` 续上，事件不重不漏；
-  - 关掉桌面端的代理（模拟退出 Pi）后，任务在“服务器”上跑完，重新打开能看到完整对话；
-  - 停止；带图追问。
-- 浏览器 e2e（`e2e/worker-chat.mjs`，用模拟接口）：侧栏分组、打开会话、实时输出、刷新后不重复、停止、离线只读、Worker 版本过旧的提示；截图覆盖桌面和 400px 窄窗口、深浅两种主题，并逐张查看。
-- 真机验收（需要用户同意部署 0.3.0，并由用户在普通终端启动）：在手机上新建会话 → 实时看到过程 → 关掉 Pi → 等任务完成 → 打开 Pi，完整显示且没有重复 → 带图追问 → 停止。
+- 集成测试：用本机 `node` 代替 ssh，运行真实的 `worker/main.mjs` 和 faux 模型，接**真实的代理和路由**。要覆盖：
+  - 在消息落盘之前和之后、工具执行中、两轮之间断开 `follow`；
+  - 桌面端重启时任务已结束；第一轮还没有会话文件；旧轮次的 `end` 迟到；镜像同步超过 3 秒；
+  - 超过 50 条历史（分页）；超大图片；日志缺口；失败的终态；停止后不播放完成音；
+  - 多个页面同时打开、页面隐藏后恢复、没有代理跟踪时任务结束，完成通知恰好一次；
+  - 中继请求、批量删除、按路径切换会话，都不会触发本地启动或写入。
+  以上每一条都要断言没有重复消息、没有缺失消息，并且 `startRpcSession` 从未被调用。
+- 浏览器 e2e（`e2e/worker-chat.mjs`）：侧栏分组、打开、实时输出、刷新后不重复、停止、离线只读、版本过旧；截图覆盖桌面和 400px 窄窗口、深浅两种主题，并逐张查看。
+- 真机验收（需要用户同意部署 0.3.0，由用户在普通终端启动）：新建会话 → 实时看到过程 → 关掉 Pi → 任务完成 → 打开 Pi，完整显示且不重复 → 带图追问 → 停止。
 
 ## 后续阶段（只定方向，具体约定到时补充）
 
