@@ -131,7 +131,9 @@ export async function workerAgent(req: Request, id: string,
         { headers: { "Cache-Control": "no-store" } });
     }
     const { type, message = "", images, requestId } = body;
-    if (prompt && (row.offline || active(row, proxy) || typeof message !== "string" ||
+    // Running is the Worker's call (via the proxy): the cached row and the proxy's
+    // own flag lag behind a run that ended unwatched (real phone, 2026-12-18).
+    if (prompt && (row.offline || typeof message !== "string" ||
       !validSendImages(images) || (!message.trim() && !images?.length))) return rejected();
     const result = await proxy.send(prompt ? {
       type, message, ...(images ? { images } : {}), ...(isUuid(requestId) ? { requestId } : {}),

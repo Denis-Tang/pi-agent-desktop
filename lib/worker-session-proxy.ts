@@ -260,7 +260,10 @@ class ProxySession implements WorkerSessionProxy {
       return {};
     }
     if (type !== "prompt") throw Object.assign(Error("Unsupported worker command"), { status: 409, code: "worker_session" });
-    if (this.isRunning() || row?.workerOutdated || command.streamingBehavior !== undefined ||
+    // The Worker decides whether its task is still running (it refuses a send
+    // while a run is active). Our `active` can lag: a turn nobody followed, or an
+    // end frame still syncing the mirror. Found on the real phone, 2026-12-18.
+    if (this.admitting || row?.workerOutdated || command.streamingBehavior !== undefined ||
       typeof message !== "string" || Buffer.byteLength(message) > 256 * 1024 || !validSendImages(images)
       || (!message.trim() && !(Array.isArray(images) && images.length))) throw rejected();
 
@@ -273,6 +276,9 @@ class ProxySession implements WorkerSessionProxy {
       const result = await workerSSH(server.sshHost, req).catch(() => workerSSH(server.sshHost, req))
         .catch(() => { throw Error("Worker submission unconfirmed"); });
       if (result.id !== req.id) throw rejected();
+      // Accepted, so the previous run is over. Drop a follow still on it: its
+      // late end frame must not settle the run that starts now.
+      this.close();
       this.active = true;
       this.previousRun = this.expected;
       this.expected = isUuid(result.runKey) ? result.runKey : undefined;
