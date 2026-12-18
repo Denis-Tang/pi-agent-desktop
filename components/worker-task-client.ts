@@ -64,24 +64,34 @@ export async function cachedWorkerTasks(serverId: string, signal: AbortSignal): 
   return Array.isArray(data?.tasks) ? data.tasks.map((task: unknown) => record(task) && { ...task, output: "" }).filter(isTask) : [];
 }
 
-export class WorkerResponseError extends Error {}
+export class WorkerResponseError extends Error {
+  constructor(message: string, readonly transport?: keyof Actions) { super(message); }
+}
 
 export async function requestWorker<A extends keyof Actions>(serverId: string, action: A, fields: Actions[A][0], signal: AbortSignal): Promise<Actions[A][1]> {
+  const transportFailed = (): never => {
+    // Leaving the panel cancels the caller's signal. Only a timeout or lost connection is a failure.
+    signal.throwIfAborted();
+    throw new WorkerResponseError("", action);
+  };
   const response = await fetch("/api/cloud/worker", {
     method: "POST", cache: "no-store", headers: { "x-pi-cloud": "status", "Content-Type": "application/json" },
     body: JSON.stringify({ serverId, action, ...fields }), signal: AbortSignal.any([signal, AbortSignal.timeout(65_000)]),
-  });
-  const data: unknown = await response.json().catch(() => null);
+  }).catch(transportFailed);
+  const data: unknown = await response.json().catch(error => error instanceof SyntaxError ? null : transportFailed());
   signal.throwIfAborted();
   if (!response.ok || !validResult(action, data, fields)) {
-    throw new WorkerResponseError(!response.ok && record(data) && text(data.error) ? data.error : "");
+    const message = !response.ok && record(data) && text(data.error) ? data.error : "";
+    throw new WorkerResponseError(message, response.status === 502 || response.status === 503 ? action : undefined);
   }
   return data as Actions[A][1];
 }
 
 export function workerErrorDetail(error: unknown) {
-  return error instanceof WorkerResponseError ? error.message : "";
+  if (error instanceof WorkerResponseError && error.transport) return { transport: error.transport };
+  return { message: error instanceof WorkerResponseError ? error.message : "" };
 }
+export type WorkerError = ReturnType<typeof workerErrorDetail>;
 
 // Only explicit standalone commands may dispatch a merge. A recognizable merge
 // instruction with extra arguments or in a larger prompt is never sent to Pi.
