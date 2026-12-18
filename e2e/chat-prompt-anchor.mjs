@@ -20,6 +20,10 @@ function callback(name) {
   return result;
 }
 const callbacks = { anchor: callback("scrollUserMsgToTop"), tail: callback("scrollToBottom") };
+// The callbacks call the real reduced-motion helpers from hooks/motion.ts; load
+// that module's own code into the page rather than a stand-in.
+const motion = ts.transpileModule((await readFile(new URL("../hooks/motion.ts", import.meta.url), "utf8")).replace(/^export /gm, ""),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText + "\nreturn { motionScrollBehavior, prefersReducedMotion };";
 const browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : undefined, headless: true });
 try {
   for (const width of [1280, 390, 320]) {
@@ -30,12 +34,14 @@ try {
       #scroll { height: 600px; overflow-y: scroll; overflow-anchor: none }
       #history { height: 600px } #user { height: 64px }
     </style><header>Title bar</header><div id="scroll"><div id="history"></div><div id="user">Sent message</div><div id="reply"></div><div id="anchor"></div><div id="composer"></div></div>`);
-    await page.evaluate(({ callbacks, calculate }) => {
+    await page.evaluate(({ callbacks, calculate, motion }) => {
+      const { motionScrollBehavior } = new Function(motion)();
       const container = document.querySelector("#scroll");
       const el = document.querySelector("#user");
       const context = {
         scrollContainerRef: { current: container }, lastUserMsgRef: { current: el },
         liveFollowFrameRef: { current: null }, isNearBottomRef: { current: true }, previousScrollTopRef: { current: 0 },
+        motionScrollBehavior,
       };
       const load = code => new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
       const anchor = load(callbacks.anchor), tail = load(callbacks.tail), spacerHeight = load(`(${calculate})`);
@@ -51,7 +57,7 @@ try {
           if (Math.abs(top - 16) > 1) throw new Error(`Sent message hidden: inset=${inset}, reply=${replyHeight}, top=${top}`);
         }
       }
-    }, { callbacks, calculate: getPromptAnchorSpacerHeight.toString() });
+    }, { callbacks, calculate: getPromptAnchorSpacerHeight.toString(), motion });
     console.log(`${width}px: sent message stays 16px below title bar during initial streaming and composer resizing`);
     await page.close();
   }
