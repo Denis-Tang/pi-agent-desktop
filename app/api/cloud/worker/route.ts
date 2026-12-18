@@ -1,14 +1,16 @@
 import { isCloudRequest } from "@/lib/cloud-picker";
 import { readServers } from "@/lib/cloud-servers";
 import { hasJsonContentType } from "@/lib/request-security";
-import { HostIssue, validWorkerRequest, workerSSH } from "@/lib/worker-ssh";
-import { MAX_SEND_IMAGES_TOTAL_BYTES, validSendImages } from "@/lib/worker-chat";
+import { HostIssue, isProjectAction, validWorkerRequest, workerSSH } from "@/lib/worker-ssh";
+import { MIN_PROJECT_WORKER_VERSION } from "@/lib/worker-projects";
+import { compareVersions, MAX_SEND_IMAGES_TOTAL_BYTES, validSendImages } from "@/lib/worker-chat";
 
 const reply = (value: unknown, status: number) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 
 export async function POST(req: Request) {
   if (!isCloudRequest(req)) return reply({ error: "Local access required" }, 403);
   if (!hasJsonContentType(req)) return reply({ error: "Expected JSON" }, 415);
+  // Also covers a full 16 KiB projectSet script with JSON escaping.
   const limit = 512 * 1024;
   const max = Math.ceil(MAX_SEND_IMAGES_TOTAL_BYTES / 3) * 4 + 1024 * 1024;
   const declared = Number(req.headers.get("content-length"));
@@ -40,7 +42,15 @@ export async function POST(req: Request) {
   try {
     const server = (await readServers()).servers.find(s => s.id === body.serverId && s.enabled);
     if (!server) return reply({ error: "Enable and save the server first" }, 404);
+    const project = isProjectAction(body.action);
+    if (project) {
+      const { version } = await workerSSH(server.sshHost, { action: "probe", serverId: server.id }, req.signal);
+      if (typeof version !== "string" || compareVersions(version, MIN_PROJECT_WORKER_VERSION) < 0) {
+        return reply({ code: "worker_outdated", error: "Update Worker to " + MIN_PROJECT_WORKER_VERSION }, 409);
+      }
+    }
     const result = await workerSSH(server.sshHost, body, req.signal);
+    if (project && "error" in result) return reply({ error: "Worker project operation failed." }, 409);
     return reply(result, result.error && !result.id ? 409 : 200);
   } catch (error) {
     if (error instanceof HostIssue) return reply({ error: error.message, sshIssue: error.issue }, 502);
