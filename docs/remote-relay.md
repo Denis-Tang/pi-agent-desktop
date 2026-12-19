@@ -110,8 +110,8 @@ the key is kept as raw bytes. Requires X25519 in WebCrypto: iOS 17 / Chrome 133.
 - Tunneled requests reach Next from 127.0.0.1, so the connector marks them: it strips any
   client-supplied `x-pi-relay-*` headers and adds the device id plus a per-process secret
   (as with the desktop token). `proxy.ts` treats a valid mark as an authenticated **remote**
-  request: `isLocalRequest()` is false (no remote-access or chat-unlock changes), native
-  dialog routes stay refused.
+  request. `isLocalRequest()` is false, so remote-access changes and native dialogs
+  stay refused. Standalone chats retain the same agent tools as on the desktop.
 - `PwaRegistration` must not register `/sw.js` inside the tunnel (it would replace the
   tunnel worker on E): skip when the page is framed.
 - Push: the app's existing subscribe flow runs inside the iframe against the tunnel

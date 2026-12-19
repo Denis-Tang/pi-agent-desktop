@@ -1010,7 +1010,7 @@ test("a missing workspace replaces the model error and disables Send", () => {
   assert.match(source, /disabled=\{!showStop && \(!canSend/);
 });
 
-test("chat-only composer keeps shell, file and session mentions out of the input", () => {
+test("chat composer offers shell mode only outside legacy chats and keeps project mentions off", () => {
   const html = renderWithI18n(
     React.createElement(ChatInput, {
       onSend() {},
@@ -1028,16 +1028,17 @@ test("chat-only composer keeps shell, file and session mentions out of the input
   assert.match(html, /Chat · \/ commands · images &amp; text files/);
   assert.doesNotMatch(html, /@ files/);
   assert.doesNotMatch(html, /# sessions/);
-  assert.doesNotMatch(html, />Shell</);
+  assert.match(html, /Can run commands and read or change files/);
 
   const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /const bashMode = !remoteTask && !remoteStart && !chatOnly && attachedImages\.length === 0/);
+  assert.match(source, /const bashMode = !remoteTask && !remoteStart && !legacyChat && attachedImages\.length === 0 && attachedFiles\.length === 0/);
   assert.match(source, /if \(chatOnly \|\| remoteTask \|\| !cwd\) \{\s*setAtQuery\(null\)/);
   assert.match(source, /useSessionMentionPalette\(\{ cwd: chatOnly \|\| remoteTask \? null : cwd/);
-  // The chat's rows (what it can do, its folder, the computer switch) come from ChatAccessRows.
-  assert.match(source, /\{chatOnly && \([\s\S]*?<ChatAccessRows[\s\S]*?access=\{chatAccess\}/);
+  assert.match(source, /const legacyChat = chatOnly && chatFolder === null/);
+  assert.match(source, /\{chatOnly && \([\s\S]*?<ChatAccessRows folder=\{chatFolder\}/);
   const rows = readFileSync(new URL("./ChatAccessRows.tsx", import.meta.url), "utf8");
-  assert.match(rows, /t\("chat\.chatOnlyDescription"\)/);
+  assert.match(rows, /revealItemInDirNative\(folder\.cwd\)/);
+  assert.match(rows, /fetch\("\/api\/chat-folder\/reveal"[\s\S]*?sessionId: folder\.id/);
 });
 
 test("only the chat composer offers saving a default model or reasoning level", () => {

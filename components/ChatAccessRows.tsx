@@ -1,29 +1,36 @@
 "use client";
 
 import { useI18n } from "@/hooks/useI18n";
-import type { ChatAccessControls } from "@/hooks/useChatAccess";
+import { useState } from "react";
+import { revealItemInDirNative } from "@/lib/desktop-native";
+import { isTauriDesktop } from "@/lib/desktop-updater";
 
-/**
- * The chat rows of the composer's run menu: what this chat can do now, where its files are,
- * and the switch that lets it use the computer. A legacy chat (no folder) shows only the
- * description. The switch asks the parent, which holds the confirmation.
- */
-export function ChatAccessRows({
-  access,
-  onToggleUnlocked,
-}: {
-  access: ChatAccessControls | null;
-  onToggleUnlocked: (nextUnlocked: boolean) => void;
-}) {
+export function ChatAccessRows({ folder }: { folder?: { id: string; cwd: string } | null }) {
   const { t } = useI18n();
-  const folder = access?.state.folder ?? null;
-  const unlocked = access?.state.unlocked ?? false;
-  // No answer yet means a chat that is about to start (every new chat gets a folder) or one
-  // whose state is still loading; only the server's answer marks a legacy chat.
-  const legacy = access !== null && access.state.folder === null;
-  const description = unlocked
-    ? t("chat.chatUnlockedDescription")
-    : legacy ? t("chat.chatOnlyDescription") : t("chat.chatFolderDescription");
+  const [error, setError] = useState<string | null>(null);
+  const description = t(folder === null ? "chat.chatOnlyDescription" : "chat.chatFolderDescription");
+
+  async function reveal() {
+    if (!folder) return;
+    setError(null);
+    try {
+      if (isTauriDesktop()) {
+        await revealItemInDirNative(folder.cwd);
+        return;
+      }
+      const res = await fetch("/api/chat-folder/reveal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: folder.id }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({})) as { error?: string };
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   return (
     <>
@@ -34,7 +41,7 @@ export function ChatAccessRows({
         data-active="true"
         title={description}
       >
-        <span style={{ flex: 1 }}>{unlocked ? t("chat.chatUnlocked") : t("chat.chatWorkspace")}</span>
+        <span style={{ flex: 1 }}>{t("chat.chatWorkspace")}</span>
         <span style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)", marginLeft: 8, whiteSpace: "normal", maxWidth: 260 }}>
           {description}
         </span>
@@ -44,32 +51,15 @@ export function ChatAccessRows({
           type="button"
           className="composer-menu-row"
           role="menuitem"
-          onClick={() => void access?.reveal()}
-          title={folder}
+          onClick={() => void reveal()}
+          title={folder.cwd}
         >
           <span style={{ flex: 1 }}>{t("chat.chatFolderReveal")}</span>
         </button>
       )}
-      {access?.state.available && (
-        <button
-          type="button"
-          className="composer-menu-row"
-          role="menuitemcheckbox"
-          aria-checked={unlocked}
-          disabled={access.busy}
-          onClick={() => onToggleUnlocked(!unlocked)}
-        >
-          <span style={{ flex: 1 }}>{t("chat.chatUnlockToggle")}</span>
-          <span
-            className="chat-access-switch"
-            data-on={unlocked || undefined}
-            aria-hidden="true"
-          />
-        </button>
-      )}
-      {access?.error && (
+      {error && (
         <div role="alert" style={{ padding: "4px 9px", fontSize: "var(--fs-micro)", color: "var(--danger)", whiteSpace: "normal", maxWidth: 320 }}>
-          {access.error}
+          {error}
         </div>
       )}
     </>

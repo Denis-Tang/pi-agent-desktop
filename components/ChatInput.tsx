@@ -61,7 +61,6 @@ import {
 import { SessionMentionMenu } from "./SessionMentionMenu";
 import { SessionAutomationMenu } from "./SessionAutomationMenu";
 import { ChatAccessRows } from "./ChatAccessRows";
-import type { ChatAccessControls } from "@/hooks/useChatAccess";
 import { ComposerProjectChip, getProjectLabel } from "./ComposerProjectChip";
 import { ComposerOutbox, type ComposerQueueAction } from "./ComposerOutbox";
 import { useSessionMentionPalette } from "@/hooks/useSessionMentionPalette";
@@ -173,16 +172,14 @@ interface Props {
   draftKey?: string;
   /** Session working directory — enables the @ file autocomplete menu */
   cwd?: string | null;
-  /** The hidden model-only chat workspace: images only, no file/shell mentions. */
+  /** Non-project chat. File and session mentions stay project-only. */
   chatOnly?: boolean;
   /** Existing remote task: text and images only, without local shell, files or reference expansion. */
   remoteTask?: boolean;
   /** First prompt on a remote target. The cloud POST owns admission and clears the draft only on success. */
   remoteStart?: { controls: ReactNode; blocked: boolean; sending: boolean; sendLabel: string };
-  /** A chat's folder and computer access (null while unknown or for a legacy chat). */
-  chatAccess?: ChatAccessControls | null;
-  /** The user flipped "let this chat use my computer"; the parent confirms and applies it. */
-  onToggleChatUnlocked?: (nextUnlocked: boolean) => void;
+  /** Server-owned chat folder, null for legacy, undefined before the session exists. */
+  chatFolder?: { id: string; cwd: string } | null;
   /** Project root shown in the composer so the session context is always visible. */
   projectPath?: string | null;
   /** Open the project chooser and switch the active project. */
@@ -857,8 +854,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   chatOnly = false,
   remoteTask = false,
   remoteStart,
-  chatAccess = null,
-  onToggleChatUnlocked,
+  chatFolder,
   projectPath,
   onSelectProject,
   projectOptions = [],
@@ -926,7 +922,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   attachedFilesRef.current = attachedFiles;
   const projectLabel = getProjectLabel(projectPath, projectOptions);
   const trimmedValue = value.trimStart();
-  const bashMode = !remoteTask && !remoteStart && !chatOnly && attachedImages.length === 0 && attachedFiles.length === 0 && trimmedValue.startsWith("!");
+  const legacyChat = chatOnly && chatFolder === null;
+  const bashMode = !remoteTask && !remoteStart && !legacyChat && attachedImages.length === 0 && attachedFiles.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
@@ -2326,10 +2323,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     return thinkingLevelMap[lvl] ?? lvl;
   })();
   const rawToolPresetLabel = Object.entries(TOOL_PRESET_MAP).find(([, v]) => v === (toolPreset ?? "configured"))?.[0] ?? "configured";
-  // A chat (no folder) and the "Chat only" tool preset of a project are different things.
-  const chatUnlocked = chatOnly && Boolean(chatAccess?.state.unlocked);
   const toolPresetLabel = chatOnly
-    ? t(chatUnlocked ? "chat.chatUnlocked" : "chat.chatWorkspace")
+    ? t("chat.chatWorkspace")
     : t(`chat.toolPresetName.${rawToolPresetLabel}`);
   // One chip for reasoning + tools: the level always, the preset only when it
   // departs from settings.json ("configured" is the unremarkable default).
@@ -2339,8 +2334,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const canCompactNow = Boolean(onCompact && !isStreaming && !isCompacting);
   const runSettingsLabel = [
     onThinkingLevelChange ? thinkingDisplayLabel : null,
-    chatOnly ? t(chatUnlocked ? "chat.chatUnlocked" : "chat.chatWorkspace") : null,
-    !onThinkingLevelChange && chatOnly ? toolPresetLabel : null,
+    chatOnly ? toolPresetLabel : null,
   ].filter(Boolean).join(" · ");
   const runSettingsTitle = [
     onThinkingLevelChange
@@ -2349,9 +2343,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         : t("chat.changeReasoning", { level: thinkingDisplayLabel }))
       : null,
     chatOnly
-      ? chatUnlocked
-        ? `${t("chat.chatUnlocked")}: ${t("chat.chatUnlockedDescription")}`
-        : `${t("chat.chatWorkspace")}: ${t(chatAccess && !chatAccess.state.folder ? "chat.chatOnlyDescription" : "chat.chatFolderDescription")}`
+      ? `${toolPresetLabel}: ${t(legacyChat ? "chat.chatOnlyDescription" : "chat.chatFolderDescription")}`
       : null,
     onToolPresetChange ? t("chat.changeToolPreset") + `: ${toolPresetLabel}` : null,
   ].filter(Boolean).join(" · ");
@@ -3357,13 +3349,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                         <div className="composer-menu-heading" data-separated={onThinkingLevelChange ? true : undefined}>
                           {t("chat.toolsHeading")}
                         </div>
-                        <ChatAccessRows
-                          access={chatAccess}
-                          onToggleUnlocked={(next) => {
-                            setThinkingDropdownOpen(false);
-                            onToggleChatUnlocked?.(next);
-                          }}
-                        />
+                        <ChatAccessRows folder={chatFolder} />
                       </>
                     )}
                     </div>

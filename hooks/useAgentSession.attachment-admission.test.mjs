@@ -17,7 +17,7 @@ const js = ts.transpileModule(`${prefix}
   return { route: "prompt", message, images, isSlashCommandPrompt };
 }); return handleSend;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-function harness(chatWorkspace = false) {
+function harness(kind = "project") {
   const shell = [], restored = [], notices = [];
   const env = {
     useCallback: (fn) => fn,
@@ -25,7 +25,7 @@ function harness(chatWorkspace = false) {
     branchSummaryHolds: () => false, branchSummarySessionIdRef: { current: null },
     sessionIdRef: { current: "session" }, editEntryId: null,
     restoreSubmission: (...args) => restored.push(args), composerDraftKey: "draft",
-    splitAttachedFiles, chatWorkspace, addNotice: (notice) => notices.push(notice), t: (key) => key,
+    splitAttachedFiles, legacyChat: kind === "legacy", addNotice: (notice) => notices.push(notice), t: (key) => key,
     executeBashRef: { current: async (...args) => shell.push(args) },
   };
   const send = new Function(...Object.keys(env), js)(...Object.values(env));
@@ -33,9 +33,9 @@ function harness(chatWorkspace = false) {
 }
 
 test("text attachments keep ! and !! prompts out of the shell in projects and chats", async () => {
-  for (const chatWorkspace of [false, true]) {
+  for (const kind of ["project", "folder", "legacy"]) {
     for (const text of ["!echo test", "!!echo test", "/session", ""]) {
-      const h = harness(chatWorkspace);
+      const h = harness(kind);
       const message = composeMessageWithAttachedFiles(text, [{ name: "Pasted text.txt", text: "payload\n!echo must-not-run" }]);
       const result = await h.send(message);
       assert.equal(result.route, "prompt");
@@ -49,19 +49,23 @@ test("text attachments keep ! and !! prompts out of the shell in projects and ch
 });
 
 test("plain shell, excluded shell and slash behavior is preserved without attachments", async () => {
-  const h = harness();
-  await h.send("!echo test");
-  await h.send("!!echo hidden");
-  assert.deepEqual(h.shell, [["echo test", false], ["echo hidden", true]]);
-  assert.equal((await h.send("/session")).isSlashCommandPrompt, true);
-  const chat = harness(true);
+  for (const kind of ["project", "folder"]) {
+    const h = harness(kind);
+    await h.send("!echo test");
+    await h.send("!!echo hidden");
+    assert.deepEqual(h.shell, [["echo test", false], ["echo hidden", true]]);
+    assert.equal((await h.send("/session")).isSlashCommandPrompt, true);
+  }
+  const chat = harness("legacy");
   await chat.send("!echo test");
+  await chat.send("!!echo hidden");
   assert.deepEqual(chat.shell, []);
+  assert.equal(chat.restored.length, 2);
   assert.equal(chat.notices[0].message, "chat.chatOnlyNoShell");
 });
 
 test("image attachments and malformed attachment markers retain existing admission", async () => {
-  const h = harness();
+  const h = harness("folder");
   const images = [{ data: "aGVsbG8=", mimeType: "image/png" }];
   const result = await h.send("!describe", images);
   assert.equal(result.route, "prompt");
@@ -69,4 +73,13 @@ test("image attachments and malformed attachment markers retain existing admissi
   assert.deepEqual(h.shell, []);
   await h.send('!echo literal <attached_file name="not-closed.txt">');
   assert.equal(h.shell.length, 1, "an incomplete marker is not a real attachment");
+});
+
+test("the new chat and its promoted session keep server-provided folder identity", () => {
+  assert.match(source, /const legacyChat = chatWorkspace && !isNew && !session\?\.chatFolder/);
+  assert.match(source, /newChatFolderRef\.current = result\.chatFolderCwd/);
+  assert.match(source, /cwd: newChatFolderRef\.current \?\? newSessionCwd,\s*\.\.\.\(newChatFolderRef\.current \? \{ chatFolder: true \}/);
+  const execute = source.slice(source.indexOf("  const executeBash = useCallback"), source.indexOf("  executeBashRef.current = executeBash"));
+  assert.match(execute, /sendAgentCommand\(sid, \{\s*type: "bash"/);
+  assert.doesNotMatch(execute, /if \(chatWorkspace\)/);
 });

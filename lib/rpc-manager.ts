@@ -110,7 +110,7 @@ import {
   isChatRootPath,
   isChatWorkspacePath,
 } from "./chat-workspace";
-import { appendChatUnlock, readChatUnlocked } from "./chat-unlock";
+import { PRESET_FULL } from "./tool-presets";
 import { saveAttachedFilesToFolder } from "./chat-attachment-files";
 import { splitAttachedFiles } from "./chat-attachments";
 import { deriveSessionPolicy, type SessionPolicy } from "./session-policy";
@@ -118,9 +118,9 @@ import { chatInstructionsSection, readChatSettings, resolveChatStartDefaults } f
 import { ChatFileGrants, isNetworkExposedServer } from "./chat-file-access";
 import { createChatDownloadsExtension } from "./chat-downloads-tool";
 import {
-  CHAT_FOLDER_TOOL_NAMES,
+  CHAT_BLOCKED_TOOL_NAMES,
   CHAT_READ_TOOL_NAME,
-  chatBlockedToolNames,
+  chatContextOptions,
   chatWorkspacePrompt,
   createChatWorkspaceExtension,
   isChatToolAllowed,
@@ -275,12 +275,9 @@ type AgentSessionWrapperOptions = {
   /** Keeps an idle live member available for its leader until the team ends. */
   cloudSwarmMemberSignal?: AbortSignal;
   chatOnly?: boolean;
-  /** A non-project chat. Chats reject tool commands, and shell commands unless unlocked. */
+  /** Standalone chats have a folder. Legacy chats share a restricted cwd. */
   chatWorkspace?: boolean;
-  /** The chat owns a folder: its file tools work inside it (a legacy chat has none). */
   chatFolder?: boolean;
-  /** The user let this chat use their computer. */
-  chatUnlocked?: boolean;
   onAgentRunComplete?: AgentRunCompleteListener;
   onAttentionNeeded?: AttentionNeededListener;
   suppressCompletionNotifications?: boolean;
@@ -418,14 +415,14 @@ export interface RpcSessionStartOptions {
 }
 
 const CODING_TOOL_NAMES = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
-/** The names a chat may keep active (lib/chat-workspace-policy.ts decides which tools those are). */
-function restrictToChatTools(session: AgentSessionLike, names: readonly string[], hasFolder: boolean): string[] {
+/** The names a legacy chat may keep active (lib/chat-workspace-policy.ts decides which tools those are). */
+function restrictToChatTools(session: AgentSessionLike, names: readonly string[]): string[] {
   const registered = new Map(session.getAllTools().map((tool) => [tool.name, tool]));
   const extra = new Set(readChatSettings().allowedTools);
-  return names.filter((name) => isChatToolAllowed(registered.get(name) ?? { name }, extra, hasFolder));
+  return names.filter((name) => isChatToolAllowed(registered.get(name) ?? { name }, extra));
 }
 
-// A tool that hands work to another agent. A chat loads no extension that registers one.
+// A tool that hands work to another agent. A legacy chat loads no extension that registers one.
 const CHAT_DELEGATION_TOOL_NAMES: ReadonlySet<string> = new Set(SUBAGENT_CONTROL_TOOL_NAMES);
 const THINKING_LEVEL_NAMES = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 // The SDK's DEFAULT_THINKING_LEVEL (dist/core/defaults.js), which it does not export.
@@ -540,7 +537,6 @@ export class AgentSessionWrapper {
   private swarmPromptActive = false;
   /** What this session may reach; computed once at start (lib/session-policy.ts). */
   private readonly policy: SessionPolicy;
-  private readonly chatFolder: boolean;
   private readonly onAgentRunComplete?: AgentRunCompleteListener;
   private readonly onAttentionNeeded?: AttentionNeededListener;
   private readonly onDirectTurnSettled?: (aborted: boolean) => void;
@@ -608,12 +604,7 @@ export class AgentSessionWrapper {
     this.cloudSwarm = options.cloudSwarm;
     this.cloudSwarmMember = options.cloudSwarmMember === true;
     this.cloudSwarmMemberSignal = options.cloudSwarmMemberSignal;
-    this.policy = deriveSessionPolicy({
-      chatOnly: options.chatOnly,
-      chatWorkspace: options.chatWorkspace,
-      chatUnlocked: options.chatUnlocked,
-    });
-    this.chatFolder = options.chatFolder === true;
+    this.policy = deriveSessionPolicy(options);
     this.onAgentRunComplete = options.onAgentRunComplete;
     this.onAttentionNeeded = options.onAttentionNeeded;
     this.onDirectTurnSettled = options.onDirectTurnSettled;
@@ -844,14 +835,12 @@ export class AgentSessionWrapper {
     return this.policy.kind === "chat-only";
   }
 
-  /** A non-project chat that is still limited (no shell; files only in its own folder, if it has one). */
-  private get chatWorkspace(): boolean {
-    return this.policy.kind === "chat";
+  private get legacyChat(): boolean {
+    return this.policy.kind === "legacy-chat";
   }
 
-  /** A chat the user let use their computer. */
-  private get chatUnlocked(): boolean {
-    return this.policy.kind === "chat-unlocked";
+  private get chatFolder(): boolean {
+    return this.policy.kind === "chat";
   }
 
   isCloudSession(): boolean {
@@ -862,18 +851,8 @@ export class AgentSessionWrapper {
     return this.chatOnly;
   }
 
-  /** Limited chat: no shell, and file tools only in its own folder. */
-  isChatWorkspace(): boolean {
-    return this.chatWorkspace;
-  }
-
-  /** Any chat, limited or unlocked; a chat's tool preset is not the user's to change. */
   isChat(): boolean {
-    return this.chatWorkspace || this.chatUnlocked;
-  }
-
-  isChatUnlocked(): boolean {
-    return this.chatUnlocked;
+    return this.chatFolder || this.legacyChat;
   }
 
   hasSuppressedCompletionNotifications(): boolean {
@@ -1488,7 +1467,7 @@ export class AgentSessionWrapper {
   setActiveToolSelection(toolNames: string[], carry: readonly string[] = this.inner.getActiveToolNames()): void {
     if (this.isCloudSession()) assertCloudRpcCommand("set_tools");
     const names = resolveActiveToolNames(this.inner, toolNames, carry);
-    this.inner.setActiveToolsByName(this.chatWorkspace ? restrictToChatTools(this.inner, names, this.chatFolder) : names);
+    this.inner.setActiveToolsByName(this.legacyChat ? restrictToChatTools(this.inner, names) : names);
   }
 
   /**
@@ -1504,14 +1483,14 @@ export class AgentSessionWrapper {
   ): Promise<{ cancelled: boolean; aborted?: boolean }> {
     const activeBefore = this.inner.getActiveToolNames();
     const result = await this.inner.navigateTree(targetId, options);
-    if (result.cancelled || this.chatOnly || this.chatUnlocked) {
+    if (result.cancelled || this.chatOnly) {
       return { cancelled: result.cancelled, ...(result.aborted ? { aborted: true } : {}) };
     }
-    if (this.chatWorkspace) {
-      // The target branch's transcript may declare coding tools a chat must not have.
+    if (this.isChat()) {
+      // A branch recorded before standalone chats had a shell can restore a limited loadout.
       const activeAfter = this.inner.getActiveToolNames();
       this.setActiveToolSelection(
-        this.chatFolder ? [...CHAT_FOLDER_TOOL_NAMES] : [CHAT_READ_TOOL_NAME],
+        this.chatFolder ? PRESET_FULL : [CHAT_READ_TOOL_NAME],
         [...activeAfter, ...activeBefore.filter((name) => SESSION_TOOL_NAMES.has(name))],
       );
       return { cancelled: false };
@@ -2327,7 +2306,7 @@ export class AgentSessionWrapper {
         // never lists the coding tools it blocks.
         const active = new Set<string>(this.inner.getActiveToolNames());
         const all: ToolInfo[] = this.inner.getAllTools().filter((t) => (
-          (!cloud || active.has(t.name)) && t.exposure !== "hidden" && !(this.chatWorkspace && chatBlockedToolNames(this.chatFolder).has(t.name))
+          (!cloud || active.has(t.name)) && t.exposure !== "hidden" && !(this.legacyChat && CHAT_BLOCKED_TOOL_NAMES.has(t.name))
         ));
         // The definition's description is not always what the model gets: `prepareLoadout`
         // hooks rewrite the declared ones (codemode adds what a script's call resolves to).
@@ -2374,8 +2353,8 @@ export class AgentSessionWrapper {
       }
 
       case "set_tools": {
-        if (this.chatWorkspace || this.chatUnlocked) {
-          throw new Error("Chats have no tools. Open a project to change the tool preset.");
+        if (this.isChat()) {
+          throw new Error("Tool presets are unavailable in chats.");
         }
         const toolNames = command.toolNames as string[];
         this.setActiveToolSelection(toolNames);
@@ -2441,8 +2420,8 @@ export class AgentSessionWrapper {
       }
 
       case "bash": {
-        if (this.chatWorkspace) {
-          throw new Error("Shell commands are unavailable in chats. Open a project to run one.");
+        if (this.legacyChat) {
+          throw new Error("Shell commands are unavailable in legacy chats.");
         }
         // isRunning(), the one definition of busy, rather than a second list of flags that can
         // drift from it (it also covers a manual compaction's queued work).
@@ -3672,7 +3651,7 @@ export async function setRpcSessionTools(
     const manager = SessionManager.open(sessionFile, undefined);
     if (cloudCwdIdentity(manager.getCwd())) assertCloudRpcCommand("set_tools");
     if (isChatWorkspacePath(manager.getCwd())) {
-      throw new Error("Chats have no tools. Open a project to change the tool preset.");
+      throw new Error("Tool presets are unavailable in chats.");
     }
     if (readSubagentSessionResources(manager.getEntries() as unknown as SessionEntry[])) {
       throw new Error("Subagent tool selection is fixed by its profile");
@@ -3690,7 +3669,7 @@ export async function setRpcSessionTools(
   if (existing.isCloudSession?.() || cloudCwdIdentity(existing.cwd)) assertCloudRpcCommand("set_tools");
   if (existing.isRunning()) throw new Error("Cannot change tools while the session is running");
   if (existing.isChat()) {
-    throw new Error("Chats have no tools. Open a project to change the tool preset.");
+    throw new Error("Tool presets are unavailable in chats.");
   }
   if (readSubagentSessionResources(existing.inner.sessionManager.getEntries() as unknown as SessionEntry[])) {
     throw new Error("Subagent tool selection is fixed by its profile");
@@ -3738,56 +3717,6 @@ export async function setRpcSessionTools(
       ? { thinkingLevel: currentThinkingLevel as ThinkingLevel }
       : {}),
   });
-  return { session: started.session, sessionId: started.realSessionId, recreated: true };
-}
-
-/**
- * Let one chat use the user's computer (a shell, files anywhere), or take that back. The
- * choice is a session entry, so it outlives the process; the session restarts to apply it.
- * Only a chat with a folder that has been saved can be unlocked, and never on a server other
- * machines can reach.
- */
-export async function setRpcChatUnlock(
-  sessionId: string,
-  sessionFile: string | undefined,
-  unlocked: boolean,
-): Promise<SetRpcSessionToolsResult> {
-  if (parseWorkerSessionId(sessionId) || isWorkerCloudPath(sessionFile)) throw new Error("Worker session");
-  if (unlocked && isNetworkExposedServer()) {
-    throw new Error("A chat cannot use this computer while the server is open to other machines.");
-  }
-  const existing = getRpcSession(sessionId);
-
-  if (!existing?.isAlive()) {
-    if (!sessionFile) throw new Error("Session not found");
-    const pending = closingRpcSessionWait(sessionId) ?? getLocks().get(sessionId);
-    if (pending) {
-      await pending.catch(() => undefined);
-      return setRpcChatUnlock(sessionId, sessionFile, unlocked);
-    }
-    const manager = SessionManager.open(sessionFile, undefined);
-    if (cloudCwdIdentity(manager.getCwd())) assertCloudRpcCommand("chat_unlock");
-    if (!isChatFolderPath(manager.getCwd())) throw new Error("Only a chat with its own folder can use the computer.");
-    appendChatUnlock(manager, unlocked);
-    invalidateSessionListCache();
-    const started = await startRpcSession(sessionId, sessionFile, undefined);
-    return { session: started.session, sessionId: started.realSessionId, recreated: false };
-  }
-
-  if (existing.isCloudSession?.() || cloudCwdIdentity(existing.cwd)) assertCloudRpcCommand("chat_unlock");
-  if (existing.isRunning()) throw new Error("Wait for the chat to finish first");
-  if (!isChatFolderPath(existing.cwd)) throw new Error("Only a chat with its own folder can use the computer.");
-  if (existing.isChatUnlocked() === unlocked) return { session: existing, sessionId, recreated: false };
-  const persistedFile = existing.sessionFile && existsSync(existing.sessionFile)
-    ? existing.sessionFile
-    : undefined;
-  // pi writes a session out only once it has an assistant message; an entry added before
-  // that would be lost with the restart.
-  if (!persistedFile) throw new Error("Send a message first, then this chat can use the computer.");
-  appendChatUnlock(existing.inner.sessionManager, unlocked);
-  invalidateSessionListCache();
-  await existing.shutdown();
-  const started = await startRpcSession(sessionId, persistedFile, undefined);
   return { session: started.session, sessionId: started.realSessionId, recreated: true };
 }
 
@@ -4221,15 +4150,10 @@ async function startUnlockedRpcSession(
   const chatWorkspace = isChatWorkspacePath(sessionCwd) && !cloud;
   const chatFolder = !cloud && isChatFolderPath(sessionCwd);
   if (chatWorkspace) await ensureChatCwd(sessionCwd);
-  // Unlocking lets a chat use the computer, so it is a local choice: a server that other
-  // machines can reach never honours it.
-  const chatUnlocked = chatFolder
-    && !isNetworkExposedServer()
-    && readChatUnlocked(sessionEntries);
-  const hasPersistedSubagentSnapshot = sessionFile && !cloud && !chatWorkspace && hasSubagentResourceSnapshot(sessionEntries);
-  const subagentResources = sessionFile && !chatWorkspace && !cloud
-    ? readSubagentSessionResources(sessionEntries)
-    : null;
+  const legacyChat = chatWorkspace && !chatFolder;
+  // A child shares the chat cwd, but its profile snapshot owns its tools and prompt.
+  const hasPersistedSubagentSnapshot = sessionFile && !cloud && !legacyChat && hasSubagentResourceSnapshot(sessionEntries);
+  const subagentResources = hasPersistedSubagentSnapshot ? readSubagentSessionResources(sessionEntries) : null;
   if (hasPersistedSubagentSnapshot && !subagentResources) {
     throw new Error("Invalid subagent resource snapshot");
   }
@@ -4242,11 +4166,8 @@ async function startUnlockedRpcSession(
   const persistedToolNames = cloud || subagentResources
     ? undefined
     : readSessionToolSelection(sessionEntries);
-  // A chat has no tool preset to pick: it loads what a project session loads, and the
-  // chat policy extension withholds the coding tools (lib/chat-workspace-policy.ts).
-  const pinnedToolNames = chatWorkspace
-    ? undefined
-    : subagentResources?.tools ?? persistedToolNames ?? requestedToolNames;
+  // Ignore old chat pins, including an empty selection, without discarding child profiles.
+  const pinnedToolNames = subagentResources?.tools ?? (chatWorkspace ? undefined : persistedToolNames ?? requestedToolNames);
   if (!chatWorkspace && !subagentResources && persistedToolNames === undefined && requestedToolNames !== undefined) {
     appendSessionToolSelection(sessionManager, requestedToolNames);
   }
@@ -4254,8 +4175,8 @@ async function startUnlockedRpcSession(
     subagentResources?.loadExtensions || subagentResources?.loadSkills || subagentResources?.codemode || subagentResources?.mcp,
   );
   const sessionPolicy = deriveSessionPolicy({
-    chatWorkspace,
-    chatUnlocked,
+    chatWorkspace: chatWorkspace && !subagentResources,
+    chatFolder,
     chatOnly: pinnedToolNames?.length === 0 && !subagentLoadsResources,
   });
   const chatOnly = sessionPolicy.kind === "chat-only";
@@ -4297,19 +4218,15 @@ async function startUnlockedRpcSession(
     // before the SDK restores the saved model from the session file.
     // Gate untrusted project extensions so opening a repository does not run
     // its .pi/extensions code automatically (see lib/project-trust.ts, #236).
-    const trustReloadOptions = subagentResources
-      ? subagentLoadsResources
-        ? projectTrustReloadOptions(sessionCwd, agentDir)
-        : undefined
-      : cloud || chatOnly || chatWorkspace
-        ? undefined
-        : projectTrustReloadOptions(sessionCwd, agentDir);
+    const trustReloadOptions = cloud || chatOnly || chatWorkspace || (subagentResources && !subagentLoadsResources)
+      ? undefined
+      : projectTrustReloadOptions(sessionCwd, agentDir);
     // The chat policy reads the session's own skills and cwd, which exist only once the
     // session does, so the extension reaches them through this ref.
     // Reading a file the user names and saving to Downloads act on this computer, so they
     // are off when the server accepts connections from other machines.
-    const chatFilesEnabled = chatWorkspace && !isNetworkExposedServer();
-    const chatGrants = chatFilesEnabled && !chatUnlocked ? new ChatFileGrants() : undefined;
+    const chatFilesEnabled = legacyChat && !isNetworkExposedServer();
+    const chatGrants = chatFilesEnabled ? new ChatFileGrants() : undefined;
     const chatSessionRef: {
       current?: { resourceLoader: { getSkills(): { skills: { filePath: string; baseDir: string }[] } } };
     } = {};
@@ -4381,62 +4298,45 @@ async function startUnlockedRpcSession(
               appendSystemPrompt: subagentResources.appendSystemPrompt,
               exactSystemPrompt: subagentExactPrompt,
             }),
-            // A chat stays context-file-free for its children too (fork-chat-workspace.md).
-            ...(chatWorkspace ? { noContextFiles: true } : {}),
+            ...(chatFolder && subagentExactPrompt === undefined ? chatContextOptions(agentDir) : {}),
           }
-        : chatWorkspace
-          ? {
-              // Extensions, skills, prompt templates and MCP load as in a project, but no
-              // global, ancestor or project instructions may leak into a chat's prompt.
-              noContextFiles: true,
-              systemPrompt: chatWorkspacePrompt(chatFilesEnabled, { folder: chatFolder, unlocked: chatUnlocked }),
-              extensionFactories: [
-                ...(builtins?.extensions ?? []),
-                createArtifactGuideExtension(),
-                // A chat with a folder saves into it; only a legacy chat still saves to Downloads.
-                ...(chatGrants && !chatFolder
-                  ? [createChatDownloadsExtension({ grants: chatGrants })]
-                  : []),
-                createChatWorkspaceExtension({
-                  getSkills: () => chatSessionRef.current?.resourceLoader.getSkills().skills ?? [],
-                  getCwd: () => sessionCwd,
-                  getInstructions: () => chatInstructionsSection(readChatSettings()),
-                  getExtraTools: () => readChatSettings().allowedTools,
-                  folder: chatFolder,
-                  unrestricted: chatUnlocked,
-                  ...(chatGrants ? { grants: chatGrants } : {}),
-                }),
-              ],
-              // An unlocked chat has every tool, so extensions that hand work to an agent may load too.
-              ...(chatUnlocked
-                ? {}
-                : { extensionsOverride: (base: LoadExtensionsResult) => withoutAgentDelegation(base, CHAT_DELEGATION_TOOL_NAMES) }),
-            }
         : chatOnly
           ? {
               ...CHAT_ONLY_RESOURCE_LOADER_OPTIONS,
               extensionFactories: [exactSystemPromptExtension],
             }
         : {
+            ...(chatWorkspace ? {
+              ...(chatFolder ? chatContextOptions(agentDir) : { noContextFiles: true }),
+              systemPrompt: chatWorkspacePrompt(chatFolder, chatFilesEnabled),
+            } : {}),
             extensionFactories: [
-              llamaCppExtension,
+              ...(legacyChat ? [] : [llamaCppExtension]),
               ...(builtins?.extensions ?? []),
-              createReadOnlyMcpPolicyExtension(),
+              ...(chatWorkspace ? [] : [createReadOnlyMcpPolicyExtension()]),
               createArtifactGuideExtension(),
-              createProjectCommandBashExtension({
-                cwd: sessionCwd,
-                settings: settingsManager,
-              }),
-              createProjectCommandPowerShellExtension({ cwd: sessionCwd }),
-              createSubagentExtension(
-                SUBAGENT_CONTROLLER.extensionRuntime,
-                () => listSubagentProfiles(sessionCwd),
-                isBuiltInSubagentsEnabled,
-              ),
+              ...(legacyChat ? [] : [
+                createProjectCommandBashExtension({ cwd: sessionCwd, settings: settingsManager }),
+                createProjectCommandPowerShellExtension({ cwd: sessionCwd }),
+                createSubagentExtension(
+                  SUBAGENT_CONTROLLER.extensionRuntime,
+                  () => listSubagentProfiles(sessionCwd),
+                  isBuiltInSubagentsEnabled,
+                ),
+              ]),
+              ...(chatGrants ? [createChatDownloadsExtension({ grants: chatGrants })] : []),
+              ...(chatWorkspace ? [createChatWorkspaceExtension({
+                getSkills: () => chatSessionRef.current?.resourceLoader.getSkills().skills ?? [],
+                getCwd: () => sessionCwd,
+                getInstructions: () => chatInstructionsSection(readChatSettings()),
+                getExtraTools: () => readChatSettings().allowedTools,
+                folder: chatFolder,
+                grants: chatGrants,
+              })] : []),
             ],
-            extensionsOverride: (base) => preferUserPowerShellExtension(
-              preferUserBashExtension(preferPiWebSubagentExtension(base)),
-            ),
+            extensionsOverride: (base: LoadExtensionsResult) => legacyChat
+              ? withoutAgentDelegation(base, CHAT_DELEGATION_TOOL_NAMES)
+              : preferUserPowerShellExtension(preferUserBashExtension(preferPiWebSubagentExtension(base))),
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
@@ -4488,7 +4388,7 @@ async function startUnlockedRpcSession(
       : undefined;
     // A new chat may start on the model and reasoning level chosen in Settings › Chats; an
     // explicit pick for this session still wins, and unset fields follow the global defaults.
-    const chatStart = chatWorkspace && !hasExistingMessages
+    const chatStart = chatWorkspace && !subagentResources && !hasExistingMessages
       ? resolveChatStartDefaults(readChatSettings(), scope.visible)
       : {};
     const initial = hasExistingMessages ? null : selectInitialModelScope(scope, {
@@ -4584,19 +4484,17 @@ async function startUnlockedRpcSession(
     // A pinned selection replaces only the coding tools of the SDK's initial loadout, which
     // already holds the extension tools pi activates on registration and whatever
     // `defaultTools` names (such as `+codemode`), so installed extensions stay usable in
-    // Pi Web just like in the `pi` CLI. A chat keeps `read` alone among the coding tools:
-    // its policy extension confines it to skill files, which is how a skill loads.
+    // Pi Web just like in the `pi` CLI. Restore the full coding tools even when the
+    // transcript of an older standalone chat omitted the shell.
     if (!cloud && !subagentResources && !chatOnly) {
       const initialToolNames = inner.getActiveToolNames();
-      const chatRestricted = chatWorkspace && !chatUnlocked;
+      // Old branches can explicitly remove delegation. Only registered tools survive resolution.
       const activeToolNames = resolveActiveToolNames(
         inner,
-        chatRestricted
-          ? chatFolder ? [...CHAT_FOLDER_TOOL_NAMES] : [CHAT_READ_TOOL_NAME]
-          : selectedToolNames ?? initialToolNames,
-        initialToolNames,
+        legacyChat ? [CHAT_READ_TOOL_NAME] : chatFolder ? PRESET_FULL : selectedToolNames ?? initialToolNames,
+        chatFolder ? [...initialToolNames, ...SUBAGENT_CONTROL_TOOL_NAMES] : initialToolNames,
       );
-      inner.setActiveToolsByName(chatRestricted ? restrictToChatTools(inner, activeToolNames, chatFolder) : activeToolNames);
+      inner.setActiveToolsByName(legacyChat ? restrictToChatTools(inner, activeToolNames) : activeToolNames);
     }
 
     skillsBinding?.setActiveToolsGetter(() => inner.getActiveToolNames());
@@ -4648,9 +4546,8 @@ async function startUnlockedRpcSession(
       cloudSwarm,
       cloudSwarmMember: cloudMember,
       chatOnly,
-      chatWorkspace,
+      chatWorkspace: chatWorkspace && !subagentResources,
       chatFolder,
-      chatUnlocked,
       onAgentRunComplete: (completedSessionId, outcome) => {
         // A run the user stopped needs no message on their phone.
         if (outcome.status === "aborted") return;

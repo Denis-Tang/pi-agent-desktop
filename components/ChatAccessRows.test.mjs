@@ -11,60 +11,24 @@ const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { ChatAccessRows } = await jiti.import("./ChatAccessRows.tsx");
 const { ChatConfirmDialog } = await jiti.import("./ChatConfirmDialog.tsx");
-const { ChatShellPrompt } = await jiti.import("./ChatShellPrompt.tsx");
 
 const render = (element) => renderToStaticMarkup(React.createElement(I18nProvider, null, element));
-const access = (state, extra = {}) => ({
-  state: { chat: true, folder: "/home/me/.pi/agent/chats/20261022-101500-ab12cd34", unlocked: false, available: true, ...state },
-  busy: false,
-  error: null,
-  reveal: async () => {},
-  setUnlocked: async () => true,
-  clearError: () => {},
-  ...extra,
-});
-
-test("a chat with a folder shows what it can do, a way to open the folder and the computer switch", () => {
-  const html = render(React.createElement(ChatAccessRows, { access: access({}), onToggleUnlocked() {} }));
+test("the menu offers folder reveal and describes full access without a permission switch", () => {
+  const folder = { id: "session", cwd: "/home/me/.pi/agent/chats/20261022-101500-ab12cd34" };
+  const html = render(React.createElement(ChatAccessRows, { folder }));
   assert.match(html, />Chat</);
-  assert.match(html, /Files stay in its own folder\. No shell\./);
+  assert.match(html, /Can run commands and read or change files/);
   assert.match(html, /Show chat folder/);
-  assert.match(html, /Let this chat use my computer/);
-  assert.match(html, /aria-checked="false"/);
-  assert.doesNotMatch(html, /data-on/);
+  assert.ok(html.includes(folder.cwd));
+  assert.doesNotMatch(html, /menuitemcheckbox|aria-checked|Let this chat/);
 });
 
-test("an unlocked chat says so and shows the switch on", () => {
-  const html = render(React.createElement(ChatAccessRows, { access: access({ unlocked: true }), onToggleUnlocked() {} }));
-  assert.match(html, /Chat · computer/);
-  assert.match(html, /Can run commands and use files anywhere\./);
-  assert.match(html, /aria-checked="true"/);
-  assert.match(html, /data-on/);
-});
-
-test("a legacy chat or a server open to other machines offers no folder row and no switch", () => {
-  const legacy = render(React.createElement(ChatAccessRows, { access: access({ folder: null, available: false }), onToggleUnlocked() {} }));
-  assert.match(legacy, /Older chat without its own folder/);
-  assert.doesNotMatch(legacy, /Show chat folder/);
-  assert.doesNotMatch(legacy, /Let this chat use my computer/);
-
-  const exposed = render(React.createElement(ChatAccessRows, { access: access({ available: false }), onToggleUnlocked() {} }));
-  assert.match(exposed, /Show chat folder/);
-  assert.doesNotMatch(exposed, /Let this chat use my computer/);
-
-  // Before the server has answered (a chat about to start) the row describes a chat with a folder.
-  const unknown = render(React.createElement(ChatAccessRows, { access: null, onToggleUnlocked() {} }));
-  assert.match(unknown, /Files stay in its own folder/);
-  assert.doesNotMatch(unknown, /Let this chat use my computer/);
-});
-
-test("the switch is disabled while a change is being applied, and an error is shown", () => {
-  const html = render(React.createElement(ChatAccessRows, {
-    access: access({}, { busy: true, error: "Send a message first, then this chat can use the computer." }),
-    onToggleUnlocked() {},
-  }));
-  assert.match(html, /role="menuitemcheckbox"[^>]*disabled/);
-  assert.match(html, /role="alert"[^>]*>Send a message first/);
+test("new chats describe full access before creation and legacy chats keep the no-shell description", () => {
+  const legacy = render(React.createElement(ChatAccessRows, { folder: null }));
+  assert.match(legacy, /Older chat without its own folder\. No shell/);
+  const fresh = render(React.createElement(ChatAccessRows));
+  assert.match(fresh, /Can run commands/);
+  for (const html of [legacy, fresh]) assert.doesNotMatch(html, /Show chat folder|menuitemcheckbox/);
 });
 
 test("the confirm dialog offers its checkbox, a danger button and the error", () => {
@@ -85,12 +49,4 @@ test("the confirm dialog offers its checkbox, a danger button and the error", ()
   assert.match(html, /type="checkbox"[^>]*checked/);
   assert.match(html, /is-primary is-danger/);
   assert.match(html, /role="alert"[^>]*>boom/);
-});
-
-test("the shell prompt offers one button and shows an error", () => {
-  const html = render(React.createElement(ChatShellPrompt, { busy: false, error: "Send a message first", onAllow() {} }));
-  assert.match(html, /This needs a shell\. Allow this chat to use your computer\?/);
-  assert.match(html, /Allow and continue/);
-  assert.match(html, /role="alert"[^>]*>Send a message first/);
-  assert.match(render(React.createElement(ChatShellPrompt, { busy: true, error: null, onAllow() {} })), /disabled/);
 });
