@@ -1557,10 +1557,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const handleSend = useCallback(async () => {
     if (remoteTask && openSwarmBoardFromInput(value)) return;
-    const msg = (remoteTask || remoteStart) && isCloudSwarmPrompt(value) ? value : value.trim();
+    const msg = remoteTask && isCloudSwarmPrompt(value) ? value : value.trim();
     if ((!msg && !attachedImages.length && !attachedFilesRef.current.length) || imageReadsRef.current.size) return;
     if (remoteStart) {
-      if (remoteStart.blocked || remoteStart.sending || cloudPromptTextError(msg) || cloudSwarmSubmissionError(msg)
+      if (remoteStart.blocked || remoteStart.sending || cloudPromptTextError(msg)
         || (attachedImages.length && !modelSupportsImageInput(model, modelList))) return;
       onAudioUnlock?.();
       onSend(msg, attachedImages.length ? attachedImages : undefined);
@@ -1578,7 +1578,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const cloudComposer = Boolean(remoteTask || remoteStart);
   const slashValue = cloudComposer ? value.trimStart() : value;
   const slashPrefix = slashValue.startsWith("/") && !/\s/.test(slashValue.slice(1)) ? slashValue.slice(1).toLowerCase() : null;
-  const slashQuery = !compact && slashPrefix !== null && (!cloudComposer || CLOUD_SWARM_COMMAND.startsWith(slashPrefix))
+  const slashQuery = !compact && !remoteStart && slashPrefix !== null && (!remoteTask || CLOUD_SWARM_COMMAND.startsWith(slashPrefix))
     ? slashPrefix : null;
 
   const filteredSlashCommands = (() => {
@@ -1613,7 +1613,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const hasDraft = Boolean(value.trim() || attachedImages.length || attachedFiles.length);
   const opensSwarmBoard = remoteTask && Boolean(onOpenSwarmBoard) && isCloudSwarmBoardCommand(value);
   const remoteTextError = cloudComposer && !opensSwarmBoard
-    ? cloudPromptTextError(value) ?? cloudSwarmSubmissionError(value) : null;
+    ? cloudPromptTextError(value) ?? (remoteTask ? cloudSwarmSubmissionError(value) : null) : null;
   const hasUnsupportedImages = attachedImages.length > 0 && !modelSupportsImageInput(model, modelList);
   const canQueueStreamingMessage = hasDraft && (!remoteTask || opensSwarmBoard
     || (!remoteTextError && !attachedFiles.length && !hasUnsupportedImages));
@@ -2381,6 +2381,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
 
 
+  const workspace = !compact && Boolean(workLocationControl);
   const projectChip = projectLabel && (
     <ComposerProjectChip
       menuRef={projectDropdownRef}
@@ -2654,7 +2655,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         )}
 
         {/* Main input */}
-        <div style={{ position: "relative", minWidth: 0 }}>
+        <div className={workspace ? "composer-workspace-shell" : undefined} style={{ position: "relative", minWidth: 0 }}>
           {historyMenuOpen && !extensionUiOpen && inputHistory.length > 0 && (
             <div
               ref={historyMenuRef}
@@ -3069,7 +3070,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             onInput={handleInput}
             onPaste={handlePaste}
             placeholder={
-              cloudComposer && !isStreaming ? t("chat.cloudSwarmPrompt")
+              remoteStart ? t("chat.cloudPrompt")
+                : remoteTask && !isStreaming ? t("chat.cloudSwarmPrompt")
                 : isStreaming && (onSteer || onFollowUp)
                 ? t("chat.queuePlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
@@ -3098,7 +3100,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
           {/* The / @ # triggers, kept out of the placeholder: shown faintly
               beside Send only while the card is focused and empty. */}
-          {!compact && !remoteTask && !remoteStart && !isNarrow && !isStreaming && value.length === 0 && (
+          {workspace && renderControls()}
+          {!workspace && !compact && !remoteTask && !remoteStart && !isNarrow && !isStreaming && value.length === 0 && (
             <span className="composer-trigger-hint" aria-hidden="true">
               {t(chatOnly ? "chat.composerHintChatOnly" : "chat.composerHint")}
             </span>
@@ -3142,7 +3145,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             {compact && t(showStop ? "chat.stop" : "chat.send")}
           </button>
           </div>
-          {/* Session controls sit below the input card, not inside it. */}
           </div>
 
         {/* Bash mode status label */}
@@ -3152,11 +3154,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
 
-        {/* Bottom bar: left | center (context) | right */}
-        {remoteStart && <div className="chat-composer-controls composer-remote-controls" style={{ marginTop: 6 }}>
-          {remoteStart.controls}
-        </div>}
-        {!compact && !remoteStart && <div className="chat-composer-controls" style={{
+        {!workspace && renderControls()}
+        </div>
+      </div>
+    </fieldset>
+  );
+
+  // A new session puts the controls between Attach and Send. Existing chats
+  // keep their separate controls row below the editor.
+  function renderControls() {
+    if (remoteStart) return <div className="composer-remote-controls">{remoteStart.controls}</div>;
+    if (compact) return null;
+    return <div className="chat-composer-controls" style={{
           marginTop: 6,
           display: isNarrow ? "grid" : "flex",
           gridTemplateColumns: isNarrow ? "auto minmax(0, 1fr) auto" : undefined,
@@ -3503,9 +3512,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             </div>
           </div>
 
-        </div>}
-        </div>
-      </div>
-    </fieldset>
-  );
+        </div>;
+  }
 });

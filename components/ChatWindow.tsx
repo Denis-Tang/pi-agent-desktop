@@ -83,7 +83,7 @@ interface Props {
   onWorkerSessionCreated?: (session: SessionInfo) => void;
   onWorkerPanelOpen?: (section: WorkerSection) => void;
   workerPanel?: { slot: HTMLElement; section: WorkerSection };
-  onRemoteSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
+  onSelectNoProject?: () => void;
   onSessionForked?: (newSessionId: string) => void;
   modelsRefreshKey?: number;
   /** The cwd is known to be gone or unusable; the composer explains it and blocks new runs. */
@@ -328,19 +328,18 @@ function LegacyWorker({ worker, picker, onCreated }: {
 
 export function ChatWindow(props: Props) {
   const [remote, setRemote] = useState<{ key: string; target: RemoteTarget } | null>(null);
-  const [workerKey, setWorkerKey] = useState<string | null>(null);
   const fallbackInputRef = useRef<ChatInputHandle>(null);
   const chatInputRef = props.chatInputRef ?? fallbackInputRef;
   const { catalog, openCatalog } = useCloudServerCatalog();
-  const key = !props.session && props.newSessionCwd && props.workspaceKind === "project" && !props.panel
-    ? props.newSessionDraftKey : null;
+  const key = !props.session && props.newSessionCwd && !props.panel ? props.newSessionDraftKey : null;
   if (remote && remote.key !== key) setRemote(null);
-  if (workerKey && workerKey !== key) setWorkerKey(null);
   const picker: CloudLocationPicker = {
     cwd: props.newSessionCwd ?? "",
     projects: props.projectOptions ?? [],
     changeProject: props.onProjectChange,
     selectProject: props.onSelectProject,
+    noProject: props.workspaceKind === "chat",
+    selectNoProject: props.onSelectNoProject,
     branch: props.composerBranch,
     openBranches: props.onOpenBranches,
     catalog,
@@ -358,24 +357,14 @@ export function ChatWindow(props: Props) {
     return <RemoteComposer key={remote.key} draftKey={remote.key} chatInputRef={chatInputRef} picker={picker}
       modelsRefreshKey={props.modelsRefreshKey} onAudioUnlock={props.unlockAudio}
       target={{ ...remote.target, server: configured ?? remote.target.server }} available={configured?.enabled === true}
-      onCreated={props.onRemoteSessionCreated && (({ sessionId, cwd }, message) => {
-        const now = new Date().toISOString();
-        props.onRemoteSessionCreated?.({
-          id: sessionId, cwd, path: "", created: now, modified: now, firstMessage: message,
-          messageCount: 1, transient: true,
-        }, remote.key);
-      })} />;
-  }
-  if (workerKey && workerKey === key) {
-    return <WorkerTaskPanel key={workerKey} picker={picker} onWorkerSessionCreated={props.onWorkerSessionCreated} onBack={() => setWorkerKey(null)} />;
+      onCreated={props.onWorkerSessionCreated} />;
   }
   if (props.session?.worker?.workerOutdated) {
     return <LegacyWorker key={props.session.id} worker={props.session.worker} picker={picker} onCreated={props.onWorkerSessionCreated} />;
   }
   const workerSession = props.session?.source === "worker" || !!parseWorkerSessionId(props.session?.id);
-  return <LocalChatWindow {...props} workerPicker={workerSession ? picker : undefined} chatInputRef={chatInputRef} locationPicker={key ? {
-    ...picker, openWorker: () => { openCatalog(); setWorkerKey(key); },
-  } : undefined} />;
+  return <LocalChatWindow {...props} workerPicker={workerSession ? picker : undefined} chatInputRef={chatInputRef}
+    locationPicker={key ? picker : undefined} />;
 }
 
 function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOpen, workerPanel, session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
@@ -1372,25 +1361,14 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
       onSelectProject={chatOnly ? undefined : onSelectProject}
       projectOptions={chatOnly ? [] : projectOptions}
       onProjectChange={chatOnly ? undefined : onProjectChange}
-      workLocationControl={isEmptyNew && !panel && workspaceKind === "project" && locationPicker
-        ? <ComposerWorkLocation {...locationPicker} selected={null} openWorker={locationPicker.openWorker && (() => {
+      workLocationControl={isEmptyNew && locationPicker
+        ? <ComposerWorkLocation {...locationPicker} selected={null} choose={(target) => {
+          if (!target) return locationPicker.choose(null);
           if (!localExecutionAllowed.current || workerTransition.current) return;
           const transition = {};
           workerTransition.current = transition;
-          const open = () => {
-            // A navigation while the draft flushed must not reopen an old project.
-            if (workerTransition.current !== transition) return;
-            localExecutionAllowed.current = false;
-            keepNewDraftOnUnmount.current = true;
-            locationPicker.openWorker?.();
-          };
-          const pending = chatInputRef?.current?.flushDraft();
-          if (pending) void pending.then(open);
-          else open();
-        })} choose={(target) => {
-          if (!target) return locationPicker.choose(null);
           const chooseRemote = () => {
-            if (!localExecutionAllowed.current || workerTransition.current) return;
+            if (workerTransition.current !== transition || !localExecutionAllowed.current) return;
             localExecutionAllowed.current = false;
             keepNewDraftOnUnmount.current = true;
             locationPicker.choose(target);

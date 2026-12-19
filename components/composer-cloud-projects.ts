@@ -7,14 +7,15 @@ interface ProjectChoices { recent: RecentProject[]; bindings: [string, string][]
 export interface GithubPage { rows: string[]; defaultBranch?: string; hasMore: boolean }
 
 const isPair = (value: unknown): value is [string, string] => Array.isArray(value) && value.length === 2
-  && value.every((part) => typeof part === "string" && part.trim());
+  && typeof value[0] === "string" && Boolean(value[0].trim()) && typeof value[1] === "string";
 
 export function readCloudProjectChoices(): ProjectChoices {
   try {
     const data = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as { recent?: unknown; bindings?: unknown } | null;
     return {
-      recent: Array.isArray(data?.recent) ? data.recent.filter(isPair).map(([repo, branch]) => ({ repo, branch })) : [],
-      bindings: Array.isArray(data?.bindings) ? data.bindings.filter(isPair) : [],
+      recent: Array.isArray(data?.recent) ? data.recent.filter(isPair)
+        .filter(([, branch]) => branch === "" || branch.trim()).map(([repo, branch]) => ({ repo, branch })) : [],
+      bindings: Array.isArray(data?.bindings) ? data.bindings.filter(isPair).filter(([, repo]) => repo.trim()) : [],
     };
   } catch {
     return { recent: [], bindings: [] };
@@ -32,6 +33,7 @@ export function localProjectKey(path: string) {
 }
 
 export function rememberRemoteProject(repo: string, branch: string) {
+  if (!repo.trim()) return;
   const choices = readCloudProjectChoices();
   choices.recent = [{ repo, branch }, ...choices.recent.filter((item) => item.repo.toLowerCase() !== repo.toLowerCase())].slice(0, 12);
   saveCloudProjectChoices(choices);
@@ -84,21 +86,4 @@ export async function getGithubPage(repo: string | null, query: string, page: nu
   if (cache.size >= MAX_CACHE_PAGES) cache.delete(cache.keys().next().value!);
   cache.set(path, { result, expires: Date.now() + CACHE_TTL });
   return result;
-}
-
-/** A remembered ref is a hint, not authority. Validate against GitHub (or its fresh page cache). */
-export async function resolveRemoteBranch(repo: string, remembered: string | undefined, signal: AbortSignal) {
-  const first = await getGithubPage(repo, "", 1, signal);
-  if (!first || !first.defaultBranch) return null;
-  if (!remembered || remembered === first.defaultBranch) return first.defaultBranch;
-  if (first.rows.includes(remembered)) return remembered;
-  if (first.hasMore) {
-    for (let page = 1; ; page++) {
-      const matches = await getGithubPage(repo, remembered, page, signal);
-      if (!matches) return null;
-      if (matches.rows.includes(remembered)) return remembered;
-      if (!matches.hasMore) break;
-    }
-  }
-  return first.defaultBranch;
 }

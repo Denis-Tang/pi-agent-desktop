@@ -10,6 +10,7 @@ const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { workerSessionId, isWorkerProjectCwdHint } = await jiti.import("@/lib/worker-chat");
 const { WorkerTaskPanel, startedWorkerSession } = await jiti.import("./WorkerTaskPanel.tsx");
+const { WorkLocationChoices } = await jiti.import("./ComposerWorkLocationChoices.tsx");
 const { WorkerSessionDetail } = await jiti.import("./WorkerTaskDetail.tsx");
 const render = (component, props) => renderToStaticMarkup(h(I18nProvider, null, h(component, props)));
 const worker = {
@@ -17,6 +18,21 @@ const worker = {
   serverName: "Lab", repo: "owner/repo", branch: "feature", base: "main", model: "provider/model",
   state: "running", offline: false,
 };
+
+test("the location menu has exactly two choices; only multiple enabled servers need a submenu", () => {
+  const servers = [{ id: "a", name: "A", enabled: true }, { id: "b", name: "B", enabled: false }];
+  const menu = () => render(WorkLocationChoices, { picker: { catalog: { servers } }, selected: null });
+  const single = menu();
+  assert.equal(single.match(/<button /g)?.length, 2);
+  assert.equal(single.match(/<small>/g)?.length, 2);
+  assert.match(single, /Local|本机|本機/);
+  assert.match(single, /Remote|远程|遠端/);
+  assert.doesNotMatch(single, /Worker|Debian|remote folder|远程文件夹|遠端資料夾|aria-haspopup/);
+  servers[1].enabled = true;
+  const multi = menu();
+  assert.equal(multi.match(/<button /g)?.length, 2);
+  assert.equal(multi.match(/aria-haspopup="menu"/g)?.length, 1);
+});
 
 test("a started Worker task supplies the chat with a desktop id and a project placeholder", () => {
   const { taskId, serverId, serverName, repo, branch, base, model, state } = worker;
@@ -59,7 +75,9 @@ test("starting selects the temporary row before the catalogue catches up", () =>
   const callback = shell.split("onWorkerSessionCreated={")[1].split("}}")[0] + "}";
   const session = startedWorkerSession(worker.serverId, worker.serverName, { ...worker, id: worker.taskId }, "Review");
   const calls = [];
+  const activeNewSessionDraftKeyRef = { current: "new:one:/project" };
   const start = runInNewContext(callback, {
+    newSessionDraftKey: activeNewSessionDraftKeyRef.current, activeNewSessionDraftKeyRef,
     sessionCatalog: [{ worker, cwd: "/known-project" }],
     setRefreshKey() {},
     handleSelectSession: row => calls.push([row.id, row.cwd, row.transient]),
@@ -67,4 +85,8 @@ test("starting selects the temporary row before the catalogue catches up", () =>
   });
   start(session);
   assert.deepEqual(calls, [[session.id, "/known-project", true], session.id]);
+  calls.length = 0;
+  activeNewSessionDraftKeyRef.current = "new:two:/project";
+  start(session);
+  assert.deepEqual(calls, [], "a late start must not replace or hydrate over the newer draft");
 });

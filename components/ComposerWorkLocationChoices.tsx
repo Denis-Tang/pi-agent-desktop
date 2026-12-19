@@ -1,57 +1,130 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
+import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 import { isImeComposing } from "@/lib/ime";
 import { getProjectDisplayName } from "@/lib/project-display";
 import { AtelierIcon } from "./AtelierIcon";
 import {
   bindRemoteProject, cachedGithubPage, getGithubPage, localProjectKey, readCloudProjectChoices,
-  rememberRemoteProject, resolveRemoteBranch, type GithubPage,
+  rememberRemoteProject, type GithubPage,
 } from "./composer-cloud-projects";
-import type { CloudLocationPicker, CloudServer, ComposerGitPage, RemoteTarget } from "./ComposerWorkLocation";
-import { useWorkerTaskText } from "./worker-task-text";
+import type { CloudLocationPicker, ComposerGitPage, RemoteTarget } from "./ComposerWorkLocation";
 
 export function WorkLocationIcon({ kind, active }: { kind: "local" | "server" | "cloud" | "branch" | "folder"; active?: boolean }) {
   return <AtelierIcon kind={kind === "branch" ? "git" : kind} active={active} open={kind === "folder" && active} size={16} />;
 }
 
-export function WorkLocationChoices({ picker, selected, selectLocal, selectServer, close }: {
+function submenuAnchor(trigger: HTMLButtonElement) {
+  trigger.focus({ preventScroll: true });
+  const parent = trigger.closest<HTMLElement>(".composer-work-location-menu")!;
+  const { left, right, bottom, width } = parent.getBoundingClientRect();
+  // Flip to the left when needed. At narrow widths place the submenu over its parent.
+  return { trigger, ownerId: parent.id, left: right + width <= window.innerWidth - 8 ? right
+    : left - width >= 8 ? left - width : left,
+    bottom: Math.max(8, Math.min(window.innerHeight - bottom, window.innerHeight - 288)) };
+}
+
+type SubmenuAnchor = ReturnType<typeof submenuAnchor>;
+
+function WorkspaceSubmenu({ id, anchor, label, back, close, search, children }: {
+  id: string;
+  anchor: SubmenuAnchor;
+  label: string;
+  back: () => void;
+  close: () => void;
+  search?: ReactNode;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const panel = useRef<HTMLDivElement>(null);
+  const returnToParent = () => {
+    back();
+    anchor.trigger.focus({ preventScroll: true });
+  };
+  useMenuNavigation(true, panel, returnToParent);
+  useEffect(() => {
+    panel.current?.querySelector<HTMLInputElement>(".workspace-search input")?.focus({ preventScroll: true });
+  }, []);
+  return createPortal(<div ref={panel} id={id} role="menu" aria-label={label} tabIndex={-1}
+    data-composer-submenu={anchor.ownerId} className="native-popover app-menu composer-work-location-menu workspace-picker composer-work-location-submenu"
+    style={{ left: anchor.left, bottom: anchor.bottom, maxHeight: `calc(100dvh - ${anchor.bottom + 8}px)` }}
+    onKeyDownCapture={(event) => {
+      if (isImeComposing(event)) return;
+      if (event.key === "Tab") {
+        event.stopPropagation();
+        window.setTimeout(close, 0);
+      } else if (event.key === "ArrowLeft" && !(event.target instanceof HTMLInputElement)) {
+        event.preventDefault();
+        event.stopPropagation();
+        returnToParent();
+      }
+    }}>
+    <button type="button" role="menuitem" className="app-menu-option composer-location-submenu-back"
+      aria-label={t("chat.locationMenuBack")} onClick={returnToParent}>
+      <AtelierIcon kind="left" size={12} /><span className="app-menu-copy">{label}</span>
+    </button>
+    {search}
+    <div className="workspace-pane">{children}</div>
+  </div>, document.body);
+}
+
+function openWithArrow(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key === "ArrowRight" && !isImeComposing(event)) {
+    event.preventDefault();
+    event.currentTarget.click();
+  }
+}
+
+export function WorkLocationChoices({ picker, selected, close }: {
   picker: CloudLocationPicker;
   selected: RemoteTarget | null;
-  selectLocal: () => void;
-  selectServer: (server: CloudServer) => void;
   close: () => void;
 }) {
   const { t } = useI18n();
-  const tr = useWorkerTaskText();
-  const servers = picker.catalog?.servers.filter((item) => item.enabled);
-  return <div className="workspace-pane">
-    <button type="button" role="menuitemradio" aria-checked={!selected} className="app-menu-option" onClick={selectLocal}>
-      <WorkLocationIcon kind="local" active={!selected} /><span className="app-menu-copy">{t("chat.locationLocal")}</span>
+  const [submenu, setSubmenu] = useState<SubmenuAnchor | null>(null);
+  const submenuId = useId();
+  const servers = picker.catalog?.servers.filter((item) => item.enabled) ?? [];
+  const multiple = servers.length > 1;
+  const selectServer = (server: (typeof servers)[number]) => {
+    close();
+    if (server.id !== selected?.server.id) picker.choose({ server, repo: "", branch: "" });
+  };
+  return <div className="workspace-pane composer-location-choices">
+    <button type="button" role="menuitemradio" aria-checked={!selected} className="app-menu-option" onClick={() => {
+      close(); picker.choose(null);
+    }}>
+      <WorkLocationIcon kind="local" active={!selected} />
+      <span className="app-menu-copy">{t("chat.locationLocal")}<small>{t("chat.locationLocalDescription")}</small></span>
     </button>
-    {picker.openWorker && <button type="button" role="menuitem" className="app-menu-option" onClick={() => { close(); picker.openWorker?.(); }}>
-      <WorkLocationIcon kind="cloud" /><span className="app-menu-copy">{tr("workerTask.entry")}</span>
-    </button>}
-    <div className="composer-location-separator" role="separator" />
-    {servers?.map((server) => <button key={server.id} type="button" role="menuitemradio" className="app-menu-option"
-      aria-checked={server.id === selected?.server.id} onClick={() => selectServer(server)} title={server.name}>
-      <WorkLocationIcon kind="server" active={server.id === selected?.server.id} /><span className="app-menu-copy">{server.name}</span>
-    </button>)}
-    {!servers?.length && <div className="composer-location-note" role="status">{t(picker.catalog === undefined ? "chat.cloudServersLoading"
+    <button type="button" role={multiple ? "menuitem" : "menuitemradio"} className="app-menu-option"
+      aria-current={multiple && selected ? true : undefined} aria-checked={multiple ? undefined : Boolean(selected)}
+      aria-haspopup={multiple ? "menu" : undefined} aria-expanded={multiple ? Boolean(submenu) : undefined}
+      aria-controls={multiple && submenu ? submenuId : undefined}
+      disabled={!servers.length} onKeyDown={multiple ? openWithArrow : undefined}
+      onClick={(event) => multiple ? setSubmenu(submenu ? null : submenuAnchor(event.currentTarget)) : selectServer(servers[0])}>
+      <WorkLocationIcon kind="cloud" active={Boolean(selected)} />
+      <span className="app-menu-copy">{t("chat.locationRemote")}<small>{t("chat.locationRemoteDescription")}</small></span>
+      {multiple && <AtelierIcon kind="right" size={12} />}
+    </button>
+    {!servers.length && <div className="composer-location-note" role="status">{t(picker.catalog === undefined ? "chat.cloudServersLoading"
       : picker.catalog === null ? "chat.cloudServersUnavailable" : "chat.cloudNoServers")}</div>}
-    <div className="composer-location-separator" role="separator" />
-    <button type="button" role="menuitem" className="app-menu-option" onClick={() => { close(); picker.manageServers(); }}>{t("chat.workLocationManageServers")}</button>
-    <button type="button" role="menuitem" className="app-menu-option" disabled title={t("chat.workLocationFolderDescription")}>
-      <WorkLocationIcon kind="folder" /><span className="app-menu-copy">{t("chat.workLocationFolder")}</span>
-    </button>
+    {multiple && submenu && <WorkspaceSubmenu id={submenuId} anchor={submenu} label={t("chat.locationRemote")}
+      back={() => setSubmenu(null)} close={close}>
+      {servers.map((server) => <button key={server.id} type="button" role="menuitemradio" className="app-menu-option"
+        aria-checked={server.id === selected?.server.id} onClick={() => selectServer(server)} title={server.name}>
+        <WorkLocationIcon kind="server" active={server.id === selected?.server.id} /><span className="app-menu-copy">{server.name}</span>
+      </button>)}
+    </WorkspaceSubmenu>}
   </div>;
 }
 
-function GithubSearch({ label, value, onChange, focusOnMount }: { label: string; value: string; onChange: (value: string, composing: boolean) => void; focusOnMount?: boolean }) {
+function GithubSearch({ label, value, onChange }: { label: string; value: string; onChange: (value: string, composing: boolean) => void }) {
   const composing = useRef(false);
   return <div className="workspace-search">
-    <input type="search" aria-label={label} placeholder={label} autoComplete="off" autoFocus={focusOnMount} value={value} maxLength={256}
+    <input type="search" aria-label={label} placeholder={label} autoComplete="off" value={value} maxLength={255}
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={(event) => { composing.current = false; onChange(event.currentTarget.value, false); }}
       onKeyDownCapture={(event) => {
         // Keep Home / End for editing; Enter moves to the first result instead of submitting.
@@ -66,13 +139,12 @@ function GithubSearch({ label, value, onChange, focusOnMount }: { label: string;
   </div>;
 }
 
-function GithubResults({ repo, query, active, disabled, select, showDefault }: {
+function GithubResults({ repo, query, active, disabled, select }: {
   repo: string | null;
   query: string;
   active?: string;
   disabled?: boolean;
   select: (value: string) => void;
-  showDefault?: boolean;
 }) {
   const { t } = useI18n();
   const [pages, setPages] = useState<GithubPage[]>(() => {
@@ -95,8 +167,7 @@ function GithubResults({ repo, query, active, disabled, select, showDefault }: {
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [pending, query, repo, request]);
   const defaultBranch = pages[0]?.defaultBranch;
-  const list = pages.flatMap((page) => page.rows);
-  const rows = [...new Set(defaultBranch && (showDefault || list.includes(defaultBranch)) ? [defaultBranch, ...list] : list)];
+  const rows = [...new Set(pages.flatMap((page) => page.rows))];
   const isActive = (name: string) => repo ? name === active : name.toLowerCase() === active?.toLowerCase();
   const retryOrLoad = () => {
     setFailed(false);
@@ -105,8 +176,9 @@ function GithubResults({ repo, query, active, disabled, select, showDefault }: {
   return <>
     {rows.map((name) => <button key={name} type="button" role="menuitemradio" className="app-menu-option"
       aria-checked={isActive(name)} title={name} disabled={disabled} onClick={() => select(name)}>
-      <WorkLocationIcon kind={repo ? "branch" : "folder"} active={isActive(name)} /><span className="app-menu-copy">{name}</span>
+      <WorkLocationIcon kind={repo ? "branch" : "cloud"} active={isActive(name)} /><span className="app-menu-copy">{name}</span>
       {name === defaultBranch && <small>{t("chat.cloudDefaultBranch")}</small>}
+      {!repo && isActive(name) && <AtelierIcon kind="check" className="composer-location-check" size={14} />}
     </button>)}
     {pending && <div className="composer-location-note" role="status">{t(repo ? "chat.cloudBranchesLoading" : "chat.cloudRepoLoading")}</div>}
     {failed ? <>
@@ -130,112 +202,122 @@ export function RemoteBranchChoices({ target, select }: { target: RemoteTarget; 
   const { t } = useI18n();
   const { value, query, update } = useGithubQuery();
   return <>
-    <GithubSearch label={t("chat.cloudBranchSearch")} value={value} onChange={(next, composing) => update(next, composing)} />
+    <GithubSearch label={t("chat.cloudBranchSearch")} value={value} onChange={update} />
+    <button type="button" role="menuitemradio" aria-checked={!target.branch} className="app-menu-option" onClick={() => select("")}>
+      <WorkLocationIcon kind="branch" active={!target.branch} /><span className="app-menu-copy">{t("chat.locationRepoDefault")}</span>
+    </button>
+    <div className="composer-location-separator" role="separator" />
     <div className="workspace-pane" key={query}>
-      <GithubResults repo={target.repo} query={query} active={target.branch} showDefault={!query} select={select} />
+      <GithubResults repo={target.repo} query={query} active={target.branch} select={select} />
     </div>
   </>;
 }
 
-export function WorkProjectChoices({ picker, server, selected, initialRepo, registered, close }: {
-  picker: CloudLocationPicker;
-  server?: CloudServer;
-  selected: RemoteTarget | null;
-  initialRepo?: string;
-  registered: boolean;
+function GithubRepoSubmenu({ id, anchor, label, back, close, active, disabled, select }: {
+  id: string;
+  anchor: SubmenuAnchor;
+  label: string;
+  back: () => void;
   close: () => void;
+  active?: string;
+  disabled?: boolean;
+  select: (repo: string) => void;
 }) {
   const { t } = useI18n();
-  const [choices, setChoices] = useState(readCloudProjectChoices);
-  const [bindingMode, setBindingMode] = useState(false);
-  const [pendingRepo, setPendingRepo] = useState<string | null>(null);
-  const [failedRepo, setFailedRepo] = useState<string | null>(null);
-  const request = useRef<AbortController | null>(null);
   const { value, query, update } = useGithubQuery();
-  const projectKey = localProjectKey(picker.cwd);
-  const bound = new Map(choices.bindings).get(projectKey);
-  const showBound = registered ? bound : undefined;
-  const unboundRecents = choices.recent.filter((item) => item.repo.toLowerCase() !== showBound?.toLowerCase());
-  const available = server && picker.catalog?.servers.some((item) => item.id === server.id && item.enabled);
-  const chooseRepo = async (repo: string) => {
-    if (bindingMode) {
-      setChoices(bindRemoteProject(projectKey, repo));
-      close();
-      return;
-    }
-    if (!server || !available || request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setPendingRepo(repo);
-    setFailedRepo(null);
-    const remembered = choices.recent.find((item) => item.repo.toLowerCase() === repo.toLowerCase())?.branch;
-    try {
-      const branch = await resolveRemoteBranch(repo, remembered, controller.signal);
-      if (controller.signal.aborted) return;
-      if (!branch) setFailedRepo(repo);
-      else {
-        rememberRemoteProject(repo, branch);
-        close();
-        picker.choose({ server, repo, branch });
-      }
-    } catch {
-      if (!controller.signal.aborted) setFailedRepo(repo);
-    } finally {
-      if (request.current === controller) {
-        request.current = null;
-        setPendingRepo(null);
-      }
-    }
+  return <WorkspaceSubmenu id={id} anchor={anchor} label={label} back={back} close={close}
+    search={<GithubSearch label={t("chat.cloudRepoSearch")} value={value} onChange={update} />}>
+    {query && <GithubResults key={query} repo={null} query={query} active={active} disabled={disabled} select={select} />}
+  </WorkspaceSubmenu>;
+}
+
+export function WorkProjectChoices({ picker, selected, close }: {
+  picker: CloudLocationPicker;
+  selected: RemoteTarget | null;
+  close: () => void;
+}) {
+  return selected ? <RemoteProjectChoices picker={picker} target={selected} close={close} />
+    : <LocalProjectChoices picker={picker} close={close} />;
+}
+
+function RemoteProjectChoices({ picker, target, close }: { picker: CloudLocationPicker; target: RemoteTarget; close: () => void }) {
+  const { t } = useI18n();
+  const [choices] = useState(readCloudProjectChoices);
+  const [submenu, setSubmenu] = useState<SubmenuAnchor | null>(null);
+  const submenuId = useId();
+  const available = picker.catalog?.servers.some(({ id, enabled }) => id === target.server.id && enabled);
+  const current = (repo: string) => repo.toLowerCase() === target.repo.toLowerCase();
+  const chooseRepo = (repo: string) => {
+    if (!available) return;
+    const branch = current(repo) ? target.branch : "";
+    rememberRemoteProject(repo, branch);
+    close();
+    picker.choose({ ...target, repo, branch });
   };
-  const startInitial = useEffectEvent((repo: string) => { void chooseRepo(repo); });
-  useEffect(() => {
-    if (initialRepo && available) startInitial(initialRepo);
-    return () => {
-      request.current?.abort();
-      request.current = null;
-    };
-  }, [initialRepo, available]);
-  const active = bindingMode ? showBound : selected?.repo;
-  const repoRow = (repo: string, boundLabel = false) => <button key={repo} type="button" role="menuitemradio" className="app-menu-option"
-    aria-checked={repo.toLowerCase() === active?.toLowerCase()} title={repo} disabled={Boolean(pendingRepo) || (!bindingMode && !available)} onClick={() => void chooseRepo(repo)}>
-    <WorkLocationIcon kind="folder" active={repo.toLowerCase() === active?.toLowerCase()} /><span className="app-menu-copy">{repo}</span>
-    {boundLabel && <small>{t("chat.cloudBoundRepo")}</small>}
-  </button>;
-  const heading = pendingRepo ? t("chat.cloudBranchesLoading") : failedRepo ? t("chat.cloudBranchesUnavailable") : undefined;
+  const label = t("chat.locationGithubRepos");
   return <>
-    {(server || bindingMode) && <GithubSearch label={t("chat.cloudRepoSearch")} value={value} onChange={update} focusOnMount={bindingMode} />}
-    <div className="workspace-pane" key={query}>
-      {heading && <div className="composer-location-note" role="status">{heading}</div>}
-      {failedRepo && <button type="button" role="menuitem" className="app-menu-option" disabled={!available} onClick={() => void chooseRepo(failedRepo)}>{t("chat.cloudRetryPicker")}</button>}
-      {server && !available && <div className="composer-location-note" role="status">{t("chat.cloudServerUnavailable")}</div>}
-      {server || bindingMode ? query ? <GithubResults repo={null} query={query} active={active}
-        disabled={Boolean(pendingRepo) || (!bindingMode && !available)} select={(repo) => void chooseRepo(repo)} /> : <>
-        {showBound && repoRow(showBound, true)}
-        <div className="composer-location-note workspace-section-label">{t("chat.cloudRecentRepos")}</div>
-        {unboundRecents.length ? unboundRecents.map(({ repo }) => repoRow(repo))
-          : <div className="composer-location-note" role="status">{t("chat.cloudNoRecentRepos")}</div>}
-      </> : <>
-        {[...new Map([picker.cwd, ...picker.projects].map((path) => [localProjectKey(path), path])).values()].map((path) => {
-          const current = localProjectKey(path) === projectKey;
-          return <button key={path} type="button" className="app-menu-option" role="menuitemradio"
-            aria-checked={current} disabled={!current && !picker.changeProject} title={path} onClick={() => {
-              close(); if (!current) picker.changeProject?.(path);
-            }}><WorkLocationIcon kind="folder" active={current} /><span className="app-menu-copy">{getProjectDisplayName(path, picker.projects)}</span>
-            {current && showBound && <small title={showBound}>{t("chat.cloudBoundRepo")}</small>}
-          </button>;
-        })}
-        {picker.selectProject && <button type="button" className="app-menu-option" role="menuitem" onClick={() => { close(); picker.selectProject?.(); }}>{t("chat.switchProject")}…</button>}
-      </>}
-      {registered && !bindingMode && <>
-        <div className="composer-location-separator" role="separator" />
-        <button type="button" role="menuitem" className="app-menu-option" disabled={Boolean(pendingRepo)} onClick={() => { update("", false); setBindingMode(true); }}>
-          <WorkLocationIcon kind="cloud" /><span className="app-menu-copy">{t(showBound ? "chat.cloudChangeBinding" : "chat.cloudBindRepo")}</span>
-        </button>
-        {showBound && <button type="button" role="menuitem" className="app-menu-option" disabled={Boolean(pendingRepo)}
-          onClick={() => setChoices(bindRemoteProject(projectKey, null))}>{t("chat.cloudUnbindRepo")}</button>}
-      </>}
+    <div className="workspace-pane">
+      {!available && <div className="composer-location-note" role="status">{t("chat.cloudServerUnavailable")}</div>}
+      <div className="composer-location-note workspace-section-label">{t("chat.cloudRecentRepos")}</div>
+      {choices.recent.length ? choices.recent.map(({ repo }) => <button key={repo} type="button" role="menuitemradio" className="app-menu-option"
+        aria-checked={current(repo)} title={repo} disabled={!available} onClick={() => chooseRepo(repo)}>
+        <WorkLocationIcon kind="cloud" active={current(repo)} /><span className="app-menu-copy">{repo}</span>
+        {current(repo) && <AtelierIcon kind="check" className="composer-location-check" size={14} />}
+      </button>) : <div className="composer-location-note" role="status">{t("chat.cloudNoRecentRepos")}</div>}
     </div>
+    <div className="composer-location-separator" role="separator" />
+    <button type="button" role="menuitem" className="app-menu-option" disabled={!available} aria-haspopup="menu"
+      aria-expanded={Boolean(submenu)} aria-controls={submenu ? submenuId : undefined} onKeyDown={openWithArrow}
+      onClick={(event) => setSubmenu(submenu ? null : submenuAnchor(event.currentTarget))}>
+      <WorkLocationIcon kind="cloud" /><span className="app-menu-copy">{label}</span><AtelierIcon kind="right" size={12} />
+    </button>
+    {submenu && <GithubRepoSubmenu id={submenuId} anchor={submenu} label={label} back={() => setSubmenu(null)}
+      close={close} active={target.repo} disabled={!available} select={chooseRepo} />}
   </>;
+}
+
+function LocalProjectChoices({ picker, close }: { picker: CloudLocationPicker; close: () => void }) {
+  const { t } = useI18n();
+  const [choices, setChoices] = useState(readCloudProjectChoices);
+  const [submenu, setSubmenu] = useState<SubmenuAnchor | null>(null);
+  const submenuId = useId();
+  const projectKey = localProjectKey(picker.cwd);
+  const registered = !picker.noProject && picker.projects.some((path) => localProjectKey(path) === projectKey);
+  const bound = registered ? new Map(choices.bindings).get(projectKey) : undefined;
+  const paths = picker.noProject ? picker.projects.filter((path) => localProjectKey(path) !== projectKey) : [picker.cwd, ...picker.projects];
+  const bindLabel = t(bound ? "chat.cloudChangeBinding" : "chat.cloudBindRepo");
+  return <div className="workspace-pane">
+    {[...new Map(paths.map((path) => [localProjectKey(path), path]))].map(([key, path]) => {
+      const current = !picker.noProject && key === projectKey;
+      return <button key={key} type="button" className="app-menu-option" role="menuitemradio"
+        aria-checked={current} disabled={!current && !picker.changeProject} title={path} onClick={() => {
+          close(); if (!current) picker.changeProject?.(path);
+        }}><WorkLocationIcon kind="folder" active={current} /><span className="app-menu-copy">{getProjectDisplayName(path, picker.projects)}</span>
+        {current && bound && <small title={bound}>{t("chat.cloudBoundRepo")}</small>}
+      </button>;
+    })}
+    {picker.selectProject && <button type="button" className="app-menu-option" role="menuitem" onClick={() => { close(); picker.selectProject?.(); }}>{t("chat.switchProject")}…</button>}
+    {registered && <>
+      <div className="composer-location-separator" role="separator" />
+      <button type="button" role="menuitem" className="app-menu-option" aria-haspopup="menu"
+        aria-expanded={Boolean(submenu)} aria-controls={submenu ? submenuId : undefined} onKeyDown={openWithArrow}
+        onClick={(event) => setSubmenu(submenu ? null : submenuAnchor(event.currentTarget))}>
+        <WorkLocationIcon kind="cloud" /><span className="app-menu-copy">{bindLabel}</span><AtelierIcon kind="right" size={12} />
+      </button>
+      {bound && <button type="button" role="menuitem" className="app-menu-option"
+        onClick={() => setChoices(bindRemoteProject(projectKey, null))}>{t("chat.cloudUnbindRepo")}</button>}
+      {submenu && <GithubRepoSubmenu id={submenuId} anchor={submenu} label={bindLabel} back={() => setSubmenu(null)}
+        close={close} active={bound} select={(repo) => { bindRemoteProject(projectKey, repo); close(); }} />}
+    </>}
+    {(picker.selectNoProject || picker.noProject) && <>
+      <div className="composer-location-separator" role="separator" />
+      <button type="button" role="menuitemradio" aria-checked={Boolean(picker.noProject)} className="app-menu-option" onClick={() => {
+        close(); if (!picker.noProject) picker.selectNoProject?.();
+      }}>
+        <AtelierIcon kind="close" size={16} /><span className="app-menu-copy">{t("chat.locationNoProject")}</span>
+      </button>
+    </>}
+  </div>;
 }
 
 export function LocalBranchChoices({ picker, close }: { picker: CloudLocationPicker; close: () => void }) {

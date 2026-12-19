@@ -449,6 +449,12 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
   - 设置项目脚本后，新会话会自动执行；
   - 结束第一个会话后，checkout 被删除，对话记录和成果还在。
 
+## 新建会话的远程入口
+
+- `ComposerWorkLocation` 在未发送的项目和独立会话里都提供「本机 / 远程」。本机的「不选项目」使用服务端返回的聊天根目录；远程始终要求选仓库。服务器、仓库和分支分开选，仓库搜索和分支列表沿用 `/api/cloud/repos`、`/api/cloud/branches`。
+- `RemoteComposer` 由 `probe` 取模型，按服务器记忆。`start` 发送 `base: ""` 表示仓库默认分支（要求 Worker ≥ 0.5.0），不指定工作分支。显式选分支仍可用旧版 Worker。切换位置可带文字和图片，不发送本机文件。相同请求丢失回执时复用任务 UUID，重试键只存摘要，不存提示或图片。
+- 成功后先写任务摘要，再通过 `startedWorkerSession` 打开 P2 会话。旧 Debian 会话仍可在侧栏打开并使用 `/swarm`；侧栏云项目的「＋」和继续工作仍走项目表单。浏览器回归：`node e2e/work-location.mjs`、`node e2e/worker-chat.mjs`、`node --test components/ComposerWorkLocation.worker.browser.mjs`。
+
 ## Worker 0.5.0 对话发布与合并
 
 - 新任务把选定的起始分支记为 `base`。留空时，Worker 在首次创建时查询 GitHub 的 `default_branch`。工作分支 `branch` 沿用 `pi/YYYY-MM-DD-xxxx` 命名，也可指定新分支。PR 从 `branch` 指向 `base`。旧任务缺失的 `base` 按 `main` 处理，直接在已有功能分支工作的旧任务仍向 `main` 提 PR。
@@ -464,7 +470,7 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
 | P3 持久云项目 | 见上方「P3 持久云项目」一节 | 第二个会话直接用上次装好的依赖；未提交修改不丢 |
 | P4 交互预览 | Three.js 离线场景包（隔离的本地资源服务和预览窗口，不放宽现有 iframe 沙箱硬规则）；运行中的开发服务器通过专用 SSH 端口转发实时预览 | 断网后能进地图、转视角、听音效 |
 | P5 GitHub 闭环 | 成果与代码状态关联、显示 CI 检查详情 | 从开分支到合并全程在聊天中完成 |
-| P6 收敛 | Worker 上的 `/swarm`；旧 Debian 入口退出新建菜单 | 关掉桌面团队仍运行 |
+| P6 收敛 | Worker 上的 `/swarm`（旧 Debian 入口已退出新建菜单） | 关掉桌面团队仍运行 |
 | P7 专业媒体 | Remotion 成片与 Player、Blender 渲染和工程交付 | — |
 
 ## 安全边界（全阶段不变）

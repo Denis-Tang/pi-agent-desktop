@@ -45,12 +45,14 @@ test("opening a chat closes and guards every project workbench entry point", () 
   assert.match(source, /onNewTerminal=\{visibleProjectCwd \? \(\) => handleOpenTerminal\(visibleProjectCwd\) : undefined\}/);
 });
 
-test("chat composer and project picker cannot switch back into a project", () => {
-  assert.match(source, /const handleProjectChangeFromComposer = useCallback\(\(projectRoot: string\) => \{\s*if \(selectedSession \|\| isChatWorkspaceActive\) return;/);
-  assert.match(source, /const handleSelectProjectFromComposer = useCallback\(async \(\) => \{\s*if \(!desktopMode \|\| isChatWorkspaceActive\) return;/);
-  assert.match(source, /onSelectProject=\{desktopMode && !isChatWorkspaceActive/);
-  assert.match(source, /projectOptions=\{selectedSession \|\| isChatWorkspaceActive \? \[\] : availableProjectRoots\}/);
-  assert.match(source, /onProjectChange=\{selectedSession \|\| isChatWorkspaceActive \? undefined : handleProjectChangeFromComposer\}/);
+test("only an unsent chat may choose a project; no project uses the server-owned chat root", () => {
+  assert.match(source, /const handleProjectChangeFromComposer = useCallback\(async \(cwd: string\) => \{\s*if \(selectedSession\) return;/);
+  assert.match(source, /const handleSelectProjectFromComposer = useCallback\(async \(\) => \{\s*if \(!desktopMode \|\| \(selectedSession && isChatWorkspaceActive\)\) return;/);
+  assert.match(source, /onSelectProject=\{desktopMode && !\(selectedSession && isChatWorkspaceActive\)/);
+  assert.match(source, /projectOptions=\{selectedSession \? \[\] : availableProjectRoots\}/);
+  assert.match(source, /onProjectChange=\{selectedSession \? undefined : handleProjectChangeFromComposer\}/);
+  assert.match(source, /onSelectNoProject=\{!selectedSession && chatWorkspaceCwd\s*\? \(\) => void handleProjectChangeFromComposer\(chatWorkspaceCwd\)/);
+  assert.match(source, /rekeyDraft\(source, parkedNewSessionDraftKey\(previousCwd\)\);\s*handleNewSession\([^\n]+cwd === chatWorkspaceCwd \? "chat" : "project"\)/);
 });
 
 test("a chat with a folder shows that folder in the right panel, but never a terminal", () => {

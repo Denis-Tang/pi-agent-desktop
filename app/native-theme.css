@@ -5408,18 +5408,62 @@ html.dark {
   border-radius: var(--radius-md);
 }
 
+/* The location row belongs to a fresh draft, never a running session. */
+.composer-workspace-shell {
+  padding: 4px;
+  border: var(--hairline) solid var(--border);
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--bg-panel) 66%, var(--surface));
+}
+.composer-workspace-shell .chat-composer {
+  padding: 0;
+  border-radius: 22px !important;
+  box-shadow: none !important;
+}
+.composer-workspace-shell .chat-composer-editor {
+  flex-wrap: wrap;
+  gap: 4px !important;
+  padding: 0 10px 10px 8px !important;
+}
+.composer-workspace-shell .chat-composer-editor > .chat-input-textarea {
+  order: -1;
+  flex: 0 0 100% !important;
+  min-height: 52px !important;
+  padding: 14px 8px 6px 10px;
+}
+.composer-workspace-shell .composer-attach-button { align-self: center; margin: 0; }
+.composer-workspace-shell .chat-composer-controls,
+.composer-workspace-shell .composer-remote-controls {
+  flex: 1 1 0;
+  min-width: 0;
+  align-self: center;
+  margin: 0 !important;
+  padding: 0;
+}
+.composer-workspace-shell .chat-composer-controls > div:first-child { min-width: 0; flex-shrink: 1 !important; }
+.composer-workspace-shell .chat-composer-controls .model-selector.is-toolbar > button,
+.composer-remote-controls .composer-remote-model {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 32px;
+  padding-inline: 8px !important;
+  border: none;
+  background: transparent;
+  font-size: var(--fs-body) !important;
+  color: var(--text);
+}
 .composer-location-bar {
   position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 2px;
-  padding: 0 10px 2px;
+  gap: 4px;
+  padding: 5px 10px;
 }
-.composer-location-bar .composer-location-chip,
-.composer-remote-controls .composer-location-chip {
-  padding-inline: 12px;
-  gap: 7px;
+.composer-location-bar .composer-location-chip {
+  padding-inline: 6px;
+  gap: 6px;
+  font-size: var(--fs-body);
 }
 .composer-location-chip {
   max-width: 100%;
@@ -5449,17 +5493,19 @@ html.dark {
   --composer-location-menu-width: min(304px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
-  height: 280px;
   overflow: hidden;
 }
+.composer-work-location-menu.composer-work-location-submenu { z-index: calc(var(--z-menu) + 1); }
+.composer-work-location-menu:has(.workspace-search, .workspace-git-page) { height: 280px; }
+.composer-location-choices .app-menu-option { min-height: 50px; }
+.composer-work-location-menu .composer-location-check { margin-inline-start: auto; color: var(--text-muted); }
 .workspace-picker .workspace-pane {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
-.workspace-picker .workspace-search { flex: none; }
+.workspace-picker .workspace-search { flex: none; margin-block-end: var(--menu-row-gap); }
 .workspace-picker .workspace-search input {
   width: 100%;
   min-height: var(--control-h-md);
@@ -5476,9 +5522,11 @@ html.dark {
   outline-offset: -1px;
 }
 .workspace-picker .workspace-section-label { padding-block-end: 2px; }
-.composer-location-bar .composer-location-chip { flex: 0 1 auto; min-width: 0; }
+.composer-location-bar .composer-location-chip:first-child { flex: none; }
+.composer-location-bar .composer-location-chip:nth-child(3) { flex: none; max-width: 38%; }
 @media (max-width: 480px) {
-  .composer-location-bar .composer-location-chip:not(:first-child) { padding-inline: 6px; gap: 4px; }
+  .composer-workspace-shell .composer-location-bar { padding-inline: 4px; gap: 0; }
+  .composer-location-bar .composer-location-chip { padding-inline: 5px; gap: 4px; }
   .composer-location-bar .composer-location-chip svg:last-child,
   .composer-location-bar .composer-location-chip .workspace-owner { display: none; }
 }
@@ -5507,7 +5555,7 @@ html.dark {
 .composer-location-separator { border-top: 1px solid var(--separator); margin: var(--menu-row-gap) 3px 0; }
 
 .composer-remote-preview { display: flex; flex-direction: column; justify-content: center; height: 100%; overflow: auto; }
-.composer-remote-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.composer-remote-controls { display: flex; align-items: center; }
 .composer-remote-note { margin: 6px 0 0; padding-inline: 12px; color: var(--text-muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .composer-remote-note:empty { margin: 0; }
 .composer-remote-error { color: var(--danger); }

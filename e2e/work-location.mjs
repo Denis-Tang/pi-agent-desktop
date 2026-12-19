@@ -5,7 +5,6 @@ import { createServer } from "node:http";
 import postcss from "postcss";
 import tailwind from "@tailwindcss/postcss";
 import { chromium } from "playwright";
-import { captureEditor } from "./composer-geometry.mjs";
 
 const output = "test-results/work-location";
 await mkdir(output, { recursive: true });
@@ -28,25 +27,28 @@ const secondRepo = "octocat/second";
 const retiredBranch = "feature/retired";
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Zk1sAAAAASUVORK5CYII=";
 const branchFixture = { projectRoot: root, projectKey: root, isGit: true, isTopLevel: true, branches: ["main", "fixture-branch"], remoteBranches: [], worktrees: [{ path: root, branch: "main", isMain: true }] };
-const primary = { id: "10000000-0000-4000-8000-000000000001", name: "工作室 ARM 开发服务器", sshHost: "honor-dev", enabled: true };
-const secondary = { id: "fixture-b", name: "实验室服务器", sshHost: "fixture-alias-b", enabled: true };
+const primary = { id: "10000000-0000-4000-8000-000000000001", name: "工作室 ARM 开发服务器", sshHost: "fixture-alias-a", enabled: true };
+const secondary = { id: "10000000-0000-4000-8000-000000000002", name: "实验室服务器", sshHost: "fixture-alias-b", enabled: true };
 const hidden = { id: "fixture-disabled", name: "已停用的机器", sshHost: "fixture-alias-disabled", enabled: false };
 
 try {
   for (const theme of ["light", "dark"]) for (const width of [1280, 320]) {
     const page = await browser.newPage({ viewport: { width, height: 720 }, colorScheme: theme, hasTouch: width === 320, isMobile: width === 320, reducedMotion: "reduce" });
-    const cloud = [], local = [], created = [], submissions = [], cloudPrompts = [], errors = [];
+    const cloud = [], local = [], created = [], submissions = [], probes = [], legacyStarts = [], cloudPrompts = [], errors = [];
+    const workerModels = ["fixture-worker/first", "fixture-worker/vision"];
+    const firstWorkerPrompt = 'Implement the Worker fixture feature\n\n  Keep @scope/pkg unchanged.';
     const firstSwarmPrompt = '  /swarm Implement the fixture feature\n\n  Keep @scope/pkg unchanged.  ';
     const followupSwarmPrompt = '  /swarm Review @scope/pkg and #"literal"\n  Preserve indentation.  ';
     let worktrees = branchFixture.worktrees;
     const switched = [];
-    let servers = [primary, secondary, hidden], revision = "initial";
-    let holdStatus, holdSubmit, holdSearch, holdServers, allHealthy = false;
-    let includeRetiredBranch = true;
+    let servers = [primary, hidden], revision = "initial";
+    let holdProbe, holdSubmit, holdSearch, holdServers;
     const remoteSession = { sessionId: "remote-fixture-session", cwd: "D:/fixture/cloud-workspaces/0123456789abcdef", task: "0123456789abcdef" };
+    const workerHistory = new Map();
     const cloudChild = { id: "remote-fixture-member", cwd: remoteSession.cwd, path: "/fixture/member.jsonl",
       name: "API member", firstMessage: "Review API", created: "2026-01-01T00:00:00.000Z", modified: "2026-01-01T00:00:00.000Z", messageCount: 1,
       relation: { kind: "subagent", parentSessionId: remoteSession.sessionId, status: "running", profile: "api" } };
+    const legacyInfo = { ...cloudChild, id: remoteSession.sessionId, relation: undefined, name: 'Cloud swarm' };
     const taskActions = [];
     let paused = false;
     page.on("pageerror", (error) => errors.push(error.message));
@@ -55,17 +57,17 @@ try {
       localStorage.setItem("pi-theme", theme);
       const fetch = window.fetch;
       window.cloudCacheModes = [];
-      window.lastStatusSignal = null;
+      window.lastProbeSignal = null;
       window.fetch = (url, init) => {
         if (String(url).startsWith("/api/cloud/")) window.cloudCacheModes.push(init?.cache);
-        if (String(url).startsWith("/api/cloud/status?")) window.lastStatusSignal = init?.signal;
+        if (url === "/api/cloud/worker" && JSON.parse(init?.body ?? "{}").action === "probe") window.lastProbeSignal = init?.signal;
         return fetch(url, init);
       };
     }, theme);
     await page.route("**/*", async (route) => {
       const req = route.request();
-      if (!req.url().startsWith(base)) return route.abort();
-      const { pathname, searchParams } = new URL(req.url());
+      const { origin, pathname, searchParams } = new URL(req.url());
+      if (origin !== base) return route.abort();
       if (!pathname.startsWith("/api/")) return route.continue();
       if (pathname.startsWith("/api/cloud/")) {
         const id = searchParams.get("server");
@@ -83,25 +85,29 @@ try {
           if (action === "resume") paused = false;
           return route.fulfill({ json: { task: remoteSession.task, repo: "example-org/very-long-project-name", base: "feature/one", paused, patch: action === "export" ? "D:/fixture/change.patch" : undefined } });
         }
-        if (pathname.endsWith("/sessions")) {
-          submissions.push(req.postDataJSON());
-          if (submissions.length === 1) return route.abort("failed");
-          if (submissions.length === 2) return route.fulfill({ status: 503, json: { error: "Fixture: model unavailable", task: remoteSession.task, cwd: remoteSession.cwd } });
-          await holdSubmit;
-          return route.fulfill({ json: remoteSession });
+        if (pathname === "/api/cloud/sessions" && req.method() === "POST") {
+          legacyStarts.push(req.postDataJSON());
+          return route.fulfill({ status: 410, json: { error: "Obsolete Debian creation endpoint" } });
         }
-        if (pathname.endsWith("/status")) {
-          if (holdStatus) {
-            await holdStatus;
-            // A ready response from a now-disabled server must not reopen/enable the old menu.
-            return route.fulfill({ json: { online: true, worker: true, vpn: true, debian: true, docker: true } }).catch(() => {});
+        if (pathname === "/api/cloud/worker") {
+          const body = req.postDataJSON();
+          assert.equal(req.method(), "POST");
+          assert.equal(req.headers()["x-pi-cloud"], "status");
+          if (body.action === "probe") {
+            probes.push(body.serverId);
+            if (body.serverId === secondary.id) await holdProbe;
+            return route.fulfill({ json: { installed: true, version: "0.5.0", github: true, authorized: true, models: workerModels } }).catch(() => {});
           }
-          if (allHealthy) return route.fulfill({ json: { online: true, worker: true, vpn: true, debian: true, docker: true } });
-          if (id === secondary.id) return route.fulfill({ json: { online: true, worker: true, vpn: false, debian: true, docker: true } });
-          if (width === 320 && theme === "light") return route.fulfill({ status: 503, json: { error: "no snapshot" } });
-          if (width === 320) return route.fulfill({ json: { online: false, worker: false, vpn: false, debian: false, docker: false,
-            controllerIssue: "not-configured" } });
-          return route.fulfill({ json: { online: width === 1280, worker: theme === "light", vpn: true, debian: true, docker: false } });
+          if (body.action === "start") {
+            submissions.push(body);
+            if (submissions.length === 1) return route.abort("failed");
+            if (submissions.length === 2) return route.fulfill({ status: 409, json: { error: "Fixture: model unavailable" } });
+            await holdSubmit;
+            const task = { id: body.id, repo: body.repo, base: body.base || "main", branch: "", model: body.model, state: "completed", output: "" };
+            workerHistory.set(`worker.${body.serverId}.${body.id}`, body.prompt);
+            return route.fulfill({ json: task }).catch(() => {});
+          }
+          throw new Error(`Unexpected Worker action: ${body.action}`);
         }
         if (pathname.endsWith("/repos")) {
           assert.ok(query, "never enumerate GitHub repositories");
@@ -116,7 +122,7 @@ try {
         if (pathname.endsWith("/branches")) {
           if (repository === secondRepo) return route.fulfill({ json: { branches: ["release", "trunk"], defaultBranch: "trunk" } });
           if (repository === repo) {
-            const branches = query ? ["feature/one", ...(includeRetiredBranch ? [retiredBranch] : [])].filter((branch) => branch.includes(query))
+            const branches = query ? ["feature/one", retiredBranch].filter((branch) => branch.includes(query))
               : page === "2" ? [retiredBranch] : ["feature/one", "main"];
             return route.fulfill({ json: { branches, defaultBranch: "main", hasMore: !query && page !== "2" } });
           }
@@ -140,19 +146,28 @@ try {
         }
         return route.fulfill({ json: { ...branchFixture, worktrees, currentWorktreePath: searchParams.get("cwd") } });
       }
-      if (pathname === "/api/models") return route.fulfill({ json: { models: {}, modelList: [{ id: "fixture", name: "Pi Model", provider: "fixture", input: ["text", "image"] }, { id: "alternate", name: "Alternate Model", provider: "fixture", input: ["text", "image"] }], defaultModel: { provider: "fixture", modelId: "fixture" } } });
+      if (pathname === "/api/models") {
+        if (searchParams.has("cloud")) local.push(`${pathname}?${searchParams}`);
+        return route.fulfill({ json: { models: {}, modelList: [{ id: "fixture", name: "Pi Model", provider: "fixture", input: ["text", "image"] }, { id: "alternate", name: "Alternate Model", provider: "fixture", input: ["text", "image"] }], defaultModel: { provider: "fixture", modelId: "fixture" } } });
+      }
       if (pathname === '/api/sessions') return route.fulfill({ json: { sessions: [
         { id: 'fixture-session', cwd: root, path: 'D:/fixture/session.jsonl', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z', firstMessage: '工作位置交互预览', messageCount: 1 },
-        { ...cloudChild, id: remoteSession.sessionId, cwd: remoteSession.cwd, relation: undefined, name: 'Cloud swarm' }, cloudChild,
+        legacyInfo, cloudChild,
       ], runningSessionIds: [cloudChild.id] } });
       if (pathname === `/api/sessions/${cloudChild.id}`) return route.fulfill({ json: { info: cloudChild, context: {
         messages: [{ role: "user", content: "Member transcript", timestamp: 0 }], entryIds: ["member-entry"],
       }, tree: [], leafId: "member-entry" } });
       if (pathname === '/api/sessions/search') return route.fulfill({ json: { results: [] } });
       if (pathname === "/api/sessions/fixture-session") return route.fulfill({ json: { context: { messages: [], entryIds: [] }, tree: [], leafId: null } });
-      if (pathname === `/api/sessions/${remoteSession.sessionId}`) return route.fulfill({ json: { sessionId: remoteSession.sessionId, context: {
-        messages: [{ role: "user", content: submissions.at(-1).message, timestamp: 0 }], entryIds: ["remote-entry"],
+      if (pathname === `/api/sessions/${remoteSession.sessionId}`) return route.fulfill({ json: { info: legacyInfo, context: {
+        messages: [{ role: "user", content: firstSwarmPrompt, timestamp: 0 }], entryIds: ["remote-entry"],
       }, tree: [], leafId: "remote-entry" } });
+      if (pathname.startsWith("/api/sessions/worker.")) {
+        const prompt = workerHistory.get(pathname.split("/").at(-1));
+        if (prompt) return route.fulfill({ json: { context: {
+          messages: [{ role: "user", content: prompt, timestamp: 0 }], entryIds: ["worker-entry"],
+        }, tree: [], leafId: "worker-entry" } });
+      }
       if (/^\/api\/agent\/[^/]+\/lease$/.test(pathname)) return route.fulfill({ status: 403, json: {} });
       if (req.method() === "POST" && pathname === `/api/agent/${remoteSession.sessionId}`) {
         const command = req.postDataJSON();
@@ -163,7 +178,7 @@ try {
         local.push(pathname);
         return route.fulfill({ status: 403, json: { error: "fixture: execution prevented" } });
       }
-      if (pathname === `/api/agent/${remoteSession.sessionId}/events`) return route.fulfill({
+      if (pathname === `/api/agent/${remoteSession.sessionId}/events` || /^\/api\/agent\/worker\.[^/]+\/events$/.test(pathname)) return route.fulfill({
         contentType: 'text/event-stream', body: 'data: {"type":"connected","running":false}\n\n',
       });
       if (/\/events$/.test(pathname)) return route.fulfill({ contentType: "text/event-stream", body: "event: close\ndata: {}\n\n" });
@@ -177,27 +192,39 @@ try {
     const pasted = page.locator(".chat-input-shell img[src^='data:image/'], .chat-input-shell img[src^='blob:']");
     const bar = page.locator(".composer-location-bar");
     page.setDefaultTimeout(5000);
-    const localTrigger = page.getByRole("button", { name: "工作位置: 本地" });
-    const remoteTrigger = page.getByRole("button", { name: `工作位置: ${primary.name}` });
-    const secondTrigger = page.getByRole("button", { name: `工作位置: ${secondary.name}` });
+    const localTrigger = bar.getByRole("button", { name: "工作位置: 本机", exact: true });
+    const remoteTrigger = bar.getByRole("button", { name: "工作位置: 远程", exact: true });
+    const primaryTrigger = remoteTrigger.and(page.locator(`[title="${primary.name}"]`));
+    const secondTrigger = remoteTrigger.and(page.locator(`[title="${secondary.name}"]`));
     const projectTrigger = bar.getByRole("button", { name: /^项目: / });
     const branchTrigger = bar.getByRole("button", { name: /^分支: / });
     const locationMenu = page.getByRole("menu", { name: "工作位置", exact: true });
     const projectMenu = page.getByRole("menu", { name: "项目", exact: true });
     const branchMenu = page.getByRole("menu", { name: "分支", exact: true });
-    const repoSearch = projectMenu.getByRole("searchbox", { name: /^搜索 GitHub 仓库/ });
+    const serversMenu = page.getByRole("menu", { name: "远程", exact: true });
+    const reposMenu = page.getByRole("menu", { name: "GitHub 仓库", exact: true });
+    const repoSearch = reposMenu.getByRole("searchbox", { name: /^搜索 GitHub 仓库/ });
     const branchSearch = branchMenu.getByRole("searchbox", { name: /^搜索分支/ });
-    const serverOption = (server) => locationMenu.getByRole("menuitemradio", { name: server.name, exact: true });
+    const remoteOption = locationMenu.getByRole("menuitem", { name: /^远程/ }).or(locationMenu.getByRole("menuitemradio", { name: /^远程/ }));
+    const serverOption = (server) => serversMenu.getByRole("menuitemradio", { name: server.name, exact: true });
+    const locationRows = locationMenu.locator('.workspace-pane > [role^="menuitem"]');
+    const defaultBranch = branchTrigger.filter({ hasText: '仓库默认' });
+    const refreshServers = async (next, nextRevision) => {
+      servers = next;
+      revision = nextRevision;
+      const refresh = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/cloud/servers");
+      await page.evaluate(() => window.dispatchEvent(new Event("pi:cloud-servers-changed")));
+      await refresh;
+    };
     const send = page.getByRole("button", { name: "发送", exact: true });
     const suffix = `${theme}-${width}.png`;
     await bar.waitFor();
     assert.equal(await bar.getByRole("button").count(), 3);
-    const localEditor = await captureEditor(page);
-    const localTab = locationMenu.getByRole("menuitemradio", { name: "本地", exact: true });
+    const localTab = locationMenu.getByRole("menuitemradio", { name: /^本机/ });
     const worktreeAction = branchMenu.getByRole("menuitem", { name: /^工作树/ });
-    const inspectPane = async (menu, name) => {
+    const inspectPane = async (menu, name, count = 1) => {
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      assert.equal(await page.locator('.native-popover:visible').count(), 1, name);
+      assert.equal(await page.locator('.native-popover:visible').count(), count, name);
       const rect = await menu.boundingBox();
       assert.ok(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= width + 1 && rect.y + rect.height <= (await bar.boundingBox()).y + 1, `${name} stays above the composer`);
       assert.ok(await menu.locator('.workspace-pane').evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && [...el.querySelectorAll('[role=menu],[role=listbox]')].every((child) => {
@@ -207,8 +234,42 @@ try {
       await menu.screenshot({ path: `${output}/panel-${name}-${suffix}` });
       return [rect.width, rect.height];
     };
-    assert.ok((await bar.boundingBox()).y < (await input.boundingBox()).y);
-    assert.equal(await page.locator(".chat-composer-controls .chat-project-context").count(), 0);
+    const inspectComposer = async (chips) => {
+      await input.focus();
+      await page.evaluate(() => document.fonts.ready);
+      const geometry = await bar.evaluate((row) => {
+        const wrapper = row.closest('.composer-workspace-shell');
+        const card = wrapper.querySelector('.chat-composer');
+        const editor = card.querySelector('textarea');
+        const style = getComputedStyle(editor);
+        const shell = getComputedStyle(card);
+        const surface = (el) => getComputedStyle(el).backgroundColor;
+        const bounds = (el) => el.getBoundingClientRect();
+        const cy = (el) => { const rect = bounds(el); return rect.top + rect.height / 2; };
+        const rowBox = bounds(row), cardBox = bounds(card), wrapperBox = bounds(row.parentElement);
+        return {
+          count: row.querySelectorAll('.composer-location-chip').length,
+          colors: [surface(wrapper), surface(card)],
+          nested: cardBox.left > wrapperBox.left && cardBox.right < wrapperBox.right && cardBox.bottom < wrapperBox.bottom && rowBox.bottom <= cardBox.top,
+          toolbar: ['.composer-attach-button', '.model-selector > button, .composer-remote-model', '.composer-send-button'].map((selector) => cy(card.querySelector(selector))),
+          editor: [style.fontFamily, style.fontSize, style.lineHeight, style.color, bounds(editor).height, shell.borderRadius, shell.borderWidth],
+          focused: editor === document.activeElement,
+          outline: style.outlineStyle, border: style.borderStyle, resize: style.resize,
+          sendSize: [bounds(card.querySelector('.composer-send-button')).width, bounds(card.querySelector('.composer-send-button')).height],
+        };
+      });
+      assert.equal(geometry.count, chips);
+      assert.ok(geometry.nested, 'location chips and inset input card share the outer frame');
+      assert.notEqual(geometry.colors[0], 'rgba(0, 0, 0, 0)', 'the outer frame has its own background');
+      assert.notEqual(...geometry.colors, 'the input card has a different surface');
+      assert.ok(Math.max(...geometry.toolbar) - Math.min(...geometry.toolbar) <= 1, 'attach, model and send share the bottom row');
+      assert.equal(await page.locator(".chat-composer-controls .chat-project-context").count(), 0);
+      assert.equal(geometry.focused, true);
+      assert.deepEqual([geometry.outline, geometry.border, geometry.resize], ['none', 'none', 'none']);
+      assert.deepEqual(geometry.sendSize, Array(2).fill(width === 320 ? 44 : 36));
+      return geometry.editor;
+    };
+    const localEditor = await inspectComposer(3);
     assert.deepEqual(cloud, []);
     await page.screenshot({ path: `${output}/local-${suffix}` });
     const sidebar = page.locator('aside.app-sidebar');
@@ -230,12 +291,9 @@ try {
         sidebarRight: ['.sidebar-chrome-button:last-child', '.sidebar-project-tree-tools button:last-child', '.sidebar-project-tree-row-actions button:last-child'].map(cx),
         icons: ['.sidebar-search-icon', '.sidebar-new-plus', '.sidebar-tasks-row svg', '.sidebar-artifacts-row svg', '.sidebar-project-tree-folder'].map(cx),
         labels: ['.sidebar-scheduled-label', '.sidebar-project-tree-name', '.session-item-title'].map(s => rect(s).x),
-        composerIcons: ['.composer-location-bar svg', '.composer-attach-button svg', '.model-selector svg'].map(cx),
-        composerLabels: ['.composer-location-chip span', '.model-selector button span'].map(s => rect(s).x),
         locationRow: ['.composer-location-chip svg', '.composer-location-chip span'].map(cy),
         modelRow: ['.model-selector button svg', '.model-selector button span'].map(cy),
-        editorRow: ['.composer-attach-button svg', '.chat-input-textarea', '.composer-send-button svg'].map(cy),
-        rightEdge: [cx('.composer-send-button'), Math.max(...[...document.querySelectorAll('.chat-composer-controls button svg')].map(el => el.getBoundingClientRect()).filter(r => r.width).map(r => r.x + r.width / 2))],
+        editorRow: ['.composer-attach-button', '.model-selector button', '.composer-send-button'].map(cy),
       };
     });
     console.log(suffix, layout);
@@ -257,7 +315,7 @@ try {
 
     await projectTrigger.press("ArrowDown");
     await projectMenu.getByRole("menuitemradio", { name: "other" }).waitFor();
-    const frame = await inspectPane(projectMenu, 'local-project');
+    await inspectPane(projectMenu, 'local-project');
     await projectMenu.getByRole("menuitem", { name: /切换项目/ }).click();
     await page.waitForFunction(() => document.querySelector("#fixture-settings").textContent === "select-project");
     assert.deepEqual(cloud, []);
@@ -266,195 +324,173 @@ try {
     await localTrigger.press("ArrowDown");
     await locationMenu.waitFor();
     assert.equal(await localTab.getAttribute("aria-checked"), "true");
-    assert.deepEqual(await inspectPane(locationMenu, 'servers-loading'), frame);
+    assert.equal(await remoteOption.isDisabled(), true);
+    await inspectPane(locationMenu, 'servers-loading');
     releaseServers(); holdServers = undefined;
-    await serverOption(primary).waitFor();
-    await serverOption(secondary).waitFor();
-    assert.equal(await serverOption(hidden).count(), 0);
-    assert.deepEqual(await inspectPane(locationMenu, 'servers'), frame);
-    const folder = locationMenu.getByRole("menuitem", { name: /打开远程文件夹/ });
-    assert.match(await folder.getAttribute("title"), /暂不可用/);
-    assert.equal(await folder.isDisabled(), true);
-    await folder.evaluate((button) => button.click());
-    assert.equal(await localInput.count(), 1, "folder placeholder cannot switch to an executable session");
+    await locationMenu.getByRole('menuitemradio', { name: /^远程/ }).waitFor();
+    assert.equal(await locationRows.count(), 2, 'only local and remote, with no standalone Worker, folder or runtime entries');
+    assert.equal(await locationRows.locator('small').count(), 2, 'both locations have descriptions');
+    assert.equal(await remoteOption.getAttribute('aria-haspopup'), null, 'one enabled server does not need a submenu');
+    const [, singleHeight] = await inspectPane(locationMenu, 'server-single');
+    assert.ok(singleHeight < 220, 'location height follows two rows rather than reserving 280px for a search');
     await page.keyboard.press("Escape");
     assert.equal(await localTrigger.evaluate((el) => el === document.activeElement), true);
-    await localTrigger.click();
-    await locationMenu.getByRole("menuitem", { name: "管理服务器…" }).click();
-    await page.waitForFunction(() => document.querySelector("#fixture-settings").textContent === "servers");
 
-    const repoOption = (name) => projectMenu.getByRole("menuitemradio", { name: new RegExp(name.replaceAll('/', '\\/')) });
+    const repoOption = (name, menu = projectMenu) => menu.getByRole("menuitemradio", { name: new RegExp(name.replaceAll('/', '\\/')) });
     const searchRequests = () => cloud.filter(({ path }) => path.endsWith('/repos')).length;
-    const selectServer = async (trigger, server) => { await trigger.click(); await serverOption(server).click(); };
+    const selectServer = async (trigger, server) => {
+      await trigger.click();
+      if (servers.filter(({ enabled }) => enabled).length > 1) {
+        await locationMenu.getByRole('menuitem', { name: /^远程/ }).press('ArrowRight');
+        await serverOption(server).click();
+      } else await remoteOption.click();
+      await remoteTrigger.and(page.locator(`[title="${server.name}"]`)).waitFor();
+    };
     const backLocal = async (trigger = remoteTrigger) => {
       await trigger.click(); await localTab.click(); await localInput.waitFor();
     };
     const chooseGithub = async () => {
       await selectServer(localTrigger, primary);
+      await projectTrigger.click();
       await repoOption(repo).click();
-      await remoteTrigger.waitFor();
+      await projectTrigger.filter({ hasText: repo.split('/')[1] }).waitFor();
+    };
+    const openRepoSearch = async () => {
+      await projectMenu.getByRole('menuitem', { name: /^GitHub 仓库/ }).click();
+      await repoSearch.waitFor();
     };
     await selectServer(localTrigger, primary);
-    await repoSearch.waitFor();
+    assert.equal(await serversMenu.count(), 0);
+    await projectTrigger.click();
     assert.equal(searchRequests(), 0, "switching to the server leads directly to recent projects, without GitHub enumeration");
-    assert.deepEqual(await inspectPane(projectMenu, 'recent-empty'), frame);
-    if (width === 1280 && theme === 'light') {
-      // Reproduce the original layout regression without changing production CSS.
-      const bad = await page.addStyleTag({ content: '.workspace-picker { height: fit-content !important; }' });
-      try {
-        const rect = await projectMenu.boundingBox();
-        assert.notDeepEqual([rect.width, rect.height], frame, 'the size gate must catch a content-sized popover');
-      } finally { await bad.evaluate(el => el.remove()); }
-    }
+    await inspectPane(projectMenu, 'recent-empty');
+    assert.equal(await projectMenu.getByRole('menuitemradio', { name: /不选项目/ }).count(), 0);
+    await openRepoSearch();
     await repoSearch.fill('empty');
-    await projectMenu.getByText('没有匹配的仓库').waitFor();
-    assert.deepEqual(await inspectPane(projectMenu, 'repos-empty'), frame);
+    await reposMenu.getByText('没有匹配的仓库').waitFor();
+    const repoFrame = await inspectPane(reposMenu, 'repos-empty', 2);
     await repoSearch.fill('fail');
-    await projectMenu.getByRole('menuitem', { name: '重试', exact: true }).waitFor();
-    assert.deepEqual(await inspectPane(projectMenu, 'repos-error'), frame);
+    await reposMenu.getByRole('menuitem', { name: '重试', exact: true }).waitFor();
+    assert.deepEqual(await inspectPane(reposMenu, 'repos-error', 2), repoFrame);
     let releaseSearch;
     holdSearch = new Promise((resolve) => { releaseSearch = resolve; });
     await repoSearch.fill('example');
-    await projectMenu.getByText('正在加载仓库…').waitFor();
-    assert.deepEqual(await inspectPane(projectMenu, 'repos-loading'), frame);
+    await reposMenu.getByText('正在加载仓库…').waitFor();
+    assert.deepEqual(await inspectPane(reposMenu, 'repos-loading', 2), repoFrame);
     releaseSearch(); holdSearch = undefined;
-    await repoOption(repo).waitFor();
-    assert.deepEqual(await inspectPane(projectMenu, 'repos'), frame);
-    const scroller = projectMenu.locator('.workspace-pane');
+    await repoOption(repo, reposMenu).waitFor();
+    assert.deepEqual(await inspectPane(reposMenu, 'repos', 2), repoFrame);
+    const scroller = reposMenu.locator('.workspace-pane');
     assert.ok(await scroller.evaluate(el => el.scrollHeight > el.clientHeight && el.parentElement.scrollHeight === el.parentElement.clientHeight), 'only the rows scroll');
-    await projectMenu.getByRole('menuitem', { name: '加载更多' }).click();
-    await repoOption(secondRepo).waitFor();
-    await repoSearch.fill('');
+    await reposMenu.getByRole('menuitem', { name: '加载更多' }).click();
+    await repoOption(secondRepo, reposMenu).waitFor();
+    await repoSearch.press('Escape');
+    await reposMenu.waitFor({ state: 'hidden' });
     await projectMenu.getByText('暂无最近使用的仓库').waitFor();
+    await openRepoSearch();
     await repoSearch.fill('example');
-    await repoOption(repo).waitFor();
+    await repoOption(repo, reposMenu).waitFor();
     assert.equal(cloud.filter(({ query, page }) => query === 'example' && page === '1').length, 1, 'reopened search reuses page one');
-    await repoOption(repo).click();
-    await remoteTrigger.waitFor();
-    assert.equal(await bar.getByRole('button').count(), 3);
+    await repoOption(repo, reposMenu).click();
+    await defaultBranch.waitFor();
+    const remoteModel = page.locator('.composer-remote-model');
+    await remoteModel.filter({ hasText: workerModels[0] }).waitFor();
+    assert.deepEqual(await inspectComposer(3), localEditor, 'local and Worker editor styling matches');
     assert.equal(await localInput.count(), 0, 'local editor is not mounted');
     assert.equal(await remoteInput.inputValue(), '', 'remote composer starts empty');
-    assert.deepEqual(await captureEditor(page), localEditor);
-    assert.equal(await page.getByText(/同一 UID.*不是安全沙箱/).count(), 0, 'safety explanation is inside the runtime menu');
-    assert.equal(cloud.filter(({ path }) => path === '/api/cloud/status').length, 0, 'device menu and preview do not probe SSH');
+    assert.equal(await page.getByRole('button', { name: /^环境:/ }).count(), 0);
+    assert.equal(await page.getByText(/同一 UID.*不是安全沙箱/).count(), 0);
+    assert.equal(cloud.filter(({ path }) => path === '/api/cloud/status').length, 0, 'no legacy Debian status probe');
+    assert.deepEqual(probes, [primary.id]);
+    await projectTrigger.click();
+    assert.equal(await repoOption(repo).getAttribute('aria-checked'), 'true', 'the current recent repository is marked');
+    await page.keyboard.press('Escape');
     await branchTrigger.click();
-    assert.deepEqual(await inspectPane(branchMenu, 'remote-branches'), frame);
-    assert.match(await branchMenu.getByRole('menuitemradio').first().innerText(), /^main/);
+    await branchMenu.getByRole('menuitemradio', { name: '仓库默认' }).waitFor();
+    await inspectPane(branchMenu, 'remote-branches');
     await branchMenu.getByRole('menuitem', { name: '加载更多' }).click();
     await branchMenu.getByRole('menuitemradio', { name: retiredBranch }).waitFor();
     await branchSearch.fill('feature');
     await branchMenu.getByRole('menuitemradio', { name: 'feature/one' }).click();
     await branchTrigger.filter({ hasText: 'feature/one' }).waitFor();
-    assert.deepEqual(cloud.filter(({path}) => path.endsWith('/branches')).map(({query,page}) => [query,page]), [[null,null],[null,'2'],['feature','1']]);
+    const branches = cloud.filter(({ path }) => path.endsWith('/branches'));
+    assert.deepEqual(branches.map(({ query, page }) => [query, page ?? '1']), [[null, '1'], [null, '2'], ['feature', '1']]);
     await backLocal();
     const draft = '!do-not-run-this-local-draft';
     await localInput.fill(draft);
     await selectServer(localTrigger, primary);
-    await repoOption(repo).waitFor();
+    assert.equal(await remoteInput.inputValue(), draft, 'switching to remote preserves the shared local draft');
+    await remoteInput.fill('A remote-only draft');
+    await remoteInput.press('Control+Enter');
+    assert.equal(await send.isDisabled(), true, 'no send until a repository is selected');
+    const previewDraft = await remoteInput.inputValue();
+    assert.equal(previewDraft, 'A remote-only draft');
+    assert.deepEqual(submissions, []);
+    await projectTrigger.click();
     await page.keyboard.press('Escape');
     assert.equal(await projectTrigger.evaluate(el => el === document.activeElement), true);
-    assert.equal(await localInput.inputValue(), draft);
-    await chooseGithub();
-    await branchTrigger.filter({ hasText: 'feature/one' }).waitFor();
-    assert.equal(await remoteInput.inputValue(), draft, 'switching to remote preserves the shared local draft');
-    const remoteModel = page.locator(".composer-remote-preview .model-selector > button");
-    await remoteModel.filter({ hasText: "Pi Model" }).click({ timeout: 3000 });
-    await page.getByRole("option", { name: /Alternate Model/ }).click();
-    assert.match(await remoteModel.innerText(), /Alternate Model/);
-    assert.equal(await send.isDisabled(), true);
-    await remoteInput.fill("A remote-only draft");
-    await remoteInput.press("Enter");
-    await remoteInput.press("Control+Enter");
-    await send.evaluate((button) => button.click());
-    const previewDraft = await remoteInput.inputValue();
-    assert.equal(previewDraft.trim(), 'A remote-only draft');
-    assert.deepEqual(submissions, [], "no dispatch without explicitly selecting Debian");
-    assert.deepEqual(local, [], "no local dispatch from the remote editor");
-
+    assert.equal(await remoteInput.inputValue(), previewDraft);
+    await projectTrigger.click();
+    await repoOption(repo).click();
+    await defaultBranch.waitFor();
+    await remoteModel.filter({ hasText: workerModels[0] }).click();
+    assert.deepEqual(await page.getByRole('option').allTextContents(), workerModels, 'model list is from Worker probe only');
+    await page.getByRole('option', { name: workerModels[1], exact: true }).click();
+    await remoteModel.filter({ hasText: workerModels[1] }).waitFor();
     await page.screenshot({ path: `${output}/remote-${suffix}` });
     await projectTrigger.click();
+    await openRepoSearch();
     await repoSearch.fill('octocat');
-    await repoOption(secondRepo).click();
-    await projectTrigger.filter({ hasText: secondRepo }).waitFor();
-    await branchTrigger.filter({ hasText: 'trunk' }).waitFor();
-    assert.match(await remoteModel.innerText(), /Alternate Model/);
+    await repoOption(secondRepo, reposMenu).click();
+    await projectTrigger.filter({ hasText: secondRepo.split('/')[1] }).waitFor();
+    await defaultBranch.waitFor();
     assert.equal(await remoteInput.inputValue(), previewDraft);
-    const runtimeTrigger = page.getByRole("button", { name: /^环境:/ });
-    await runtimeTrigger.click();
-    const environments = page.getByRole("menu", { name: "环境" });
-    await environments.getByText(/同一 UID.*不是安全沙箱/).waitFor();
-    const canRun = width === 1280 && theme === "light";
-    await environments.getByText(canRun ? "任务服务在线 · VPN 已验证" : width === 1280 ? "SSH 已连通，但任务服务不可用。"
-      : theme === "light" ? "暂未取得服务器状态。" : /尚未检测 SSH.*PI_WEB_CLOUD_CONTROLLER/).waitFor();
-    const debian = environments.getByRole("menuitemradio", { name: /^Debian/ });
-    assert.equal(await debian.isDisabled(), !canRun);
-    assert.equal(await environments.getByRole("menuitemradio", { name: /^Docker/ }).isDisabled(), true);
-    await page.screenshot({ path: `${output}/environments-${suffix}` });
-    if (canRun) {
-      await debian.click();
-      await page.getByRole("button", { name: "环境: Debian" }).waitFor();
-    } else await page.keyboard.press("Escape");
-    assert.equal(cloud.at(-1).id, primary.id);
+    assert.match(await remoteModel.innerText(), /fixture-worker\/vision/);
 
-    const beforeDeviceSwitch = cloud.length;
-    await selectServer(remoteTrigger, secondary);
-    await secondTrigger.waitFor();
-    assert.equal(cloud.length, beforeDeviceSwitch, 'same repo and branch are reused from cache across servers');
-    assert.equal(await localInput.count(), 0);
-    assert.equal(await send.isDisabled(), true);
-    await branchTrigger.filter({ hasText: 'trunk' }).waitFor();
-    await page.getByRole("button", { name: "环境: 环境" }).waitFor();
-    assert.deepEqual(cloud.filter(({ path }) => path === "/api/cloud/status").map(({ id }) => id), [primary.id]);
-    await runtimeTrigger.click();
-    await environments.getByText("服务器 VPN 未通过验证。").waitFor();
-    assert.equal(await debian.isDisabled(), true);
-    await page.keyboard.press("Escape");
-    assert.equal(cloud.at(-1).id, secondary.id);
-    allHealthy = true;
-    await runtimeTrigger.click();
-    await environments.getByText("任务服务在线 · VPN 已验证").waitFor();
-    assert.equal(await debian.isDisabled(), true, "a healthy non-honor-dev server must not offer Debian");
-    assert.equal(await environments.getByRole("menuitemradio", { name: /^Docker/ }).isDisabled(), true, "Docker stays disabled even when healthy");
-    await page.keyboard.press("Escape");
-    allHealthy = false;
+    await refreshServers([primary, secondary, hidden], 'multiple');
+    await remoteTrigger.click();
+    const multiRemote = locationMenu.getByRole('menuitem', { name: /^远程/ });
+    await multiRemote.waitFor();
+    assert.equal(await locationRows.count(), 2, 'multiple servers do not add top-level entries');
+    assert.equal(await multiRemote.getAttribute('aria-haspopup'), 'menu');
+    await multiRemote.press('ArrowRight');
+    await serverOption(secondary).waitFor();
+    assert.equal(await serverOption(primary).getAttribute('aria-checked'), 'true');
+    assert.equal(await serverOption(hidden).count(), 0);
+    await inspectPane(serversMenu, 'servers', 2);
+    await serverOption(secondary).press('Escape');
+    await serversMenu.waitFor({ state: 'hidden' });
+    assert.equal(await multiRemote.evaluate((el) => el === document.activeElement), true);
+    await multiRemote.press('ArrowRight');
 
-    let releaseStatus;
-    holdStatus = new Promise((resolve) => { releaseStatus = resolve; });
+    let releaseProbe;
+    holdProbe = new Promise((resolve) => { releaseProbe = resolve; });
     try {
-      const openPendingStatus = async () => {
-        const request = page.waitForRequest((req) => new URL(req.url()).searchParams.get("server") === secondary.id);
-        await runtimeTrigger.click();
-        await request;
-        await environments.getByText("正在检查服务器…").waitFor();
-        assert.equal(await debian.isDisabled(), true);
-      };
-      await openPendingStatus();
-      await page.keyboard.press("Escape");
-      await page.waitForFunction(() => window.lastStatusSignal?.aborted);
-      await openPendingStatus();
-      revision = "disabled";
-      servers = [primary, { ...secondary, enabled: false }, hidden];
-      const refresh = page.waitForResponse((response) => response.url().endsWith("/api/cloud/servers"));
-      await page.evaluate(() => window.dispatchEvent(new Event("pi:cloud-servers-changed")));
-      await refresh;
-      await page.getByText("当前服务器不可用。请重新选择工作位置。").waitFor();
-      assert.equal(await environments.count(), 0);
-      await page.waitForFunction(() => window.lastStatusSignal?.aborted);
+      const probeRequest = page.waitForRequest((req) => new URL(req.url()).pathname === '/api/cloud/worker'
+        && req.postDataJSON().action === 'probe' && req.postDataJSON().serverId === secondary.id);
+      await serverOption(secondary).click();
+      await probeRequest;
+      await secondTrigger.waitFor();
+      assert.equal(await remoteInput.inputValue(), previewDraft);
+      await projectTrigger.click();
+      await repoOption(secondRepo).click();
+      await defaultBranch.waitFor();
+      assert.equal(await send.isDisabled(), true, 'a pending probe cannot authorize a send');
+      await refreshServers([primary, { ...secondary, enabled: false }, hidden], 'disabled');
+      await page.getByRole('alert').filter({ hasText: '当前服务器不可用' }).waitFor();
+      await page.waitForFunction(() => window.lastProbeSignal?.aborted);
     } finally {
-      releaseStatus();
-      holdStatus = undefined;
+      releaseProbe();
+      holdProbe = undefined;
     }
-    assert.equal(await runtimeTrigger.isDisabled(), true);
+    assert.equal(await remoteModel.isDisabled(), true);
     assert.equal(await send.isDisabled(), true);
-    assert.equal(await localInput.count(), 0, "disabling a selected server never mounts the local composer");
-    assert.ok(cloud.every(({ method, marker }) => method === "GET" && marker === "status"));
-    assert.deepEqual(await page.evaluate(() => window.cloudCacheModes), cloud.map(() => "no-store"));
-    assert.deepEqual(local, []);
+    assert.equal(await localInput.count(), 0, 'disabling a selected server never mounts the local composer');
+    assert.ok(cloud.every(({ path, method, marker }) => method === (path === '/api/cloud/worker' ? 'POST' : 'GET') && marker === 'status'));
+    assert.deepEqual(await page.evaluate(() => window.cloudCacheModes), cloud.map(() => 'no-store'));
+    assert.deepEqual(local, [], 'no local dispatch or legacy cloud model lookup from the Worker editor');
 
-    await secondTrigger.click();
-    assert.equal(await serverOption(secondary).count(), 0);
-    await localTab.click();
-    await localInput.waitFor();
+    await backLocal(secondTrigger);
     assert.equal(await localInput.inputValue(), previewDraft, 'switching back to local preserves edits made remotely');
     assert.equal(await send.isEnabled(), true);
     {
@@ -471,7 +507,7 @@ try {
       await page.getByRole('menu', { name: '切换工作树' }).locator('.sidebar-project-context-menu-back').press('ArrowLeft');
       await branchPanel.waitFor();
       await localTrigger.click();
-      await serverOption(primary).waitFor();
+      await remoteOption.waitFor();
       assert.equal(await branchPanel.count(), 0);
       await page.keyboard.press('Escape');
       for (const name of ['fixture-branch', 'main']) {
@@ -485,18 +521,18 @@ try {
       await worktreeAction.click();
       const addTree = page.getByRole('menu', { name: '切换工作树' }).getByRole('menuitem', { name: /新建工作树/ });
       await addTree.waitFor();
-      assert.deepEqual(await inspectPane(branchMenu, 'worktrees'), gitFrame);
+      await inspectPane(branchMenu, 'worktrees');
       await addTree.click();
       const combo = page.getByRole('combobox', { name: /分支/ });
       await combo.waitFor();
       await localTrigger.click();
-      await serverOption(primary).waitFor();
+      await remoteOption.waitFor();
       await page.keyboard.press('Escape');
       assert.equal(await combo.count(), 0);
       await branchTrigger.click();
       await worktreeAction.click();
       await addTree.click();
-      assert.deepEqual(await inspectPane(branchMenu, 'new-tree'), gitFrame);
+      const newTreeFrame = await inspectPane(branchMenu, 'new-tree');
       await combo.press('ArrowDown');
       await combo.press('Escape');
       await combo.press('Escape');
@@ -506,7 +542,7 @@ try {
       await page.getByRole('button', { name: '取消', exact: true }).click();
       await addTree.click();
       await combo.fill('fixture');
-      assert.deepEqual(await inspectPane(branchMenu, 'filtered'), gitFrame);
+      assert.deepEqual(await inspectPane(branchMenu, 'filtered'), newTreeFrame);
       await page.getByRole('option', { name: 'fixture-branch' }).click();
       await page.getByRole('button', { name: '创建', exact: true }).click();
       await branchTrigger.filter({ hasText: 'fixture-branch' }).click();
@@ -522,47 +558,48 @@ try {
       await projectTrigger.filter({ hasText: 'other' }).click();
       await projectMenu.getByRole('menuitemradio', { name: 'acme-web', exact: true }).click();
     }
-    const editBinding = async (action, name) => {
+    const editBinding = async (action, query, name) => {
       await projectTrigger.click();
       await projectMenu.getByRole('menuitem', { name: action }).click();
-      await repoOption(name).click();
+      const binding = page.getByRole('menu', { name: action, exact: true });
+      await binding.getByRole('searchbox').fill(query);
+      await repoOption(name, binding).click();
       await projectMenu.waitFor({ state: 'hidden' });
     };
     const repoRequestsBeforeBinding = searchRequests();
-    await editBinding('绑定 GitHub 仓库', secondRepo);
-    await selectServer(localTrigger, primary);
-    await projectTrigger.filter({ hasText: secondRepo }).waitFor();
-    await backLocal();
-    await editBinding('更换绑定仓库', repo);
-    await selectServer(localTrigger, primary);
-    await projectTrigger.filter({ hasText: repo }).waitFor();
+    await editBinding('绑定 GitHub 仓库', 'octocat', secondRepo);
+    await editBinding('更换绑定仓库', 'example', repo);
+    assert.equal(searchRequests(), repoRequestsBeforeBinding, 'binding uses cached search results');
+    await chooseGithub();
+    await defaultBranch.waitFor();
     await branchTrigger.click();
     await branchMenu.getByRole('menuitem', { name: '加载更多' }).click();
     await branchMenu.getByRole('menuitemradio', { name: retiredBranch }).click();
     await branchTrigger.filter({ hasText: retiredBranch }).waitFor();
     await backLocal();
-    assert.equal(searchRequests(), repoRequestsBeforeBinding, 'binding and switching use recent/cached repos');
-    includeRetiredBranch = false;
     const beforeReload = cloud.length;
     await page.reload();
     await page.evaluate((theme) => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
-    await selectServer(localTrigger, primary);
-    await projectTrigger.filter({ hasText: repo }).waitFor();
-    await branchTrigger.filter({ hasText: 'main' }).waitFor();
-    assert.deepEqual(cloud.slice(beforeReload).filter(({ path }) => path.endsWith('/branches')).map(({ query }) => query), [null, retiredBranch], 'persisted branch is validated; a deleted branch falls back to default');
-    assert.equal(searchRequests(), repoRequestsBeforeBinding, 'bound repository survives reload without a GitHub search');
-    await branchTrigger.click();
-    await branchMenu.getByRole('menuitemradio', { name: 'feature/one', exact: true }).click();
+    await projectTrigger.click();
+    await projectMenu.getByRole('menuitemradio', { name: /^acme-web/ }).locator(`[title="${repo}"]`).waitFor();
+    await projectMenu.getByRole('menuitem', { name: '解除绑定' }).click();
+    assert.equal(await projectMenu.getByRole('menuitemradio', { name: /^acme-web/ }).locator(`[title="${repo}"]`).count(), 0);
+    await page.keyboard.press('Escape');
+    await chooseGithub();
+    await defaultBranch.waitFor();
+    await remoteModel.filter({ hasText: workerModels[1] }).waitFor();
+    assert.equal(searchRequests(), repoRequestsBeforeBinding, 'recent repositories survive reload without a GitHub search');
+    assert.equal(cloud.slice(beforeReload).filter(({ path }) => path.endsWith('/branches')).length, 0, 'a newly chosen repository starts at its default without a branch lookup');
     await backLocal();
     await projectTrigger.click();
-    await projectMenu.getByRole('menuitem', { name: '解除绑定' }).click();
-    await page.keyboard.press('Escape');
-    await selectServer(localTrigger, primary);
-    await repoOption(repo).waitFor();
-    assert.equal(await remoteTrigger.count(), 0, 'unbinding no longer switches automatically');
-    await page.keyboard.press('Escape');
-
-    allHealthy = true;
+    await projectMenu.getByRole('menuitemradio', { name: '不选项目' }).click();
+    await projectTrigger.filter({ hasText: '不选项目' }).waitFor();
+    await inspectComposer(2);
+    await page.screenshot({ path: `${output}/local-no-project-${suffix}` });
+    await projectTrigger.click();
+    assert.equal(await projectMenu.getByRole('menuitemradio', { name: '不选项目' }).getAttribute('aria-checked'), 'true');
+    await projectMenu.getByRole('menuitemradio', { name: 'acme-web' }).click();
+    await branchTrigger.waitFor();
     await localInput.fill(draft);
     await localInput.evaluate((el) => {
       const data = new DataTransfer();
@@ -589,29 +626,23 @@ try {
     await chooseGithub();
     assert.equal(await remoteInput.inputValue(), draft);
     await pasted.nth(1).waitFor();
-    await remoteModel.filter({ hasText: 'Pi Model' }).click();
-    await page.getByRole("option", { name: /Alternate Model/ }).click();
-    await runtimeTrigger.click();
-    await debian.click();
-    await send.waitFor();
-    assert.equal(await send.isDisabled(), true, 'even with Debian selected, a shared local shell draft cannot run remotely');
-    await remoteInput.press('Control+Enter');
+    await remoteModel.filter({ hasText: workerModels[1] }).waitFor();
+    for (const localOnly of [draft, '<attached_file>fixture.txt</attached_file>', '<referenced-session>fixture-session</referenced-session>']) {
+      await remoteInput.fill(localOnly);
+      assert.equal(await send.isDisabled(), true, 'local shell commands, file markers and session references cannot be sent to a Worker');
+      await remoteInput.press('Control+Enter');
+      assert.equal(await remoteInput.inputValue(), localOnly, 'a blocked local-only draft stays intact');
+    }
     assert.deepEqual(submissions, []);
     await remoteInput.fill('/swa');
-    await page.getByRole('button', { name: /启动云端协作/ }).waitFor();
-    await remoteInput.press('Tab');
-    assert.equal(await remoteInput.inputValue(), '/swarm ');
-    for (const invalid of ['/swarm ', '/swarm board', `/swarm ${'a'.repeat(8001)}`]) {
-      await remoteInput.fill(invalid);
-      assert.equal(await send.isDisabled(), true);
-      await remoteInput.press('Control+Enter');
-      assert.equal(await remoteInput.inputValue(), invalid, 'an invalid cloud swarm submission leaves the draft intact');
-    }
-    assert.deepEqual(submissions, [], 'no remote task is started for an invalid swarm command');
-    await remoteInput.fill(firstSwarmPrompt);
+    assert.equal(await page.getByRole('button', { name: /启动云端协作/ }).count(), 0, 'Worker starts do not offer legacy swarm completion');
+    assert.equal(await send.isEnabled(), true, 'a slash-prefixed Worker prompt is ordinary text');
+    assert.equal(await remoteInput.getAttribute('placeholder'), '描述远程任务…');
+    await remoteInput.fill(firstWorkerPrompt);
     assert.equal(await projectTrigger.getAttribute('title'), repo, 'the full repository identity is available even on a narrow chip');
     assert.equal(await projectTrigger.innerText(), width === 320 ? repo.split('/')[1] : repo);
-    assert.equal(await branchTrigger.getAttribute('title'), 'feature/one');
+    assert.equal(await branchTrigger.getAttribute('title'), '仓库默认');
+    assert.ok(await branchTrigger.locator('span').evaluate(el => el.scrollWidth <= el.clientWidth), 'long repository names do not truncate the default branch');
     await page.screenshot({ path: `${output}/ready-${suffix}` });
 
     await remoteInput.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true, ctrlKey: true })));
@@ -619,33 +650,59 @@ try {
     await send.click();
     await page.getByRole("alert").filter({ hasText: "无法确认远程消息" }).waitFor();
     const retry = page.getByRole("button", { name: "重试发送", exact: true });
-    assert.equal(await remoteInput.inputValue(), firstSwarmPrompt);
+    assert.equal(await remoteInput.inputValue(), firstWorkerPrompt);
     await retry.click();
-    await page.getByRole("alert").filter({ hasText: /Fixture: model unavailable/ }).getByText(/任务 ID：0123456789abcdef/).waitFor();
-    assert.equal(await remoteInput.inputValue(), firstSwarmPrompt);
+    await page.getByRole("alert").filter({ hasText: "Fixture: model unavailable" }).waitFor();
+    assert.equal(await remoteInput.inputValue(), firstWorkerPrompt);
     await pasted.nth(1).waitFor();
     await page.screenshot({ path: `${output}/retry-${suffix}` });
 
     let releaseSubmit;
     holdSubmit = new Promise((resolve) => { releaseSubmit = resolve; });
-    const openSession = page.waitForRequest((req) => new URL(req.url()).pathname === `/api/sessions/${remoteSession.sessionId}`);
+    const openWorkerSession = page.waitForRequest((req) => new URL(req.url()).pathname.startsWith('/api/sessions/worker.'));
     try {
       await retry.evaluate((button) => { button.click(); button.click(); });
-      await page.getByText("正在启动远程会话…").waitFor();
-      assert.equal(await retry.isDisabled(), true);
-      assert.equal(await remoteTrigger.isDisabled(), true);
+      await page.locator('fieldset[aria-busy=true] .chat-input-textarea').waitFor();
+      assert.equal(await page.locator('.composer-send-button').isDisabled(), true);
+      assert.equal(await primaryTrigger.isDisabled(), true);
       assert.ok(await remoteInput.isDisabled(), 'an in-flight remote send locks the editor');
-    } finally { releaseSubmit(); }
-    await openSession;
-    await page.waitForFunction((id) => document.querySelector("#fixture-session").textContent === id, remoteSession.sessionId);
+    } finally { releaseSubmit(); holdSubmit = undefined; }
+    const workerId = `worker.${primary.id}.${submissions[0].id}`;
+    assert.equal(new URL((await openWorkerSession).url()).pathname, `/api/sessions/${workerId}`);
+    await page.waitForFunction((id) => document.querySelector("#fixture-session").textContent === id, workerId);
+    assert.equal(await bar.count(), 0, 'the callback opens a real Worker conversation, not a new composer');
+    const workerMessage = page.getByText('Implement the Worker fixture feature', { exact: true });
+    await workerMessage.waitFor();
+    assert.equal(await workerMessage.count(), 1);
+    assert.match(submissions[0].id, /^[\da-f-]{36}$/i);
+    const expected = { serverId: primary.id, action: 'start', id: submissions[0].id, repo, base: '', model: workerModels[1], prompt: firstWorkerPrompt,
+      images: Array(2).fill({ type: 'image', mimeType: 'image/png', data: png }) };
+    assert.deepEqual(submissions, [expected, expected, expected], 'retries keep the Worker task ID; double-click sends at most once');
+    const callbackSessions = async () => JSON.parse(await page.locator('#fixture-worker-sessions').textContent());
+    const callbacks = await callbackSessions();
+    assert.equal(callbacks.length, 1, 'onWorkerSessionCreated fires once');
+    assert.equal(callbacks[0].source, 'worker');
+    assert.equal(callbacks[0].id, workerId);
+    assert.deepEqual(callbacks[0].worker, { serverId: primary.id, serverName: primary.name, taskId: expected.id, repo, branch: '', base: 'main',
+      model: workerModels[1], state: 'completed', offline: false, projectsCapable: true });
+    assert.deepEqual(legacyStarts, [], 'Worker start must not POST /api/cloud/sessions');
+    assert.deepEqual(local, [], 'opening the resulting session must not send the message again locally');
+    await page.screenshot({ path: `${output}/worker-session-${suffix}` });
+
+    await page.locator('#fixture-legacy-history').evaluate((button) => button.click());
     await page.getByText(/\/swarm Implement the fixture feature/).waitFor();
     assert.equal(await page.getByText(/\/swarm Implement the fixture feature/).count(), 1);
-    assert.match(submissions[0].requestId, /^[\da-f-]{36}$/i);
-    const expected = { serverId: primary.id, repo, base: 'feature/one', runtime: 'debian', provider: 'fixture', modelId: 'alternate', message: firstSwarmPrompt,
-      images: Array(2).fill({ type: 'image', mimeType: 'image/png', data: png }), requestId: submissions[0].requestId };
-    assert.deepEqual(submissions, [expected, expected, expected], "retries keep the request ID; double click sends at most once");
-    assert.deepEqual(cloud.filter(({ path }) => path === "/api/cloud/sessions").map(({ method, marker }) => [method, marker]), Array(3).fill(["POST", "status"]));
-    assert.deepEqual(local, [], "opening the resulting session must not send the message again locally");
+    await input.fill('/swa');
+    await page.getByRole('button', { name: /启动云端协作/ }).waitFor();
+    await input.press('Tab');
+    assert.equal(await input.inputValue(), '/swarm ');
+    for (const invalid of ['/swarm ', `/swarm ${'a'.repeat(8001)}`]) {
+      await input.fill(invalid);
+      assert.equal(await send.isDisabled(), true);
+      await input.press('Control+Enter');
+      assert.equal(await input.inputValue(), invalid, 'an invalid legacy swarm submission leaves the draft intact');
+    }
+    assert.deepEqual(cloudPrompts, [], 'invalid swarm prompts are never dispatched');
     const board = page.locator('.cloud-swarm');
     const boardToggle = board.getByRole('button', { name: /留言板/ });
     await boardToggle.waitFor();
@@ -656,6 +713,7 @@ try {
     await board.getByText('board check', { exact: false }).waitFor();
     assert.equal(await boardToggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await input.inputValue(), '');
+    await page.screenshot({ path: `${output}/debian-board-${suffix}` });
     assert.deepEqual(cloudPrompts, [], 'opening the board never sends a prompt');
     assert.equal(submissions.length, 3, 'opening the board never starts a cloud task');
     assert.deepEqual(local, [], 'opening the board never falls back to a local action');
@@ -712,33 +770,34 @@ try {
     await chooseGithub();
     assert.equal(await remoteInput.inputValue(), '', 'successful send clears only the remote draft');
     assert.equal(await pasted.count(), 0);
-    await runtimeTrigger.click();
-    await debian.click();
-    await remoteInput.fill("A separate remote submission");
+    await remoteModel.filter({ hasText: workerModels[1] }).waitFor();
+    await remoteInput.fill('A separate remote submission');
     holdSubmit = new Promise((resolve) => { releaseSubmit = resolve; });
+    const isStart = (req) => new URL(req.url()).pathname === '/api/cloud/worker' && req.postDataJSON().action === 'start';
     try {
+      const startRequest = page.waitForRequest(isStart);
       await send.click();
-      await page.getByText("正在启动远程会话…").waitFor();
-      await page.locator("#fixture-existing").evaluate((button) => button.click());
-      await input.waitFor();
-      await input.fill("A normal existing-session draft");
-      const staleResponse = page.waitForResponse((response) => response.url().endsWith("/api/cloud/sessions"));
+      await startRequest;
+      await page.locator('#fixture-existing').evaluate((button) => button.click());
+      await localInput.waitFor();
+      await input.fill('A normal existing-session draft');
+      const staleResponse = page.waitForResponse((response) => isStart(response.request()));
       releaseSubmit();
       await (await staleResponse).finished();
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      assert.equal(await page.locator("#fixture-session").textContent(), "fixture-session", "a late cloud result must not hijack existing-session navigation");
-      assert.equal(await input.inputValue(), "A normal existing-session draft");
-      assert.notEqual(submissions[3].requestId, expected.requestId, "a new composer gets a new request id");
-    } finally { releaseSubmit(); }
+      assert.equal(await page.locator('#fixture-session').textContent(), 'fixture-session', 'a late cloud result must not hijack existing-session navigation');
+      assert.equal(await input.inputValue(), 'A normal existing-session draft');
+      assert.deepEqual(await callbackSessions(), callbacks, 'a stale start must not call onWorkerSessionCreated');
+      assert.notEqual(submissions[3].id, expected.id, 'a new prompt gets a new Worker task ID');
+    } finally { releaseSubmit(); holdSubmit = undefined; }
     assert.equal(await bar.count(), 0);
-    assert.equal(await send.isEnabled(), true, "leaving preview for an existing session must not leave it blocked");
-    await page.locator("#fixture-chat").evaluate((button) => button.click());
-    await input.waitFor();
-    assert.equal(await bar.count(), 0);
+    assert.equal(await send.isEnabled(), true, 'leaving the Worker start for an existing session must not leave it blocked');
+    assert.deepEqual(legacyStarts, [], 'opening old history and board never calls the legacy creation endpoint');
+    assert.deepEqual(local, [], 'no remote flow may fall back to a local send');
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log(`PASS: location/project/branch menus, local worktrees, GitHub search/cache/bindings, stale status and refs, shared draft/images, local-file isolation, editor parity, Debian-only idempotent sends, cloud swarm prompts, board and read-only member navigation (4 view/theme pairs). Screenshots: ${output}`);
+  console.log(`PASS: single/multi-server location menus, local/no-project/worktrees, GitHub search/cache/bindings, stale Worker probe and start, shared draft/images and local-file isolation, composer layout, Worker model/default branch/start retries/callback, and legacy Debian swarm/board/read-only history (4 view/theme pairs). Screenshots: ${output}`);
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));

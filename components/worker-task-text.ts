@@ -25,7 +25,6 @@ export const useWorkerProject = () => useContext(WorkerProjectContext);
 
 // Scoped to the Worker UI so this feature does not change the shared locale packs.
 const messages = {
-  "workerTask.entry": ["Cloud development · Worker", "云开发 · 独立 Worker", "雲端開發 · 獨立 Worker"],
   "workerTask.title": ["Cloud Worker", "云开发 Worker", "雲端開發 Worker"],
   "workerTask.description": ["Run tasks and models on your SSH server. Use only trusted code; the Worker is not a sandbox.", "任务和模型在 SSH 服务器上运行。仅使用可信代码；Worker 不是安全沙箱。", "任務和模型在 SSH 伺服器上執行。僅使用可信任的程式碼；Worker 不是安全沙箱。"],
   "workerTask.back": ["Back to project chat", "返回项目会话", "返回專案對話"],
