@@ -36,6 +36,7 @@ const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m)
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { SettingsPanel } from "./SettingsPanel";
 import { keepDocumentTitle } from "@/lib/document-title";
+import { titleText } from "@/lib/sidebar-session-nodes";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
 import { UpdateReminder } from "./UpdateReminder";
@@ -2190,7 +2191,7 @@ export function AppShell() {
     : artifactsOpen
       ? translate("artifacts.page.title")
     : selectedSession
-      ? selectedSession.name || selectedSession.firstMessage || translate("appshell.untitledTask")
+      ? selectedSession.name || titleText(selectedSession.firstMessage) || translate("appshell.untitledTask")
       : showChat
         ? translate(isChatWorkspaceActive ? "sidebar.newChatTitle" : "appshell.newTask")
         : PRODUCT_NAME;

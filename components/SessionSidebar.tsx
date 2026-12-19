@@ -8,6 +8,7 @@ import {
   buildSessionTree,
   countTreeDescendants,
   sessionRowTitle,
+  NO_USER_TEXT,
   treeContainsSession,
   type SessionTreeNode,
 } from "@/lib/sidebar-session-nodes";
@@ -2815,7 +2816,8 @@ function SessionItem({
   // A stored first message may be an SDK-expanded <skill> block; collapse it
   // back to the compact /skill:name args command the user typed before using
   // it as the auto-name fallback, mirroring MessageView's rendering.
-  const displayFirstMessage = skillExpansionToCommand(session.firstMessage) ?? session.firstMessage;
+  const displayFirstMessage = session.firstMessage === NO_USER_TEXT ? t("appshell.untitledTask")
+    : skillExpansionToCommand(session.firstMessage) ?? session.firstMessage;
   const title = sideTitle ?? (session.name || displayFirstMessage.slice(0, 50) || session.id.slice(0, 12));
 
   const startRename = useCallback(() => {
