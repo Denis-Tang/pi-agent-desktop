@@ -20,11 +20,15 @@ function id(value, field) {
   return value;
 }
 
-function branch(value) {
+export function branchName(value) {
   return typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 255
     && value !== 'HEAD' && value !== '@' && !value.startsWith('-') && !value.endsWith('.')
     && !/[\p{Cc} ~^:?*\[\\]|\.\.|@\{/u.test(value)
     && value.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
+export function newWorkerBranch() {
+  return `pi/${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 4)}`;
 }
 
 function prompt(value = '', images) {
@@ -120,7 +124,7 @@ export function markFinished(dir, task) {
 }
 
 export function snapshot(dir, task) {
-  const { id, repo, base, branch, model, run } = task;
+  const { id, repo, base = 'main', branch, model, run } = task;
   if (task.finishing && !lstatSync(join(dir, 'repo'), { throwIfNoEntry: false })) markFinished(dir, task);
   const setup = setupState(dir);
   const runDir = join(dir, 'runs', run.key);
@@ -238,12 +242,13 @@ export async function tasks(root, req) {
     if (!directory(root) || !directory(store, req.action === 'start')) throw new TaskError('Unknown task');
     const dir = join(store, taskId);
     if (req.action === 'start') {
-      const { repo, base, model } = req;
-      const selected = req.branch === undefined ? base : req.branch;
+      const { repo, model } = req;
+      let { base = '' } = req;
+      const selected = req.branch === undefined || req.branch === '' ? newWorkerBranch() : req.branch;
       if (typeof repo !== 'string' || !repoName.test(repo) || /\.git$/i.test(repo) || /\s/.test(repo)) {
         throw new TaskError('Invalid repository');
       }
-      if (!branch(base) || !branch(selected)) throw new TaskError('Invalid branch');
+      if ((base !== '' && !branchName(base)) || !branchName(selected)) throw new TaskError('Invalid branch');
       if (typeof model !== 'string' || model.length > 256 || !modelName.test(model) || /\s/.test(model)) {
         throw new TaskError('Invalid model');
       }
@@ -251,6 +256,14 @@ export async function tasks(root, req) {
       directory(dir, true);
       const existing = readTaskFile(join(dir, 'task.json'));
       if (existing) return snapshot(dir, existing);
+      if (!base) {
+        const { defaultBranch } = await import('./git.mjs');
+        try { base = await defaultBranch(repo); }
+        catch { throw new TaskError('Could not resolve the GitHub default branch. Check access or specify a base branch.'); }
+      }
+      if (selected.toLowerCase() === base.toLowerCase() || selected.toLowerCase() === 'main') {
+        throw new TaskError('Choose a separate working branch.');
+      }
       const { launchInProject } = await import('./projects.mjs');
       return await launchInProject(root, repo, taskId, () =>
         launch(root, dir, { id: taskId, repo, base, branch: selected, model, requests: [] }, text, req.images));

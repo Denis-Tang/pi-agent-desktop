@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { checkout, github } from './git.mjs';
+import { readTaskFile, tasks, writeTaskFile } from './tasks.mjs';
 
 const repo = 'test-owner/test-repo';
 const url = `https://github.com/${repo}.git`;
@@ -44,9 +47,10 @@ async function fixture(t) {
   const prs = [];
   const current = branch => fixtureGit(origin, 'rev-parse', '--verify', headRef(branch));
   const apiPR = (branch, fields = {}) => ({ number: 1, state: 'open', merged_at: null, html_url: marker,
-    base: { ref: 'main', repo: { full_name: repo } },
+    base: { ref: remote.base, repo: { full_name: repo } },
     head: { ref: branch, sha: current(branch), repo: { full_name: repo } }, ...fields });
   const remote = {
+    base: 'main', runs: [], statuses: [],
     blockClone: undefined,
     beforePush: undefined,
     beforeMerge: undefined,
@@ -54,13 +58,22 @@ async function fixture(t) {
     gitCalls: [],
     handle(method, path, body) {
       const endpoint = `repos/${repo}/pulls`;
+      if (method === 'GET' && path === `repos/${repo}`) return { default_branch: this.base };
+      if (method === 'GET' && path.startsWith(`repos/${repo}/commits/`)) {
+        const [route, query] = path.split('?');
+        const page = Number(new URLSearchParams(query).get('page'));
+        const runs = route.endsWith('/check-runs');
+        const items = runs ? this.runs : this.statuses;
+        assert.equal(route, `repos/${repo}/commits/${prs[0].head.sha}/${runs ? 'check-runs' : 'status'}`);
+        return { total_count: items.length, [runs ? 'check_runs' : 'statuses']: items.slice(100 * (page - 1), 100 * page) };
+      }
       if (method === 'GET' && path.startsWith(`${endpoint}?`)) {
         const query = new URLSearchParams(path.split('?')[1]);
-        assert.equal(query.get('base'), 'main');
+        assert.equal(query.get('base'), this.base);
         return prs.filter(pr => query.get('head') === `${repo.split('/')[0]}:${pr.head.ref}`);
       }
       if (method === 'POST' && path === endpoint) {
-        assert.equal(body.base, 'main');
+        assert.equal(body.base, this.base);
         assert.equal(body.maintainer_can_modify, false);
         if (this.failPost) throw new Error(marker);
         const pr = apiPR(body.head);
@@ -69,6 +82,10 @@ async function fixture(t) {
       }
       const number = Number(path.slice(endpoint.length + 1).split('/')[0]);
       const pr = prs.find(p => p.number === number);
+      if (method === 'PATCH' && path === `${endpoint}/${number}`) {
+        assert.ok(typeof body.title === 'string' && Object.keys(body).every(key => ['title', 'body'].includes(key)));
+        return Object.assign(pr, body);
+      }
       if (method === 'GET' && path === `${endpoint}/${number}`) return pr;
       if (method === 'PUT' && path === `${endpoint}/${number}/merge`) {
         this.beforeMerge?.(pr);
@@ -76,7 +93,7 @@ async function fixture(t) {
         if (pr.head.sha !== body.sha) throw new Error(marker);
         pr.state = 'closed';
         pr.merged_at = '2026-12-17';
-        return { merged: true, sha: current('main') };
+        return { merged: true, sha: current(this.base) };
       }
       throw new Error(`Unexpected request: ${method} ${path}`);
     },
@@ -234,7 +251,8 @@ test('main requires a topic branch; successful PR is tracked and merge uses the 
   await assert.rejects(merge(dir, task, pr), failure('merge_failed'));
   prs[0].head.sha = pr.head;
   remote.beforeMerge = undefined;
-  assert.deepEqual(await merge(dir, task, pr), { ...pr, state: 'merged' });
+  assert.deepEqual(await merge(dir, task, pr), { ...pr, state: 'merged', ci: '该仓库没有 CI' });
+  assert.ok(!calls.some(call => call.path.includes('/commits/')));
   assert.deepEqual(await status(dir, task), { ...pr, state: 'merged' });
 });
 
@@ -249,7 +267,8 @@ test('existing feature stays on the same branch and fast-forwards into a PR targ
   assert.equal(remote.gitCalls.filter(call => call.verb === 'push').length, 0);
   await writeFile(join(dir, 'tracked'), 'first update\n');
   const newShot = await diff(dir, task);
-  const updated = await publish(dir, task, newShot);
+  const updated = await publish(dir, task, newShot, { title: 'Revised', body: 'New details' });
+  assert.deepEqual(calls.find(call => call.method === 'PATCH').body, { title: 'Revised', body: 'New details' });
   assert.notEqual(updated.head, old);
   assert.equal(updated.number, pr.number);
   assert.equal(current('existing'), updated.head);
@@ -328,12 +347,186 @@ test('a failed PR response is sanitized; retry recovers the immutable pushed com
   assert.equal(remote.gitCalls.filter(call => call.verb === 'push').length, 1);
 });
 
+test('start resolves the GitHub default once, keeps a separate working branch and targets develop throughout', async t => {
+  const { root, dir, origin, remote, calls, current } = await fixture(t);
+  remote.base = 'develop';
+  fixtureGit(origin, 'branch', 'develop', 'existing');
+  const spawn = t.mock.method(childProcess, 'spawn', () => ({ pid: process.pid, on() {}, unref() {} }));
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  const request = { action: 'start', id: randomUUID(), repo, base: '', prompt: 'test', model: 'fixture/model' };
+  const task = await tasks(root, request);
+  assert.deepEqual(await tasks(root, request), task);
+  assert.equal(calls.length, 1);
+  assert.equal(task.base, 'develop');
+  assert.match(task.branch, /^pi\/\d{4}-\d{2}-\d{2}-[a-f0-9]{4}$/);
+  await checkout(dir, task);
+  assert.equal(fixtureGit(dir, 'rev-parse', 'HEAD'), current('develop'));
+  await writeFile(join(dir, 'tracked'), 'update\n');
+  const pr = await publish(dir, task, await diff(dir, task));
+  assert.equal(calls.find(call => call.method === 'POST').body.base, 'develop');
+  assert.equal((await merge(dir, task, pr)).state, 'merged');
+  assert.equal(calls.at(-1).body.sha, current(task.branch));
+  remote.base = '../unsafe';
+  await assert.rejects(tasks(root, { ...request, id: randomUUID() }), /default branch/);
+});
+
+test('CI follows the published tree and SHA, rejects incomplete or unsuccessful runs and statuses, then permits success', async t => {
+  const { dir, calls, remote } = await fixture(t);
+  const task = await checkout(dir, { repo, branch: 'ci' }); // legacy task without a recorded base
+  const workflows = join(dir, '.github', 'workflows');
+  await mkdir(workflows, { recursive: true });
+  await writeFile(join(workflows, 'build.yaml'), 'name: build\n');
+  const shot = await diff(dir, task);
+  const pr = await publish(dir, task, shot);
+  await rm(join(workflows, 'build.yaml'));
+  assert.notEqual(pr.head, shot.head);
+  const attempt = () => merge(dir, task, pr);
+  await assert.rejects(attempt, { code: 'ci_missing', message: 'CI 尚未开始' });
+  remote.runs = [{ name: 'build', status: 'in_progress', conclusion: null }];
+  await assert.rejects(attempt, { code: 'ci_pending', message: /build/ });
+  for (const conclusion of ['failure', 'cancelled', 'timed_out', 'action_required']) {
+    remote.runs = [{ name: 'build', status: 'completed', conclusion }];
+    await assert.rejects(attempt, { code: 'ci_failed', message: /build/ });
+  }
+  remote.runs = ['success', 'neutral', 'skipped'].map(conclusion => ({ name: conclusion, status: 'completed', conclusion }));
+  remote.statuses = Array(100).fill({ context: 'lint', state: 'success' });
+  remote.statuses.push({ context: 'audit', state: 'pending' });
+  await assert.rejects(attempt, { code: 'ci_pending', message: /audit/ });
+  remote.statuses.at(-1).state = 'error';
+  await assert.rejects(attempt, { code: 'ci_failed', message: /audit/ });
+  assert.ok(!calls.some(call => call.method === 'PUT'));
+  remote.statuses.at(-1).state = 'success';
+  assert.deepEqual(await attempt(), { ...pr, state: 'merged', ci: 'CI 已通过' });
+  assert.deepEqual(calls.at(-1).body, { sha: pr.head });
+});
+
+test('agent merge checks the current GitHub head even when it advanced after publication', async t => {
+  const { dir, origin, seed, remote, calls, prs, current } = await fixture(t);
+  const task = await checkout(dir, { ...fromMain, branch: 'topic' });
+  const agentMerge = () => github(dir, { action: 'merge' }, task, { agent: true });
+  await assert.rejects(agentMerge(), failure('no_pr'));
+  await writeFile(join(dir, 'tracked'), 'first change\n');
+  const pr = await publish(dir, task, await diff(dir, task));
+  fixtureGit(seed, 'fetch', origin, 'refs/heads/topic:refs/heads/topic');
+  fixtureGit(seed, 'switch', 'topic');
+  await mkdir(join(seed, '.github', 'workflows'), { recursive: true });
+  await writeFile(join(seed, '.github', 'workflows', 'remote.yml'), 'name: test\n');
+  fixtureGit(seed, 'add', '.');
+  fixtureGit(seed, 'commit', '-m', 'remote update');
+  fixtureGit(seed, 'push', origin, 'topic');
+  prs[0].head.sha = current('topic');
+  assert.notEqual(pr.head, current('topic'));
+  await assert.rejects(merge(dir, task, pr), failure('stale_pr'));
+  await assert.rejects(agentMerge(), failure('ci_missing'));
+  remote.statuses = [{ context: 'remote', state: 'success' }];
+  assert.equal((await agentMerge()).head, current('topic'));
+  assert.deepEqual(calls.at(-1).body, { sha: current('topic') });
+});
+
+test('faux turn serializes publish and merge in authorized children and leaves the checkout live', { timeout: 60_000 }, async t => {
+  const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import('@earendil-works/pi-ai');
+  const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
+  const { run } = await import('./run.mjs');
+  const { root, origin, current } = await fixture(t);
+  const id = randomUUID(), key = randomUUID();
+  const taskDir = join(root, 'tasks', id), dir = join(taskDir, 'repo'), turn = join(taskDir, 'runs', key);
+  await mkdir(turn, { recursive: true });
+  const task = await checkout(dir, { ...fromMain, branch: 'topic' });
+  const faux = fauxProvider({ models: [{ id: 'local' }] });
+  const create = ModelRuntime.create.bind(ModelRuntime);
+  t.mock.method(ModelRuntime, 'create', async options => {
+    const runtime = await create(options);
+    runtime.registerNativeProvider(faux.provider);
+    return runtime;
+  });
+  writeTaskFile(join(taskDir, 'task.json'), { ...task, id, model: faux.getModel('local').provider + '/local',
+    run: { key, pid: process.pid, identity: 'test' } });
+  writeTaskFile(join(taskDir, 'checkout.json'), true);
+  writeTaskFile(join(turn, 'request.json'), { prompt: 'Publish and merge when green.' });
+  await mkdir(join(dir, '.github', 'workflows'), { recursive: true });
+  await writeFile(join(dir, '.github', 'workflows', 'test.yml'), 'name: test\n');
+
+  // The publisher is a real child. Intercept only its CLI boundary, routing
+  // Git transport to the bare repo and keeping gh entirely offline.
+  const preload = join(root, 'local-github.mjs');
+  await writeFile(preload, `
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { PassThrough } from 'node:stream';
+    import assert from 'node:assert/strict';
+    const origin = ${JSON.stringify(origin)};
+    const { execFile, spawnSync } = cp;
+    if (process.platform === 'win32') cp.spawnSync = (file, ...args) =>
+      file === 'flock' ? { status: 0 } : spawnSync(file, ...args);
+    cp.execFile = (file, args, options, cb) => {
+      if (file === 'git') {
+        if (args.some(arg => ['fetch', 'push', 'ls-remote'].includes(arg))) args[args.indexOf('origin')] = origin;
+        options.env.GIT_ALLOW_PROTOCOL = 'file';
+        return execFile(file, args, options, cb);
+      }
+      assert.equal(file, 'gh');
+      assert.equal(options.env.HOME, ${JSON.stringify(root)});
+      assert.equal(options.env.GH_TOKEN, 'fixture-only');
+      const stdin = new PassThrough();
+      let input = '';
+      stdin.on('data', chunk => { input += chunk; });
+      stdin.on('finish', () => {
+        const [, , , , method, path] = args;
+        const reply = value => cb(null, JSON.stringify(value), 'private-diagnostic');
+        if (path.includes('/pulls?')) return reply([]);
+        const sha = cp.execFileSync('git', ['-C', origin, 'rev-parse', 'topic'], { encoding: 'utf8' }).trim();
+        const repo = { full_name: '${repo}' };
+        if (method === 'PUT') {
+          assert.deepEqual(JSON.parse(input), { sha });
+          return reply({ merged: true });
+        }
+        if (path.includes('/check-runs?')) return reply({ total_count: 1,
+          check_runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] });
+        if (path.includes('/status?')) return reply({ total_count: 0, statuses: [] });
+        return reply({ number: 7, state: 'open', head: { ref: 'topic', sha, repo }, base: { ref: 'main', repo } });
+      });
+      return { stdin };
+    };
+    syncBuiltinESMExports();
+  `);
+  const { fork } = childProcess;
+  const order = [];
+  const patch = t.mock.method(childProcess, 'fork', (entry, args, options) => {
+    const child = fork(entry, args, { ...options, execArgv: ['--import', pathToFileURL(preload).href] });
+    order.push('start');
+    child.on('message', msg => order.push(msg.progress ?? msg.state ?? msg.code));
+    child.on('close', () => order.push('close'));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { patch.mock.restore(); syncBuiltinESMExports(); });
+  faux.setResponses([() => fauxAssistantMessage([
+    fauxToolCall('publish_pull_request', { title: 'Faux', body: 'Details' }),
+    fauxToolCall('bash', { command: 'printf "%s|%s" "${GH_TOKEN-unset}" "$HOME"' }),
+    fauxToolCall('merge_pull_request', {}),
+  ], { stopReason: 'toolUse' }), () => fauxAssistantMessage('done')]);
+  const original = process.env;
+  process.env = { PATH: original.PATH, HOME: root, USERPROFILE: root, GH_TOKEN: 'fixture-only',
+    SystemRoot: original.SystemRoot, PATHEXT: original.PATHEXT };
+  try { await run(root, id, key); }
+  finally { process.env = original; }
+  assert.equal(readTaskFile(join(turn, 'progress.json')).state, 'completed');
+  assert.deepEqual(order, ['start', 'open', 'close', 'start', 'CI 已通过', 'merged', 'close']);
+  const history = await readFile(join(taskDir, 'session.jsonl'), 'utf8');
+  assert.doesNotMatch(history, /fixture-only|private-diagnostic/);
+  const results = history.trim().split('\n').map(JSON.parse).filter(row => row.message?.role === 'toolResult')
+    .map(row => row.message.content[0].text);
+  assert.match(results[1], /unset\|.*home-/);
+  assert.notEqual(current('topic'), fixtureGit(dir, 'rev-parse', 'HEAD'));
+  assert.deepEqual(JSON.parse(results[2]), { ...JSON.parse(results[0]), head: current('topic'), state: 'merged', ci: 'CI 已通过' });
+  assert.equal(readTaskFile(join(dir, '.git', 'pi-worker-publication.json')).state, 'merged');
+  assert.ok(!readTaskFile(join(taskDir, 'task.json')).finished);
+});
+
 for (const afterPush of ['finish', 'merge', 'edit then merge']) {
   test('legacy full clone: confirmed publication then ' + afterPush, async t => {
     const { root } = await fixture(t);
-    const { randomUUID } = await import('node:crypto');
-    const { mkdir } = await import('node:fs/promises');
-    const { readTaskFile, writeTaskFile } = await import('./tasks.mjs');
     const { projects } = await import('./projects.mjs');
     const id = randomUUID(), key = randomUUID();
     const folder = join(root, 'tasks', id), dir = join(folder, 'repo');
@@ -355,7 +548,7 @@ for (const afterPush of ['finish', 'merge', 'edit then merge']) {
       assert.deepEqual(await finish(), { id, finished: true });
     } else {
       if (afterPush === 'edit then merge') await writeFile(join(dir, 'tracked'), 'B\n');
-      assert.deepEqual(await merge(dir, task, pr), { ...pr, state: 'merged' });
+      assert.deepEqual(await merge(dir, task, pr), { ...pr, state: 'merged', ci: '该仓库没有 CI' });
     }
     if (afterPush === 'edit then merge') {
       assert.deepEqual(await finish(), { id, blocked: 'dirty' });

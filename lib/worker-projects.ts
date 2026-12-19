@@ -5,6 +5,7 @@
 
 export const PROJECT_SCHEMA_VERSION = 1;
 export const MIN_PROJECT_WORKER_VERSION = "0.4.0";
+export const MIN_PUBLISH_WORKER_VERSION = "0.5.0";
 export const REPO_ENVIRONMENT_FILE = ".agents/environment.json";
 export const MAX_SETUP_SCRIPT_BYTES = 16 * 1024;
 export const SETUP_TIMEOUT_MS = 30 * 60 * 1000;

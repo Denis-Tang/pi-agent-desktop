@@ -27,7 +27,7 @@ const taskActions = new Set(["start", "send", "status", "stop", "diff", "pr", "p
 type ReadRequest = { action: "deliveryRead"; id: string; deliveryId: string; path: string; offset: number };
 export type WorkerRequest = {
   action: string; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number;
-  images?: unknown; prompt?: string; requestId?: string; repo?: string; setup?: string | null; confirm?: string; force?: true;
+  images?: unknown; prompt?: string; requestId?: string; repo?: string; base?: string; setup?: string | null; confirm?: string; force?: true;
 };
 
 export function validWorkerRequest(data: unknown): data is WorkerRequest {
@@ -41,7 +41,7 @@ export function validWorkerRequest(data: unknown): data is WorkerRequest {
   return actions.has(action) && (!taskActions.has(action) || isUuid(id)) && (projectRequests.get(action)?.(data) ?? true);
 }
 
-const files = ["package.json", "package-lock.json", "main.mjs", "bridge.mjs", "tasks.mjs", "run.mjs", "git.mjs", "auth.mjs", "deliver.mjs", "chat.mjs", "events.mjs", "history.mjs", "follow.mjs", "project.mjs", "projects.mjs", "environment.mjs"];
+const files = ["package.json", "package-lock.json", "main.mjs", "bridge.mjs", "tasks.mjs", "run.mjs", "publish.mjs", "git.mjs", "auth.mjs", "deliver.mjs", "chat.mjs", "events.mjs", "history.mjs", "follow.mjs", "project.mjs", "projects.mjs", "environment.mjs"];
 async function installer() {
   const source = (name: string) => readFile(join(process.cwd(), "worker", name), "utf8");
   const bundle = Object.fromEntries(await Promise.all(files.map(async name => [name, await source(name)])));
