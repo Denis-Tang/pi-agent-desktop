@@ -17,7 +17,7 @@ const repo = "example-org/public-repo";
 const feature = { id: featureId, repo: "example-org/existing-feature", base: "feature/existing", branch: "feature/existing", state: "completed", output: "Restored feature output", model };
 const prRecord = (number, head, repo) => ({ number, head, url: `https://github.com/${repo}/pull/${number}`, state: "open" });
 
-test("project composer enters Worker, recovers tasks, and publishes or merges only by an explicit action", async (t) => {
+test("the retained Worker panel recovers tasks and publishes or merges only by an explicit action", async (t) => {
   const bundle = await build({ entryPoints: ["e2e/work-location.fixture.tsx"], bundle: true, platform: "browser",
     format: "iife", write: false, jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' }, loader: { ".woff2": "dataurl", ".ttf": "dataurl" }, logLevel: "warning" });
   const rawCss = (await Promise.all(["app/globals.css", "app/settings.css", "app/native-theme.css"].map((file) => readFile(file, "utf8")))).join("\n");
@@ -113,11 +113,10 @@ test("project composer enters Worker, recovers tasks, and publishes or merges on
       if (/\/events$/.test(pathname)) return route.fulfill({ contentType: "text/event-stream", body: "event: close\ndata: {}\n\n" });
       return route.fulfill({ json: { sessions: [], modelList: [], ids: [] } });
     });
-    const local = page.locator(".chat-input-textarea");
+    const local = page.locator(".chat-input-textarea:visible");
     const panel = page.getByRole("region", { name: "Cloud Worker" });
     const enter = async () => {
-      await page.getByRole("button", { name: "Work location: Local" }).click();
-      await page.getByRole("menuitem", { name: "Cloud development · Worker" }).click();
+      await page.locator("#fixture-worker-panel").evaluate(button => button.click());
       await panel.waitFor();
     };
     const choose = async (name, option) => {
@@ -153,6 +152,10 @@ test("project composer enters Worker, recovers tasks, and publishes or merges on
     await panel.getByText(/You can use public repositories/).waitFor();
     await fill("GitHub repository (owner/repo)", repo);
     await fill("Base branch", "main");
+    // Exercise a legacy checkout on its base, not the form's generated P3 branch.
+    const branchField = "New working branch (optional)";
+    assert.match(await panel.getByRole("textbox", { name: branchField }).inputValue(), /^pi\/\d{4}-\d{2}-\d{2}-[a-f0-9]{4}$/);
+    await fill(branchField, "");
     await choose("Worker model", model);
     await fill("Task prompt", "/merge");
     await click("Start task");

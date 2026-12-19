@@ -68,7 +68,8 @@ try {
     await page.addInitScript(() => localStorage.setItem("pi-locale", "zh-CN"));
     running = true;
     offline = outdated = false;
-    let persisted = false, reject = false, created, readConflict;
+    let persisted = false, reject = false, created, readConflict, startRequest;
+    let remembered = false;
     await page.route("**/*", route => {
       const req = route.request();
       const { origin, pathname } = new URL(req.url());
@@ -81,13 +82,21 @@ try {
       const info = { id, source: "worker", worker, name: title, created: now, modified: now, firstMessage: title,
         messageCount: messages.length, path: "", cwd: `D:/fixture/pi-web/cloud/${serverId}/repos/studio/gallery` };
       if (pathname === "/api/cwd/validate") return reply({ cwd: "D:/project", workspaceKind: "project" });
+      if (pathname === "/api/chat-workspace") return reply({ cwd: "D:/fixture/chats" });
+      if (pathname === "/api/cloud/sessions") errors.push("Worker must not open a Debian session");
+      if (pathname === "/api/cloud/repos") return reply({ repos: ["studio/new"], hasMore: false });
       if (created && pathname.startsWith(`/api/sessions/worker.${serverId}.${created.id}`)) {
+        if (!remembered) errors.push("session opened before the local task summary was written");
         if (pathname.endsWith("/state")) return reply({ running: true, state: { isStreaming: true } });
         return reply({ sessionId: `worker.${serverId}.${created.id}`, tree: [], leafId: null,
           worker: { ...worker, taskId: created.id, repo: created.repo, state: "starting" },
           context: { messages: [], entryIds: [], hasMore: false, oldestEntryId: null, model: null } });
       }
-      if (pathname === "/api/sessions") return reply({ sessions: [info], ...runningFrame() });
+      if (pathname === "/api/sessions") {
+        const project = { id: "30000000-0000-4000-8000-000000000003", name: "本地测试", cwd: "D:/project", path: "",
+          created: now, modified: now, firstMessage: "本地测试", messageCount: 1, workspaceKind: "project" };
+        return reply({ sessions: [info, project], chatWorkspaceCwd: "D:/fixture/chats", ...runningFrame() });
+      }
       const live = { ...assistant, timestamp: liveTime, content: [{ type: "text", text: delta }] };
       if (pathname === `/api/sessions/${id}`) {
         if (readConflict) return route.fulfill({ status: 409, json: { code: readConflict, error: "Unsupported" } });
@@ -114,14 +123,23 @@ try {
         actions.push(action);
         const task = { ...worker, id: taskId, output: "" };
         if (action === "start") {
-          created = { ...task, ...req.postDataJSON(), state: "starting" };
+          startRequest = req.postDataJSON();
+          created = { ...task, ...startRequest, base: startRequest.base || "develop", branch: "pi/test", state: "starting" };
           return reply(created);
         }
-        return reply({ probe: { installed: true, github: false, authorized: true, models: [worker.model], version: outdated ? "0.2.0" : "0.3.0" },
+        return reply({ probe: { installed: true, github: false, authorized: true, models: [worker.model], version: outdated ? "0.2.0" : "0.5.0" },
           list: { tasks: [task] }, status: task }[action]);
       }
       if (pathname === "/api/models") return reply({ models: {}, modelList: [] });
-      if (pathname === "/api/cloud/deliveries") return reply({ deliveries: [], syncing: false, offline });
+      if (pathname === "/api/cloud/deliveries") {
+        if (created && req.method() === "POST" && req.postDataJSON().action === "remember") {
+          return new Promise(resolve => setTimeout(resolve, 150)).then(() => {
+            remembered = req.postDataJSON().tasks.some(task => task.id === created.id);
+            return reply({ ok: true });
+          });
+        }
+        return reply({ deliveries: [], syncing: false, offline });
+      }
       return reply({});
     });
     const shot = async name => {
@@ -226,17 +244,40 @@ try {
         await page.getByText(/部署 Worker 0.3.0/).waitFor();
         reject = false;
         await page.goto(base + "/?cwd=D%3A%2Fproject");
-        await page.locator(".composer-location-bar button").first().click();
-        await page.getByText("云开发 · 独立 Worker").click();
-        const form = page.locator("form.worker-task-form");
-        await form.locator("input").first().fill("studio/new");
-        await form.locator("input").nth(1).fill("main");
-        await form.getByText("选择模型").click();
-        await page.locator(".app-menu").getByText("demo/vision").click();
-        await form.locator("textarea").fill("验证新建任务");
-        await form.getByText("启动任务").click();
+        const bar = page.locator(".composer-location-bar");
+        const local = page.locator(".composer-workspace-shell textarea");
+        const projectMenu = page.getByRole("menu", { name: "项目", exact: true });
+        await local.fill("项目草稿");
+        await bar.getByRole("button", { name: "项目: project" }).click();
+        await projectMenu.getByRole("menuitemradio", { name: "不选项目" }).click();
+        const standalone = bar.getByRole("button", { name: "项目: 不选项目" });
+        await standalone.waitFor();
+        assert.equal(await bar.locator("button").count(), 2);
+        assert.equal(await local.inputValue(), "");
+        await local.fill("独立草稿");
+        await standalone.click();
+        await projectMenu.getByRole("menuitemradio", { name: "project", exact: true }).click();
+        await bar.getByRole("button", { name: "项目: project" }).waitFor();
+        assert.equal(await local.inputValue(), "项目草稿");
+        await bar.getByRole("button", { name: "工作位置: 本机" }).click();
+        const menu = page.getByRole("menu", { name: "工作位置" });
+        const remote = menu.getByRole("menuitemradio", { name: /^远程/ });
+        await remote.click({ trial: true });
+        assert.deepEqual(await menu.locator("button").allTextContents(), ["本机在这台电脑上运行", "远程在服务器上运行"]);
+        await remote.click();
+        await bar.getByRole("button", { name: "项目: 选择仓库" }).click();
+        await page.getByRole("menuitem", { name: "GitHub 仓库" }).click();
+        await page.getByRole("searchbox", { name: /搜索 GitHub/ }).fill("studio/new");
+        await page.getByRole("menuitemradio", { name: "studio/new" }).click();
+        await bar.getByRole("button", { name: "分支: 仓库默认" }).waitFor();
+        const composer = page.locator(".composer-remote-preview");
+        await composer.locator("textarea").fill("验证新建任务");
+        await shot("remote-start");
+        await composer.locator("[data-action=send]").click();
         await chat.locator(".worker-session-bar").getByText(/studio\/new/).waitFor();
         assert.equal(new URL(page.url()).searchParams.get("session"), `worker.${serverId}.${created.id}`);
+        assert.equal(actions.filter(action => action === "start").length, 1);
+        assert.deepEqual(startRequest, { serverId, action: "start", id: created.id, repo: "studio/new", base: "", model: "demo/vision", prompt: "验证新建任务" });
         await page.locator("[data-worker] .session-item-title").filter({ hasText: "验证新建任务" }).waitFor();
       }
       assert.deepEqual(errors, []);

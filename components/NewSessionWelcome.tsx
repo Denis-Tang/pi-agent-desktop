@@ -36,11 +36,9 @@ export function NewSessionWelcome({ cwd, isChat, remote }: Props) {
       <h1 className={`new-session-welcome-title${hour === null ? " is-pending" : ""}`}>
         {t(greetingKey(hour ?? 12))}
       </h1>
-      <p className="new-session-welcome-subtitle">
-        {remote ? t("chat.cloudPreview") : isChat || !project
-          ? t("welcome.subtitleChat")
-          : t("welcome.subtitleProject", { project })}
-      </p>
+      {!remote && <p className="new-session-welcome-subtitle">
+        {isChat || !project ? t("welcome.subtitleChat") : t("welcome.subtitleProject", { project })}
+      </p>}
     </div>
   );
 }

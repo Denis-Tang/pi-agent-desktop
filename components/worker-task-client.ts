@@ -12,7 +12,10 @@ export type WorkerTask = {
 export type WorkerProbe = { installed: boolean; version?: string; github: boolean; authorized: boolean; models: string[] };
 export type WorkerReview = { diff: string; head: string; reviewId: string };
 export type WorkerPR = { number: number; url: string; head: string; state: string };
-export type WorkerStart = { repo: string; base: string; branch?: string; prompt: string; model: string };
+export type WorkerStart = {
+  repo: string; base: string; branch?: string; prompt: string; model: string;
+  images?: { type: "image"; data: string; mimeType: string }[];
+};
 
 type Actions = {
   projects: [Record<string, never>, { projects: WorkerProjectSummary[] }];
@@ -84,7 +87,7 @@ export function rememberWorkerTasks(serverId: string, tasks: WorkerTask[]) {
   if (!tasks.length) return;
   const summaries = tasks.map(({ id, repo, base, branch, model, state, finished, setup }) => ({ id, repo, base, branch, model, state, finished, setup }));
   // A local cache failure must not turn a successful remote mutation into a retry.
-  void fetch(deliveries, { method: "POST", headers: { ...cloudHeaders, "Content-Type": "application/json" },
+  return fetch(deliveries, { method: "POST", headers: { ...cloudHeaders, "Content-Type": "application/json" },
     body: JSON.stringify({ action: "remember", serverId, tasks: summaries }) }).catch(() => {});
 }
 

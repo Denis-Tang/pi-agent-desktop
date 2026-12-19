@@ -1365,24 +1365,32 @@ export function AppShell() {
     return true;
   }, [sessionCatalog, translate]);
 
-  const handleProjectChangeFromComposer = useCallback((projectRoot: string) => {
-    if (selectedSession || isChatWorkspaceActive) return;
-    handleNewSession(`project-${Date.now()}`, projectRoot, "project");
-  }, [handleNewSession, isChatWorkspaceActive, selectedSession]);
+  const handleProjectChangeFromComposer = useCallback(async (cwd: string) => {
+    if (selectedSession) return;
+    const source = activeNewSessionDraftKeyRef.current;
+    const previousCwd = newSessionCwd ?? activeCwd;
+    if (!source || !previousCwd || previousCwd === cwd) return;
+    await chatInputRef.current?.flushDraft();
+    if (activeNewSessionDraftKeyRef.current !== source) return;
+    rekeyDraft(source, parkedNewSessionDraftKey(previousCwd));
+    handleNewSession(`project-${Date.now()}`, cwd, cwd === chatWorkspaceCwd ? "chat" : "project");
+  }, [activeCwd, chatWorkspaceCwd, handleNewSession, newSessionCwd, selectedSession]);
 
   const handleSelectProjectFromComposer = useCallback(async () => {
-    if (!desktopMode || isChatWorkspaceActive) return;
+    if (!desktopMode || (selectedSession && isChatWorkspaceActive)) return;
+    const source = activeNewSessionDraftKeyRef.current;
     try {
       const cwd = await selectProjectDirectoryNative(projectPickerStartCwd, "");
-      if (!cwd) return;
+      if (!cwd || activeNewSessionDraftKeyRef.current !== source) return;
       // Picking a folder is the explicit "add project" gesture: it restores an archived one.
       const archivedRoot = archivedProjectRootFor(cwd, sessionCatalog);
       if (archivedRoot) restoreProjectRoot(archivedRoot);
-      handleNewSession(`project-${Date.now()}`, cwd, "project");
+      if (selectedSession) handleNewSession(`project-${Date.now()}`, cwd, "project");
+      else await handleProjectChangeFromComposer(cwd);
     } catch (error) {
       console.error("Failed to switch project:", error);
     }
-  }, [desktopMode, handleNewSession, isChatWorkspaceActive, projectPickerStartCwd, sessionCatalog]);
+  }, [desktopMode, handleNewSession, handleProjectChangeFromComposer, isChatWorkspaceActive, projectPickerStartCwd, selectedSession, sessionCatalog]);
 
   const handleNativeMenuAction = useCallback((payload: string) => {
     if (payload === "new-session") {
@@ -1556,15 +1564,6 @@ export function AppShell() {
     hydrateSelectedSession(session.id);
     router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
   }, [invalidateWorkspaceRestore, router, hydrateSelectedSession]);
-
-  const handleRemoteSessionCreated = useCallback((session: SessionInfo, sourceDraftKey: string) => {
-    setRefreshKey((k) => k + 1);
-    if (activeNewSessionDraftKeyRef.current !== sourceDraftKey) return;
-    // The cloud POST already sent the shared text/images. The existing-session
-    // path parks any local-only attachments left under the original cwd.
-    handleSelectSession(session);
-    hydrateSelectedSession(session.id);
-  }, [handleSelectSession, hydrateSelectedSession]);
 
   const deliverSessionNotification = useCallback(({
     targetSession,
@@ -3141,9 +3140,9 @@ export function AppShell() {
               onSessionEnded={handleSessionEnded}
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
-              onRemoteSessionCreated={handleRemoteSessionCreated}
               onWorkerSessionCreated={(session) => {
                 setRefreshKey(k => k + 1);
+                if (newSessionDraftKey && activeNewSessionDraftKeyRef.current !== newSessionDraftKey) return;
                 const project = sessionCatalog.find(row => row.worker && row.worker.serverId === session.worker?.serverId
                   && row.worker.repo === session.worker.repo);
                 handleSelectSession(project ? { ...session, cwd: project.cwd } : session);
@@ -3168,11 +3167,13 @@ export function AppShell() {
               onSessionStatsPanelOpen={openSessionStatsPanel}
               onOpenSettings={openSettingsSection}
               onContextUsageChange={handleContextUsageChange}
-              onSelectProject={desktopMode && !isChatWorkspaceActive
+              onSelectProject={desktopMode && !(selectedSession && isChatWorkspaceActive)
                 ? () => void handleSelectProjectFromComposer()
                 : undefined}
-              projectOptions={selectedSession || isChatWorkspaceActive ? [] : availableProjectRoots}
-              onProjectChange={selectedSession || isChatWorkspaceActive ? undefined : handleProjectChangeFromComposer}
+              onSelectNoProject={!selectedSession && chatWorkspaceCwd
+                ? () => void handleProjectChangeFromComposer(chatWorkspaceCwd) : undefined}
+              projectOptions={selectedSession ? [] : availableProjectRoots}
+              onProjectChange={selectedSession ? undefined : handleProjectChangeFromComposer}
               composerBranch={composerBranch?.cwd === effectiveNewSessionCwd ? composerBranch?.name : undefined}
               onOpenBranches={effectiveNewSessionCwd && !selectedSession && !isChatWorkspaceActive
                 ? (page, cwd) => openComposerBranchesRef.current?.(page, cwd)
