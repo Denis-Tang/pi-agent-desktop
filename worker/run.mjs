@@ -8,7 +8,7 @@ import { createEventLog } from './events.mjs';
 import { prepareEnvironment, projectToolsNote } from './environment.mjs';
 
 const policy = `Work locally: make repository changes only in this checkout. Never push, use gh, publish or merge through shell commands, scripts or HTTP. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
-const publishPolicy = `After completing the requested changes and passing tests, use publish_pull_request to push and create or update this task's PR only when the user asks. Publishing does not authorize merging. Only when the user asks to merge, explain the known CI status before calling merge_pull_request. If unknown, say the tool will verify CI first. Report the result, including blocked checks or absent CI. Never bypass a failed check.`;
+const publishPolicy = `After completing the requested changes and passing tests, use publish_pull_request to push and create or update this task's PR only when the user asks. Publishing does not authorize merging. Only when the user asks to merge, explain the known CI status before calling merge_pull_request. If unknown, say the tool will verify CI first. Report the result, including blocked checks or absent CI. After a successful merge, give the user the PR URL and merge commit SHA. Never bypass a failed check.`;
 const publishing = /\b(?:(?:gh|hub)(?:\.exe)?|git-(?:send-pack|credential[\w-]*))\b|\bgit(?:\.exe)?\b[^;&|\n]*\b(?:push|send-pack|request-pull|merge|pull|credential[\w-]*)\b|\bapi\.github\.com\b/i;
 const outputLimit = 24 * 1024;
 const tail = (text) => text.slice(-outputLimit);
@@ -87,6 +87,12 @@ function createPublishTools(root, id, key) {
   const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
   const execute = action => async (_id, { title, body }, signal, onUpdate) => {
     signal?.throwIfAborted();
+    const reply = result => {
+      if (action !== 'merge' || !result.error) return text(result);
+      const error = result.code === 'ci_missing' ? 'ci_not_started'
+        : ['no_pr', 'ci_failed', 'ci_pending', 'stale_pr'].includes(result.code) ? result.code : 'merge_failed';
+      return text({ error, detail: result.error });
+    };
     const failed = { code: 'publisher_failed', error: 'Check PR status before retrying.' };
     try {
       return await new Promise(resolve => {
@@ -98,11 +104,11 @@ function createPublishTools(root, id, key) {
           if (message.progress) onUpdate?.(text({ ci: message.progress }));
           else result = message;
         });
-        child.once('error', () => resolve(text(failed)));
-        child.once('close', () => resolve(text(result)));
+        child.once('error', () => resolve(reply(failed)));
+        child.once('close', () => resolve(reply(result)));
         child.send({ action, title, body });
       });
-    } catch { return text(failed); }
+    } catch { return reply(failed); }
   };
   return [{
     name: 'publish_pull_request', label: 'Publish pull request', executionMode: 'sequential',

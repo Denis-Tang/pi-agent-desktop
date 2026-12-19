@@ -8,7 +8,7 @@ import { readTaskFile } from './tasks.mjs';
 
 async function publish({ action, title, body }) {
   const [root, id, key] = process.argv.slice(2);
-  const fd = taskLock(root, id);
+  const fd = taskLock(root, id, { waitSeconds: 5 });
   if (fd === undefined) return { code: 'task_busy', error: 'Task is busy. Try again.' };
   try {
     const dir = join(root, 'tasks', id);

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { closeSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -9,6 +11,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { checkout, github } from './git.mjs';
+import { taskLock } from './projects.mjs';
 import { readTaskFile, tasks, writeTaskFile } from './tasks.mjs';
 
 const repo = 'test-owner/test-repo';
@@ -394,6 +397,9 @@ test('CI follows the published tree and SHA, rejects incomplete or unsuccessful 
   remote.statuses.push({ context: 'audit', state: 'pending' });
   await assert.rejects(attempt, { code: 'ci_pending', message: /audit/ });
   remote.statuses.at(-1).state = 'error';
+  remote.runs.push({ name: 'slow', status: 'in_progress' });
+  await assert.rejects(attempt, { code: 'ci_failed', message: /audit/ });
+  remote.runs.pop();
   await assert.rejects(attempt, { code: 'ci_failed', message: /audit/ });
   assert.ok(!calls.some(call => call.method === 'PUT'));
   remote.statuses.at(-1).state = 'success';
@@ -422,6 +428,29 @@ test('agent merge checks the current GitHub head even when it advanced after pub
   remote.statuses = [{ context: 'remote', state: 'success' }];
   assert.equal((await agentMerge()).head, current('topic'));
   assert.deepEqual(calls.at(-1).body, { sha: current('topic') });
+});
+
+test('publisher waits for a short status lock and rechecks the stopped run after acquiring it', {
+  skip: process.platform !== 'linux', timeout: 10_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-worker-lock-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const id = randomUUID(), key = randomUUID();
+  const dir = join(root, 'tasks', id), turn = join(dir, 'runs', key);
+  await mkdir(turn, { recursive: true });
+  writeTaskFile(join(dir, 'task.json'), { ...fromMain, branch: 'topic', id, run: { key, pid: process.pid } });
+  const child = childProcess.fork(new URL('./publish.mjs', import.meta.url), [root, id, key], {
+    env: { PATH: process.env.PATH, HOME: root }, execArgv: [],
+  });
+  t.after(() => child.kill());
+  const reply = once(child, 'message');
+  const fd = taskLock(root, id);
+  try {
+    child.send({ action: 'pr' });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    writeTaskFile(join(turn, 'stop.json'), true);
+  } finally { closeSync(fd); }
+  assert.equal((await reply)[0].code, 'invalid_request');
 });
 
 test('faux turn serializes publish and merge in authorized children and leaves the checkout live', { timeout: 60_000 }, async t => {
@@ -457,8 +486,13 @@ test('faux turn serializes publish and merge in authorized children and leaves t
     import assert from 'node:assert/strict';
     const origin = ${JSON.stringify(origin)};
     const { execFile, spawnSync } = cp;
-    if (process.platform === 'win32') cp.spawnSync = (file, ...args) =>
-      file === 'flock' ? { status: 0 } : spawnSync(file, ...args);
+    cp.spawnSync = (file, args, options) => {
+      if (file === 'flock') {
+        assert.deepEqual(args, ['-x', '-w', '5', '3']);
+        if (process.platform === 'win32') return { status: 0 };
+      }
+      return spawnSync(file, args, options);
+    };
     cp.execFile = (file, args, options, cb) => {
       if (file === 'git') {
         if (args.some(arg => ['fetch', 'push', 'ls-remote'].includes(arg))) args[args.indexOf('origin')] = origin;
@@ -479,8 +513,9 @@ test('faux turn serializes publish and merge in authorized children and leaves t
         const repo = { full_name: '${repo}' };
         if (method === 'PUT') {
           assert.deepEqual(JSON.parse(input), { sha });
-          return reply({ merged: true });
+          return reply({ merged: true, sha: 'a'.repeat(40) });
         }
+        if (path.includes('/check-runs?') && process.env.FIXTURE_WAITING) return reply({ total_count: 0, check_runs: [] });
         if (path.includes('/check-runs?')) return reply({ total_count: 1,
           check_runs: [{ name: 'build', status: 'completed', conclusion: 'success' }] });
         if (path.includes('/status?')) return reply({ total_count: 0, statuses: [] });
@@ -493,7 +528,9 @@ test('faux turn serializes publish and merge in authorized children and leaves t
   const { fork } = childProcess;
   const order = [];
   const patch = t.mock.method(childProcess, 'fork', (entry, args, options) => {
-    const child = fork(entry, args, { ...options, execArgv: ['--import', pathToFileURL(preload).href] });
+    const waiting = order.includes('open') && !order.includes('ci_missing');
+    const env = waiting ? { ...options.env, FIXTURE_WAITING: '1' } : options.env;
+    const child = fork(entry, args, { ...options, env, execArgv: ['--import', pathToFileURL(preload).href] });
     order.push('start');
     child.on('message', msg => order.push(msg.progress ?? msg.state ?? msg.code));
     child.on('close', () => order.push('close'));
@@ -505,6 +542,8 @@ test('faux turn serializes publish and merge in authorized children and leaves t
     fauxToolCall('publish_pull_request', { title: 'Faux', body: 'Details' }),
     fauxToolCall('bash', { command: 'printf "%s|%s" "${GH_TOKEN-unset}" "$HOME"' }),
     fauxToolCall('merge_pull_request', {}),
+  ], { stopReason: 'toolUse' }), () => fauxAssistantMessage([
+    fauxToolCall('merge_pull_request', {}),
   ], { stopReason: 'toolUse' }), () => fauxAssistantMessage('done')]);
   const original = process.env;
   process.env = { PATH: original.PATH, HOME: root, USERPROFILE: root, GH_TOKEN: 'fixture-only',
@@ -512,14 +551,16 @@ test('faux turn serializes publish and merge in authorized children and leaves t
   try { await run(root, id, key); }
   finally { process.env = original; }
   assert.equal(readTaskFile(join(turn, 'progress.json')).state, 'completed');
-  assert.deepEqual(order, ['start', 'open', 'close', 'start', 'CI 已通过', 'merged', 'close']);
+  assert.deepEqual(order, ['start', 'open', 'close', 'start', 'ci_missing', 'close', 'start', 'CI 已通过', 'merged', 'close']);
   const history = await readFile(join(taskDir, 'session.jsonl'), 'utf8');
   assert.doesNotMatch(history, /fixture-only|private-diagnostic/);
   const results = history.trim().split('\n').map(JSON.parse).filter(row => row.message?.role === 'toolResult')
     .map(row => row.message.content[0].text);
   assert.match(results[1], /unset\|.*home-/);
   assert.notEqual(current('topic'), fixtureGit(dir, 'rev-parse', 'HEAD'));
-  assert.deepEqual(JSON.parse(results[2]), { ...JSON.parse(results[0]), head: current('topic'), state: 'merged', ci: 'CI 已通过' });
+  assert.deepEqual(JSON.parse(results[2]), { error: 'ci_not_started', detail: 'CI 尚未开始' });
+  assert.deepEqual(JSON.parse(results[3]), { ...JSON.parse(results[0]), head: current('topic'), state: 'merged',
+    sha: 'a'.repeat(40), ci: 'CI 已通过' });
   assert.equal(readTaskFile(join(dir, '.git', 'pi-worker-publication.json')).state, 'merged');
   assert.ok(!readTaskFile(join(taskDir, 'task.json')).finished);
 });

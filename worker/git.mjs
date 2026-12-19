@@ -351,7 +351,7 @@ async function checkCI(dir, spec, head) {
   // /status reports the latest state per context, including reruns. Both
   // endpoints paginate independently. A partial response cannot authorize a merge.
   const commit = `repos/${spec.repo}/commits/${head}`;
-  let count = 0;
+  let count = 0, pending;
   for (const [endpoint, field] of [['check-runs', 'check_runs'], ['status', 'statuses']]) {
     let seen = 0;
     for (let page = 1; ; page++) {
@@ -361,7 +361,11 @@ async function checkCI(dir, spec, head) {
       for (const item of items) {
         const run = field === 'check_runs';
         const name = run ? item.name : item.context;
-        if (run ? item.status !== 'completed' : item.state === 'pending') throw new GitWorkerError('ci_pending', name);
+        if (run ? item.status !== 'completed' : item.state === 'pending') {
+          // A later page or commit status may already have failed.
+          pending ??= new GitWorkerError('ci_pending', name);
+          continue;
+        }
         if (!['success', 'neutral', 'skipped'].includes(run ? item.conclusion : item.state)) {
           throw new GitWorkerError('ci_failed', name);
         }
@@ -372,6 +376,7 @@ async function checkCI(dir, spec, head) {
     }
     count += seen;
   }
+  if (pending) throw pending;
   requireThat(count, 'ci_missing');
   return 'CI 已通过';
 }
@@ -398,6 +403,10 @@ async function merge(dir, spec, req, branch, path, saved, { agent, onCI }) {
   requireThat(merged?.merged === true, 'merge_failed');
   // Local housekeeping must not turn a confirmed merge into a retry.
   if (saved) await savePublication(path, { ...saved, number, state: 'merged' }).catch(() => {});
+  if (agent) {
+    requireThat(oid(merged.sha), 'merge_failed');
+    return { ...result, state: 'merged', ci, sha: merged.sha };
+  }
   return { ...result, state: 'merged', ci };
 }
 
