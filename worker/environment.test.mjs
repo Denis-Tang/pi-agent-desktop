@@ -147,7 +147,16 @@ test('timeout kills a nested sleep even when the shell ignores TERM', async t =>
   assert.equal(f.state().state, 'failed');
   const pid = Number(text(join(f.cwd, 'pid')));
   assert.ok(pid > 0);
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  // SIGKILL leaves the orphaned sleep a zombie until init reaps it, and kill(pid, 0)
+  // still succeeds on a zombie: count it as gone, and give the reap a moment.
+  const gone = () => {
+    try { process.kill(pid, 0); } catch (error) { if (error.code === 'ESRCH') return true; throw error; }
+    if (windows) return false;
+    try { return readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').startsWith('Z'); }
+    catch { return true; }
+  };
+  for (let waited = 0; !gone() && waited < 3000; waited += 100) await delay(100);
+  assert.ok(gone(), `nested sleep ${pid} is still running`);
 });
 
 function runner(t, f) {
