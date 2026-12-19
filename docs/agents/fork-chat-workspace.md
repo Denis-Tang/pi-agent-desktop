@@ -2,9 +2,8 @@
 
 Chats are a first-class sidebar section beside Projects, but not a second
 session system. They reuse the existing `SessionInfo`, JSONL, SSE, fork, search,
-running-state, and persistence paths. What is new is that **every chat owns a folder**
-(its cwd), so a chat can keep the files it makes, while a stricter policy keeps it away from
-a shell and from the rest of the computer until the user says otherwise.
+running-state, and persistence paths. Each new chat is a standalone agent with
+its own working folder. Older sessions in the shared cwd keep their restricted policy.
 
 ## Workspace identity
 
@@ -43,9 +42,11 @@ returned by `/api/sessions`.
   panel is theirs only as a viewer of their own folder (see "Files on this computer").
 - `AppShell` closes and suppresses project-only chrome while a chat is active.
   The window title and topbar subtitle never expose the hidden cwd.
-- `ChatInput` disables `@` file completions and hides `#` session mentions and `!`
-  shell mode. The attach button and drops accept images, and text files as chips
-  (below).
+- `ChatInput` hides `@` file completions and `#` session mentions. Folder chats
+  accept `!` and `!!` commands under the same attachment rules as projects.
+  The run menu offers "Show chat folder" after the server returns the folder.
+  Desktop uses `revealItemInDirNative`. The browser posts only the session id
+  to `/api/chat-folder/reveal`, a local-only action on the server's screen.
 - The Chats header is a fold toggle like a project row: its title folds the section,
   the hover-only "…" (collapse / expand) and "+" sit in `.sidebar-project-tree-tools`,
   and the fold plus the number of extra pages persist (`collapsedChats`,
@@ -61,12 +62,10 @@ returned by `/api/sessions`.
 
 ## Settings › General › Chats
 
-`lib/chat-settings.ts` keeps the chat-only preferences under `chats` in Pi Web's own
-`pi-web/settings.json` (never pi's settings.json): a default model, a reasoning level and
-the user's own instructions (8000 characters) and the extra tool names above. Unset means "follow the global default" and
-the block never writes the global default, so a saved reasoning level of `max` stays `max`
-for projects. `lib/chat-settings-shared.ts` holds the client-safe constants: the Settings
-panel is a client component and must not import the server module.
+`lib/chat-settings.ts` stores chat preferences in the `chats` block of
+`pi-web/settings.json`. It holds the model, reasoning level, instructions (8000
+characters) and extra tools for legacy chats. Unset choices follow global defaults.
+The Settings panel imports its constants from `lib/chat-settings-shared.ts`.
 
 - A brand-new chat starts on the chosen model (only while it is still enabled) and level;
   an explicit pick for that session wins. `startRpcSession()` applies it for chats with no
@@ -79,107 +78,45 @@ panel is a client component and must not import the server module.
 
 ## Session policy
 
-`lib/session-policy.ts` derives one `SessionPolicy` per session when it starts
-(`chat`, `chat-unlocked`, `chat-only` or `project`; capabilities: files and shell, loads
-extensions, tool presets, exact prompt). The wrapper holds it and `isChatOnly()` /
-`isChatWorkspace()` (limited chat) / `isChatUnlocked()` / `isChat()` read from it. The
-browser never computes it: it reads the server-classified `workspaceKind`. A chat sends Pi's
-structured prompt with a chat preamble, so its transcript matches what is sent; only a
-`chat-only` project session still sends an exact prompt.
+`lib/session-policy.ts` distinguishes `chat`, `legacy-chat`, `project` and the project
+preset `chat-only`. `POST /api/agent/new` ignores tool presets for chats. Its
+`ensure_session` reply carries `chatFolderCwd` so the first submission can promote
+the draft with the actual cwd and `chatFolder: true` before the sidebar refreshes.
+`startRpcSession()` derives permissions from the session cwd every time. A stale
+tool selection in a chat has no effect. Chats reject `set_tools`.
 
-## Server-enforced policy
+### Standalone agents
 
-Client checks are affordances only; the server enforces the policy
-(`lib/chat-workspace-policy.ts`).
+Every chat with its own folder runs with the permissions of the server account.
+The folder is the default for relative paths. File tools can read and write outside it.
+An authorized relay, Tailscale or LAN client has the same agent access as the desktop.
+The file browsing routes and local window actions keep their separate access checks.
 
-A chat loads extensions, skills, prompt templates and the codemode / tool-search /
-MCP built-ins like a project session. What it never gets of its own is a shell or the
-user's filesystem:
+- `lib/rpc-manager.ts` shares project shell extensions, shell preference, built-in
+  subagent registration and third-party extension precedence with standalone agents.
+  Startup and tree navigation restore the full coding tools even when an older transcript
+  omitted the shell. The built-in subagent switch and profile settings still apply.
+- `lib/chat-workspace-policy.ts` supplies the full-access chat preamble, date, instructions
+  and cwd. The folder chat registers no tool guard. MCP tools may write.
+- `chatContextOptions` disables ancestor discovery and reads only the first Pi context
+  file in the agent directory in SDK priority order. Reload reads it again. Neither
+  the folder itself nor directories above it contribute local instructions.
+- `lib/subagent-runtime.ts` creates children in the parent's folder. Worktree isolation
+  requires a project. On reopen, the stored resource snapshot selects tools, extensions,
+  skills and prompt mode before chat defaults apply. Append mode loads global context.
+  Exact-prompt profiles load none. Background results use the same parent notification
+  path as projects.
 
-- **A chat with a folder** (every chat made since folders) keeps `read`, `write`, `edit`,
-  `grep`, `find` and `ls`, **all confined to its folder** (`chatFolderToolBlockReason`):
-  relative paths start there, the target is judged after `realpath` of its deepest existing
-  ancestor (so `..`, `~`, absolute paths and symlinks inside the folder that lead out are
-  refused, and a new file is judged by where it would land), and a `find` pattern or `grep`
-  glob that is absolute, starts with `~` or climbs with `..` is refused. `read` additionally
-  opens skill files and a file the **user named by full path in their own message**
-  (read-only, below). `bash` and `powershell` are always blocked.
-- **A legacy chat** (no folder) keeps its old loadout: `read` for skills and named files,
-  `save_to_downloads` as its one write, every other coding tool blocked.
-- **MCP tools run only when their server marks them read-only** (`readOnlyHint: true`);
-  the chat's `tool_call` guard blocks the rest, nested codemode calls included. A tool the
-  user lists in Settings › Chats › "Extra tools allowed in chats" bypasses that check (the
-  user named it). This replaces the earlier "MCP may write" decision, which made "no shell"
-  meaningless for anyone with a filesystem or shell MCP server.
-- Default tools (`CHAT_FOLDER_DEFAULT_TOOL_NAMES` / `CHAT_DEFAULT_TOOL_NAMES`): the file
-  tools above (or `read` + `save_to_downloads`), `codemode`, `tool_search`, the read-only web
-  tools (`web_search`, `fetch_content`, `source_check`, `get_search_content`), read-only MCP
-  tools, plus the names the user lists in Settings › Chats (`isChatToolAllowed`; stored as
-  `chats.allowedTools`, validated by name, read on every run and call, and never lifting a
-  blocked coding tool). Every other tool an installed extension registers (file readers,
-  computer or browser control, sub-agents) stays off until the user adds it: the
-  `before_agent_start` handler narrows `selectedTools` on every run, startup, reload and
-  tree navigation filter the active set, and a `tool_call` guard blocks the rest.
-- Extensions that register a delegation tool (`Agent`, ...) are not loaded, because a
-  sub-agent would carry the file access a chat is denied.
-- `POST /api/agent/new` ignores any requested tool preset for a chat, and
-  `startRpcSession()` re-detects the workspace from the session file, so an old chat
-  with a stale `pi-web:tool-selection` entry gets the same policy. No selection is
-  recorded for a chat.
-- Context files (global, ancestor, project) never load: `noContextFiles`.
-- The prompt is Pi's structured prompt with a custom preamble (`chatWorkspacePrompt`) plus
-  `date` and `artifacts` sections. For a chat with a folder `cwd` names the folder, so
-  relative paths in tool calls are anchored there; the legacy cwd is replaced by `(none)`.
-- `get_tools` lists the chat's tools (blocked coding tools hidden), `get_commands`
-  returns the real commands (skills, prompt templates, extension commands),
-  `set_tools` is rejected for every chat and `bash` for a limited one.
+### Legacy chats
 
-`chatOnly` and `chatWorkspace` are different flags. `chatOnly` means a project
-session with an empty tool allow-list (exact context-file prompt, nothing loaded);
-`chatWorkspace` means a limited non-project chat.
+The shared `chat-workspace` cwd stays hidden from the prompt. No context files, shell
+commands or delegation extensions load. The server filters active tools at startup,
+reload, tree navigation and each run, and guards nested tool calls. Legacy chats keep
+skills, web tools, Code mode, tool search and read-only MCP calls. Settings › Chats
+can explicitly allow extra extension or MCP tools in these chats, including MCP writes.
+Blocked coding tools remain blocked. On a LAN listener named-file reads and saving
+to Downloads stay disabled.
 
-### Letting one chat use the computer
-
-`lib/chat-unlock.ts` records the choice as a session entry (`pi-web:chat-unlock`, newest
-wins), so it outlives the process and is per chat. `POST /api/sessions/[id]/chat-access
-{ unlocked }` (`setRpcChatUnlock`) appends it, shuts the wrapper down and starts it again;
-the client then re-attaches like after a tool-preset change (`handleChatAccessRebuilt`).
-
-- An unlocked chat (`chat-unlocked` policy) keeps the chat prompt, `date`/`instructions`
-  sections, its folder as cwd and `noContextFiles`, but the workspace extension registers no
-  tool guard and does not narrow the tools: it has pi's default tools including `bash`, the
-  whole filesystem, and MCP tools that may write (the prompt says so).
-- Only a chat **with a folder** whose session file exists can be unlocked (pi writes a
-  session out once it has an assistant message; an entry added earlier would be lost in the
-  restart) and never while it runs. A server open to other machines (`isNetworkExposedServer`)
-  never honours it: the switch is hidden, the POST fails and `startRpcSession()` ignores a
-  stored unlock.
-- The switch lives in the composer's run menu (`ChatAccessRows`) and applies at once, no
-  confirmation; switching it off goes back to the folder-confined loadout.
-- When the model asks for a shell the chat does not have, the refusal starts with
-  `CHAT_SHELL_BLOCK_MARKER` (`lib/chat-shell-block.ts`). If that happened in the latest turn
-  and the chat can be unlocked, `ChatShellPrompt` shows above the composer; "Allow and
-  continue" unlocks the chat and sends a short message asking the model to carry on.
-
-## Files on this computer: the chat folder, naming a path
-
-`lib/chat-file-access.ts`. Reading a named path acts on the machine that runs Pi, so it is
-off (and the prompt says so) when `PI_WEB_HOSTNAME` is a non-loopback address
-(`isNetworkExposedServer`). The chat's own folder is not affected by that.
-
-- **The chat's folder.** Everything a chat creates lives in its folder; the user finds it
-  from the composer's run menu ("Show chat folder", `POST /api/chat-folder/reveal`, which
-  looks the folder up from the session, loopback only; the desktop shell uses
-  `revealItemInDirNative`). The same folder also opens **in the right panel**: a chat with a
-  folder (`session.chatFolder`) passes its `cwd` to `ChatWindow` as `messageCwd` and an
-  `onOpenFile`, so the "files edited" card, markdown file links and inline-code paths open in
-  `FileViewer` exactly as in a project, and `AppShell` shows the folder's file tree
-  (`workbenchCwd = visibleProjectCwd ?? chatFolderCwd`) behind the topbar panel toggle.
-  `handleOpenFile` only accepts paths inside that folder (`isPathInside`), so a link to
-  anything else does nothing. The panel is reset on every chat switch and when leaving a chat.
-  Terminals, project trust, `@` mentions and artifact tabs stay project-only; a legacy chat has
-  no folder and gets no panel (`AppShell.chat-workspace.test.mjs`,
-  `ChatWindow.chat-folder-files.test.mjs`).
 - **Reading a named path.** `ChatFileGrants` collects the paths in the user's own messages
   (`extractUserNamedPaths`: absolute, `~/`, `file://`, Windows drive paths; bare, or quoted
   when they contain spaces) from `before_agent_start` events of type `user` and, once per
@@ -189,8 +126,7 @@ off (and the prompt says so) when `PI_WEB_HOSTNAME` is a non-loopback address
   is someone else's. A grant is a candidate: at read time it must resolve (through
   `realpath`) to the requested existing regular file. Credentials and keys are never
   readable even when named (`isSensitivePath`: `~/.ssh`, `~/.aws`, `~/.gnupg`,
-  `.netrc`/`.npmrc`, Pi's own `*.json` settings and keys). A named path is read-only; writes
-  stay in the folder.
+  `.netrc`/`.npmrc`, Pi's own `*.json` settings and keys). A named path is read-only.
 - **Legacy chats only: `save_to_downloads`.** (`lib/chat-downloads-tool.ts`) a bare file name
   written into Downloads without replacing anything, up to 8 MB; its result renders as a
   `SavedFileCard` (kept so old transcripts still show the card) with "Show in folder"
@@ -245,9 +181,9 @@ fails a send. Only text reaches the folder; binary files are not attachable yet.
 chats only) copies the chat with `SessionManager.forkFrom()` into a new session in the
 chosen project and leaves the chat alone. The copy drops the chat's system messages
 (they declare the chat's tool loadout, which pi would restore) and records a cleared
-tool selection, so the project session builds its own prompt and default tools. The files
-the chat made stay in its folder; the response carries `chatFolder` and the sidebar shows
-where they are. A chat that is still running is refused.
+tool selection, so the project session builds its own prompt and default tools. Files in
+the chat folder stay there. The sidebar uses `chatFolder` from the response to show
+their location. A chat that is still running is refused.
 
 ## Deleting and forking
 
@@ -260,14 +196,17 @@ shares its parent's folder, so deleting one of them keeps the folder. Archiving 
 ## Tests
 
 - `lib/chat-workspace.test.mjs` covers path ownership (root, folder, legacy), folder
-  creation, `ensureChatCwd` and pruning. `lib/chat-unlock.test.mjs`, `lib/trash.test.mjs`
-  and `lib/chat-attachment-files.test.mjs` cover the unlock entry, the Trash move and the
-  attachment copies.
+  creation, `ensureChatCwd` and pruning. `lib/trash.test.mjs` and
+  `lib/chat-attachment-files.test.mjs` cover Trash and attachment handling.
+- `lib/chat-unlock.test.mjs` runs SDK tool calls on an isolated folder, exercises old
+  session entries and checks delegation on a simulated LAN listener.
+  `lib/subagent-context-files.integration.test.mjs` checks child profiles, global
+  instructions and completion reporting across a reopen.
 - `lib/chat-groups.test.mjs`, `lib/chat-settings.test.mjs` and `lib/session-policy.test.mjs`
   cover pin ordering, the settings block and the policy derivation.
-- `lib/chat-workspace-policy.test.mjs` pins the server-side policy and exercises the
-  folder-confined file tools, the read-only MCP gate, the unlocked chat, the tool
-  allow-list, the date section and the delegation filter. `lib/chat-attachments.test.mjs` covers the text-attachment round trip.
+- `lib/chat-workspace-policy.test.mjs` covers full access, legacy guards, MCP,
+  tool selection and prompt sections. `lib/chat-attachments.test.mjs` covers the
+  text-attachment round trip.
 - `components/AppShell.chat-workspace.test.mjs` pins server-provided
   classification and project-workbench suppression.
 - `components/SessionSidebar.test.mjs` and the session-search tests pin the

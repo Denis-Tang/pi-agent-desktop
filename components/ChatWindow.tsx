@@ -62,9 +62,6 @@ import {
 } from "@/lib/chat-lazy-load";
 import { sessionVisibleCounts } from "@/lib/scroll-memory";
 import { isImeComposing } from "@/lib/ime";
-import { useChatAccess } from "@/hooks/useChatAccess";
-import { ChatShellPrompt } from "./ChatShellPrompt";
-import { lastTurnHitChatShellBlock } from "@/lib/chat-shell-block";
 import { assignMessageKeys, createMessageKeyTracker } from "@/lib/message-keys";
 import { visibleExtensionWidgets } from "@/lib/extension-widgets";
 
@@ -443,7 +440,7 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
     dismissModelScopeWarnings,
     handleRecallQueue,
     handleBuiltinSlashCommand,
-    handleToolPresetChange, handleChatAccessRebuilt, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadSlashCommands, scrollUserMsgToTop,
+    handleToolPresetChange, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadSlashCommands, scrollUserMsgToTop,
     loadContext, activeLeafId, scrollToBottom, scrollToMessage,
   } = useAgentSession({
     session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
@@ -486,18 +483,6 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
     if (readOnlyCloudChild || (remoteTask && cloudPromptTextError(args[0]))) return;
     if (localExecutionAllowed.current && !workerTransition.current) return sendLocal(...args);
   }, [localExecutionAllowed, readOnlyCloudChild, remoteTask, sendLocal]);
-  const chatAccess = useChatAccess(session?.id, chatOnly && Boolean(session) && !isNew, handleChatAccessRebuilt);
-  const handleToggleChatUnlocked = useCallback((nextUnlocked: boolean) => {
-    if (sessionBusy) {
-      addNotice({ type: "error", message: t("chat.chatUnlockBusy") });
-      return;
-    }
-    void chatAccess?.setUnlocked(nextUnlocked);
-  }, [addNotice, chatAccess, sessionBusy, t]);
-  // The model asked for a shell this chat does not have: offer the permission right here.
-  const chatNeedsShell = Boolean(
-    chatAccess?.state.available && !chatAccess.state.unlocked && !sessionBusy && lastTurnHitChatShellBlock(messages),
-  );
   // The desktop window stays hidden until the conversation it opens on is
   // loaded (or its load failed and the error is what the user will see).
   useReportDesktopReady(!loading, "chat");
@@ -1416,8 +1401,7 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
         }} /> : undefined}
       chatOnly={chatOnly}
       remoteTask={remoteTask}
-      chatAccess={chatAccess}
-      onToggleChatUnlocked={handleToggleChatUnlocked}
+      chatFolder={chatOnly && session && !isNew ? (session.chatFolder ? session : null) : undefined}
       onSessionStatsPanelOpen={onSessionStatsPanelOpen}
       contextUsage={contextUsage}
       sessionStats={sessionStats}
@@ -1995,17 +1979,6 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
               <ExtensionWidgets widgets={aboveEditorWidgets} />
             </div>
           </div>
-        )}
-        {chatNeedsShell && chatAccess && (
-          <ChatShellPrompt
-            busy={chatAccess.busy}
-            error={chatAccess.error}
-            onAllow={() => {
-              void chatAccess.setUnlocked(true).then((ok) => {
-                if (ok) void handleSend(t("chat.chatShellPromptContinue"));
-              });
-            }}
-          />
         )}
         {isEmptyNew && (
           <NewSessionWelcome

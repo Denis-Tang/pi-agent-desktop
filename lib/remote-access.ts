@@ -251,14 +251,12 @@ export function isNetworkExposedServer(env: NodeJS.ProcessEnv = process.env): bo
  * machine, and nothing Tailscale Serve adds. Serve routes by TLS SNI and passes
  * the client's Host through, so the Host alone proves nothing.
  *
- * This guards the actions that change who can reach Pi (the remote-access
- * setting, unlocking a chat). It is not a sandbox for an allowed phone, which
- * reaches the same terminals and sessions as this computer: a tailnet login on
- * the allow list is treated as the owner.
+ * Remote-access settings and local window actions require this check. An allowed
+ * phone has the same session tools as the owner, including standalone chat tools.
  */
 export function isLocalRequest(request: Request): boolean {
   // A LAN listener cannot tell this computer from a peer that forges a loopback
-  // Host: the local-only actions stay off there, like a chat's unlock.
+  // Host. Local-only actions stay off there.
   if (isNetworkExposedServer()) return false;
   const hostname = requestHostname(request)?.replace(/^\[|\]$/g, "");
   if (!hostname) return false;

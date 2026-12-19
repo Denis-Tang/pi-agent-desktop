@@ -11066,38 +11066,6 @@ html.native-desktop :is(
   .settings-appearance .settings-theme-option { min-height: 44px; }
 }
 
-/* Chat folder and computer access: the switch in the composer's run menu, and the checkbox in
-   the chat confirmation dialog (which borrows the trust dialog's frame). */
-.chat-access-switch {
-  position: relative;
-  flex: 0 0 auto;
-  width: 26px;
-  height: 15px;
-  border-radius: 999px;
-  background: var(--border);
-  transition: background var(--dur-fast);
-}
-
-.chat-access-switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: var(--bg);
-  transition: transform var(--dur-fast);
-}
-
-.chat-access-switch[data-on] {
-  background: var(--accent);
-}
-
-.chat-access-switch[data-on]::after {
-  transform: translateX(11px);
-}
-
 .chat-confirm-check {
   display: flex;
   align-items: center;
@@ -11112,54 +11080,6 @@ html.native-desktop :is(
   background: var(--danger);
   border-color: var(--danger);
   color: #fff;
-}
-
-/* Above the composer: the model asked for a shell this chat does not have. */
-.chat-shell-prompt-wrap {
-  width: 100%;
-  max-width: var(--chat-content-max-width, 820px);
-  margin: 0 auto 8px;
-  padding: 0 16px;
-}
-
-.chat-shell-prompt {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 8px 8px 12px;
-  border: var(--hairline) solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--bg-panel);
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.chat-shell-prompt-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.chat-shell-prompt-button {
-  flex: 0 0 auto;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: var(--accent);
-  color: #fff;
-  font-size: 12px;
-  font-weight: var(--fw-semibold);
-  cursor: pointer;
-}
-
-.chat-shell-prompt-button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.chat-shell-prompt-error {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--danger);
 }
 
 /* Code blocks scroll sideways on long lines. Overlay scrollbars hide at rest,

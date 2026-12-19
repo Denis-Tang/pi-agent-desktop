@@ -38,7 +38,8 @@ import {
 import type { SessionEntry } from "./types";
 import type { DebugParentNotification, DebugSubagentRun } from "./debug-types";
 import { buildSubagentPromptPlan, subagentPromptLoaderOptions } from "./subagent-prompt";
-import { isChatWorkspacePath } from "./chat-workspace";
+import { isChatFolderPath } from "./chat-workspace";
+import { chatContextOptions } from "./chat-workspace-policy";
 import { createSubagentSkillsBinding } from "./subagent-skills";
 import { appendSubagentInputFiles, loadSubagentInputFiles, subagentInputLimits } from "./subagent-input";
 import { getProjectTrustStatus } from "./project-trust";
@@ -635,7 +636,9 @@ export function createSubagentController(
     try {
       const profile = resolveSubagentProfile(parent.cwd, request.profile);
       if (!profile) throw new Error(`Unknown or disabled subagent profile: ${request.profile}`);
-      refuseWriteCapableChild(request.parentContext, profile.name, () => profile.tools);
+      // Chats ignore historical project tool pins, including when delegating.
+      const chatFolder = isChatFolderPath(parent.cwd);
+      if (!chatFolder) refuseWriteCapableChild(request.parentContext, profile.name, () => profile.tools);
 
       const runInBackground = request.runInBackground ?? profile.runInBackground;
       const isolation = profile.isolation === "off" ? undefined : request.isolation ?? profile.isolation;
@@ -646,6 +649,7 @@ export function createSubagentController(
         expectedSubagentModel(parentModelRuntime, request.model, profile.model, parent.inner.model),
       ));
       if (isolation === "worktree") {
+        if (chatFolder) throw new Error("Worktree isolation requires a project.");
         isolatedWorktree = await addWorktree(parent.cwd, `pi-web-agent-${randomUUID()}`);
       }
       const childCwd = isolatedWorktree?.path ?? parent.cwd;
@@ -728,8 +732,7 @@ export function createSubagentController(
             appendSystemPrompt,
             exactSystemPrompt: promptPlan.exactSystemPrompt,
           }),
-          // A chat stays context-file-free for its children too (fork-chat-workspace.md).
-          ...(isChatWorkspacePath(childCwd) ? { noContextFiles: true } : {}),
+          ...(chatFolder && promptPlan.exactSystemPrompt === undefined ? chatContextOptions(agentDir) : {}),
         },
       });
 
@@ -1006,7 +1009,7 @@ export function createSubagentController(
     // settled, and the second would replace the first's stored run and prompt the session twice.
     // Nothing below awaits before dispatchRun() stores this run.
     if (getSubagentRuns().has(request.sessionId)) throw new Error("Subagent is already running");
-    refuseWriteCapableChild(request.parentContext, existing.profile, () => wrapper.inner.getActiveToolNames());
+    if (!isChatFolderPath(parent.cwd)) refuseWriteCapableChild(request.parentContext, existing.profile, () => wrapper.inner.getActiveToolNames());
     // The run prompts the SDK session directly, past the wrapper's `send()`, so refuse here as
     // `send()` does: an isolated child's worktree is removed when its run ends, and a run in the
     // missing folder would only let the model's tools fail (and `write` recreate it outside git).
