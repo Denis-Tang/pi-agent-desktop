@@ -225,7 +225,7 @@ export interface UseAgentSessionOptions {
   newSessionDraftKey: string | null;
   /** The fresh composer is changing work location, not abandoning its draft. */
   keepNewDraftOnUnmount?: { current: boolean };
-  /** Hidden model-only workspace: always no tools and no shell commands. */
+  /** Non-project workspace. Only legacy chats lack a shell. */
   chatWorkspace?: boolean;
   /** A run ended; `aborted` when it was stopped rather than finished (pi's `agent_settled.aborted`). */
   onAgentEnd?: (end: AgentEndInfo) => void;
@@ -536,6 +536,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const slashCommandsLoadRef = useRef<Promise<SlashCommandInfo[] | null> | null>(null);
   const slashCommandsGenerationRef = useRef(0);
   const newSessionPromotedRef = useRef(false);
+  const newChatFolderRef = useRef<string | undefined>(undefined);
+  const legacyChat = chatWorkspace && !isNew && !session?.chatFolder;
   // Set by promoteNewSession: the identity change it causes (draft key -> real
   // id) is the same live conversation, not a session switch.
   const promotedIdentityRef = useRef<{ from: string; to: string } | null>(null);
@@ -1077,7 +1079,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     onSessionCreated?.({
       id: sid,
       path: "",
-      cwd: newSessionCwd,
+      cwd: newChatFolderRef.current ?? newSessionCwd,
+      ...(newChatFolderRef.current ? { chatFolder: true } : {}),
       name: undefined,
       created: new Date().toISOString(),
       modified: new Date().toISOString(),
@@ -1138,11 +1141,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const result = await res.json() as {
         sessionId: string;
+        chatFolderCwd?: string;
         model?: SelectedModel | null;
         thinkingLevel?: ThinkingLevelOption;
       };
       const realId = result.sessionId;
       sessionIdRef.current = realId;
+      newChatFolderRef.current = result.chatFolderCwd;
       applyNewSessionStartState(result, selectedModel, selectedThinkingLevel);
       return realId;
     })();
@@ -2191,7 +2196,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         restoreSubmission(message, images, composerDraftKey);
         return;
       }
-      if (chatWorkspace) {
+      if (legacyChat) {
         addNotice({ type: "error", message: t("chat.chatOnlyNoShell") });
         restoreSubmission(message, images, composerDraftKey);
         return;
@@ -2304,16 +2309,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setAgentPhase(null);
       dispatch({ type: "end" });
     }
-  }, [isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, chatWorkspace, closeEvents, composerDraftKey, reconcileAgentState, restoreSubmission, editEntryId, setEdit, branchSummarySessionIdRef, t]);
+  }, [isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, legacyChat, closeEvents, composerDraftKey, reconcileAgentState, restoreSubmission, editEntryId, setEdit, branchSummarySessionIdRef, t]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (agentRunningRef.current || bashRunningRef.current) return;
     const inputText = `${excludeFromContext ? "!!" : "!"}${command}`;
-    if (chatWorkspace) {
-      addNotice({ type: "error", message: t("chat.chatOnlyNoShell") });
-      restoreSubmission(inputText, undefined, composerDraftKey);
-      return;
-    }
     bashRunningRef.current = true;
     setPendingBash({ command, excludeFromContext, output: "" });
     setBashRunning(true);
@@ -2343,7 +2343,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       idleReadAfterBashRef.current = null;
       if (idleRead) idleMessageReadsRef.current?.(idleRead);
     }
-  }, [addNotice, chatWorkspace, composerDraftKey, ensureEventsConnected, ensureNewSession, loadSession, promoteNewSession, restoreSubmission, session, t]);
+  }, [addNotice, composerDraftKey, ensureEventsConnected, ensureNewSession, loadSession, promoteNewSession, restoreSubmission, session]);
   executeBashRef.current = executeBash;
 
   const handleAbort = useCallback(async () => {
@@ -3028,33 +3028,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [cancelEventStreamGrace, chatWorkspace, clearSlashCommands, closeEvents, loadTools, maintainEventsConnected, setToolPresetState, syncLiveModel]);
 
-  // The server rebuilt this chat's session (the user let it use the computer, or took that back):
-  // drop the old stream and what hung off it, then pick the new session up like a tool change does.
-  const handleChatAccessRebuilt = useCallback(async () => {
-    const sid = sessionIdRef.current;
-    if (!sid) return;
-    cancelEventStreamGrace();
-    closeEvents();
-    setExtensionDialogs([]);
-    setExtensionCustomUis([]);
-    if (sessionPropIdRef.current === sid) maintainEventsConnected(sid);
-    clearSlashCommands();
-    setExtensionStatuses([]);
-    setExtensionWidgets([]);
-    try {
-      const [state] = await Promise.all([
-        sendAgentCommand<AgentStateResponse>(sid, { type: "get_state" }),
-        loadTools(sid),
-      ]);
-      if (sessionHookMountedRef.current && sessionIdRef.current === sid) {
-        setSystemPrompt(state.systemPrompt ?? "");
-        syncLiveModel(state);
-      }
-    } catch (e) {
-      console.error("Failed to refresh the chat after a change:", e);
-    }
-  }, [cancelEventStreamGrace, clearSlashCommands, closeEvents, loadTools, maintainEventsConnected, syncLiveModel]);
-
   const scrollToMessage = useCallback((element: HTMLElement, viewportOffset = 16) => {
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -3509,7 +3482,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // Present only while a history edit is pending.
     cancelEdit: editEntryId ? cancelEdit : undefined,
     setNoticePaused: setPausedNoticeId,
-    handleToolPresetChange, handleChatAccessRebuilt, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages, loadContext,
+    handleToolPresetChange, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages, loadContext,
     scrollToBottom, scrollUserMsgToTop, scrollToMessage,
     dispatch, setAgentRunning, setForkingEntryId,
     bashRunning, pendingBash, summarizationRetry, automation, handleSetAutomation,

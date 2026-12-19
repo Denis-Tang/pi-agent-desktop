@@ -86,7 +86,8 @@ and its notifications stop.
 - Phones are authenticated by their own keys (Noise IK); the relay admin token only lets a
   desktop register.
 - A paired phone has owner-level access (terminals, sessions), like the computer's own
-  window. It cannot change the relay, pair phones, unlock chats, or open windows on the computer.
+  window. This includes shell and file tools in standalone chats. It cannot change the
+  relay, pair phones or use local window actions.
 - Where the browser cannot keep a non-extractable key in storage, the shell keeps the
   device key as raw bytes in IndexedDB (see `canKeepCryptoKeys` in `relay-shell/shell.ts`).
 

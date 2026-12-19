@@ -232,11 +232,11 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
     - `GET /api/agent/running` 和 `/api/agent/running/events` 合并 `runningWorkerSessionIds()`，并订阅 `onWorkerSessionsChanged`。
   - **拒绝**（409，`code: "worker_session"`）：
     - `PATCH /api/sessions/[id]`（重命名、可写打开）、单个删除和批量删除（`app/api/sessions/delete`、`lib/session-delete.ts`，包括递归目标）；
-    - `fork`、`export`、`reference`、`auto-name`、`chat-access`、`continue-in-project`；
+    - `fork`、`export`、`reference`、`auto-name`、`continue-in-project`；
     - `/api/agent/[id]/bash-output`、`/api/chat-folder/reveal`；
     - 旧 Debian 的 `/api/cloud/sessions`（两种会话严格分开）。
   - **跳过**：`/api/sessions/stats`、作品扫描（`app/api/artifacts/item`）、文件授权（`app/api/files/[...path]`）不得因为 Worker 历史而授权任何本地路径。
-  - **路径防线**：`lib/session-reader.ts` 的路径缓存和解析、`lib/session-replacement.ts` 的 `switchSession`、`lib/rpc-manager.ts` 的 `startRpcSession` 与工具设置、聊天解锁、`lib/subagent-runtime.ts` 的按路径恢复，都拒绝 `pi-web/cloud` 下的真实路径。`lib/cloud-cwd.ts` 的 `isCloudCwd()` 也覆盖 `pi-web/cloud`，这样新建本地会话、终端、文件索引、`cwd/validate` 会自动拒绝 Worker 项目目录。
+  - **路径防线**：`lib/session-reader.ts` 的路径缓存和解析、`lib/session-replacement.ts` 的 `switchSession`、`lib/rpc-manager.ts` 的 `startRpcSession` 与工具设置、`lib/subagent-runtime.ts` 的按路径恢复，都拒绝 `pi-web/cloud` 下的真实路径。`lib/cloud-cwd.ts` 的 `isCloudCwd()` 也覆盖 `pi-web/cloud`，这样新建本地会话、终端、文件索引、`cwd/validate` 会自动拒绝 Worker 项目目录。
 - **发送**：
   - `prompt` 只在空闲时接受；运行中、请求无效、Worker 明确拒绝时，返回 `{code:"prompt_rejected", accepted:false}`，页面据此恢复草稿（`lib/agent-client.ts`）；
   - 图片用 `validSendImages` 校验。`/api/cloud/worker` 目前把请求体限制在 512 KiB，对带图片的 `start` 和 `send` 要放宽到能容纳 `MAX_SEND_IMAGES_TOTAL_BYTES` 的 base64（约 28 MiB），其他操作保持 512 KiB；

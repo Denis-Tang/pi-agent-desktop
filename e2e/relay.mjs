@@ -151,8 +151,8 @@ try {
     assert.equal((await fromPhone("/api/relay/pairing/anything", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "approve" }) })).status, 403, "a phone cannot approve pairings");
     const ownId = (await api("/api/relay")).body.devices.find((d) => d.name === `${engine} phone`).id;
     assert.equal((await fromPhone(`/api/relay/devices/${ownId}`, { method: "DELETE" })).status, 403, "a phone cannot remove phones");
-    assert.equal((await fromPhone("/api/sessions/any/chat-access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ unlocked: true }) })).status, 403, "a phone cannot unlock a chat");
-    step("POST works; relay, pairing, device, chat-unlock and remote-access changes stay local-only");
+    assert.equal((await fromPhone("/api/sessions/any/chat-access", { method: "POST" })).status, 404, "no chat permission endpoint");
+    step("POST works and only local clients can change the relay, pairing, devices and remote access");
 
     const sse = await app.evaluate(() => new Promise((resolve) => {
       const es = new EventSource("/api/agent/running/events");

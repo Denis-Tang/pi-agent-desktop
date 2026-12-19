@@ -5,7 +5,7 @@ import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
 import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
-import { ensureChatWorkspace, isChatWorkspacePath } from "@/lib/chat-workspace";
+import { ensureChatWorkspace, isChatFolderPath, isChatWorkspacePath } from "@/lib/chat-workspace";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { isCloudCwd } from "@/lib/cloud-cwd";
 import { recordUsage } from "@/lib/telemetry/store";
@@ -91,6 +91,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         sessionId: realSessionId,
+        ...(chatWorkspace && isChatFolderPath(session.cwd) ? { chatFolderCwd: session.cwd } : {}),
         data: null,
         model: state.model
           ? { provider: state.model.provider, modelId: state.model.id }
