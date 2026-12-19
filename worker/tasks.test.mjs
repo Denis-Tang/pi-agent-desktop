@@ -180,7 +180,7 @@ test('detached task survives RPC exit, streams and resumes one persistent SDK co
   const { id } = req;
   assert.deepEqual(await tasks({ action: 'list' }), { tasks: [] });
   const initial = await rpc(req); // Returns only after the submitting Node process is gone.
-  assert.equal(initial.branch, 'main');
+  assert.match(initial.branch, /^pi\/\d{4}-\d{2}-\d{2}-[a-f0-9]{4}$/);
   assert.equal(initial.state, 'starting');
   const status = () => tasks({ action: 'status', id });
   await until(status, item => item.state === 'running' && item.output === 'First chunk');
@@ -189,7 +189,7 @@ test('detached task survives RPC exit, streams and resumes one persistent SDK co
   finish();
   assert.equal((await until(status, terminal)).output, 'First chunk and reply.');
   assert.deepEqual(JSON.parse(await readFile(join(dir(id), 'repo', 'checkout-fixture.json'), 'utf8')),
-    { repo: 'owner/repo', base: 'main' });
+    { repo: 'owner/repo', base: 'main', branch: initial.branch });
   assert.ok(!JSON.stringify(seen[0].body).includes('PROJECT_CONTEXT_MUST_NOT_LOAD'));
   assert.equal(seen[0].auth, `Bearer ${fakeToken}`);
   assert.equal(seen[0].path, '/v1/chat/completions');
@@ -452,7 +452,7 @@ test('images reach the SDK, requests are scrubbed, new turns rotate logs and lis
   }
 });
 
-test('probe is 0.4.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
+test('probe is 0.5.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
   const home = await mkdtemp(join(tmpdir(), 'worker-main-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const id = randomUUID();
@@ -468,7 +468,7 @@ test('probe is 0.4.0 and main accepts a maximum-size image-only stdin request wi
     assert.equal(result.status, 0);
     return JSON.parse(result.stdout);
   };
-  assert.equal(rpc({ action: 'probe' }).version, '0.4.0');
+  assert.equal(rpc({ action: 'probe' }).version, '0.5.0');
   const image = { mimeType: 'image/png', data: Buffer.alloc(10 * 1024 * 1024).toString('base64') };
   const request = start(id, { prompt: '', images: [image, image] });
   assert.equal(rpc(request).id, id);

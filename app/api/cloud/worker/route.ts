@@ -2,7 +2,7 @@ import { isCloudRequest } from "@/lib/cloud-picker";
 import { readServers } from "@/lib/cloud-servers";
 import { hasJsonContentType } from "@/lib/request-security";
 import { HostIssue, isProjectAction, validWorkerRequest, workerSSH } from "@/lib/worker-ssh";
-import { MIN_PROJECT_WORKER_VERSION } from "@/lib/worker-projects";
+import { MIN_PROJECT_WORKER_VERSION, MIN_PUBLISH_WORKER_VERSION } from "@/lib/worker-projects";
 import { compareVersions, MAX_SEND_IMAGES_TOTAL_BYTES, validSendImages } from "@/lib/worker-chat";
 
 const reply = (value: unknown, status: number) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -43,10 +43,12 @@ export async function POST(req: Request) {
     const server = (await readServers()).servers.find(s => s.id === body.serverId && s.enabled);
     if (!server) return reply({ error: "Enable and save the server first" }, 404);
     const project = isProjectAction(body.action);
-    if (project) {
+    const defaultBase = body.action === "start" && (body.base === "" || body.base === undefined);
+    if (project || defaultBase) {
+      const minimum = defaultBase ? MIN_PUBLISH_WORKER_VERSION : MIN_PROJECT_WORKER_VERSION;
       const { version } = await workerSSH(server.sshHost, { action: "probe", serverId: server.id }, req.signal);
-      if (typeof version !== "string" || compareVersions(version, MIN_PROJECT_WORKER_VERSION) < 0) {
-        return reply({ code: "worker_outdated", error: "Update Worker to " + MIN_PROJECT_WORKER_VERSION }, 409);
+      if (typeof version !== "string" || compareVersions(version, minimum) < 0) {
+        return reply({ code: "worker_outdated", error: "Update Worker to " + minimum }, 409);
       }
     }
     const result = await workerSSH(server.sshHost, body, req.signal);

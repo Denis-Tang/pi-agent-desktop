@@ -23,13 +23,15 @@ function projectPath(root, repo, create = false) {
 
 // flock(1) on an inherited descriptor locks the open file description. The
 // parent keeps it until close, even after flock exits. No helper left running.
-function lock(path, shared = false) {
+function lock(path, { shared = false, waitSeconds = 0 } = {}) {
   const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1) throw new Error('Invalid lock file.');
-    const result = spawnSync('flock', [shared ? '-s' : '-x', '-n', '3'], {
-      stdio: ['ignore', 'ignore', 'ignore', fd], timeout: 5000, windowsHide: true,
+    const wait = waitSeconds ? ['-w', String(waitSeconds)] : ['-n'];
+    const result = spawnSync('flock', [shared ? '-s' : '-x', ...wait, '3'], {
+      // Let flock report contention itself before the process watchdog fires.
+      stdio: ['ignore', 'ignore', 'ignore', fd], timeout: 5000 + waitSeconds * 1000, windowsHide: true,
     });
     if (result.status === 0) return fd;
     if (result.status !== 1) throw new Error('Could not lock project.');
@@ -45,12 +47,12 @@ function projectLock(root, repo, shared = false) {
   directory(join(root, 'locks'), true);
   directory(join(root, 'locks', 'projects'), true);
   directory(join(root, 'locks', 'projects', owner), true);
-  return lock(projectLockPath(root, repo), shared);
+  return lock(projectLockPath(root, repo), { shared });
 }
 
-export function taskLock(root, id) {
+export function taskLock(root, id, { waitSeconds = 0 } = {}) {
   if (!validId(id)) throw new Error('Invalid task ID.');
-  return lock(join(root, id + '.lock'));
+  return lock(join(root, id + '.lock'), { waitSeconds });
 }
 
 function readTask(dir, id) {

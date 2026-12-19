@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { finishedMessage } from './tasks.mjs';
+import { branchName, finishedMessage, newWorkerBranch } from './tasks.mjs';
 import { finishTask } from './projects.mjs';
 
 const messages = {
@@ -14,18 +14,23 @@ const messages = {
   git_failed: 'Could not read or prepare the task changes.',
   stale_review: 'The task changes or base have changed. Review the diff again.',
   no_changes: 'There are no changes to publish.',
-  branch_required: 'Choose a new PR branch when working on main.',
+  branch_required: 'Choose a separate PR branch.',
   branch_conflict: 'The PR branch is protected, already in use, or has changed remotely.',
   publish_failed: 'Push not confirmed. Check PR status before retrying.',
   github_failed: 'GitHub request failed. Check authorization or PR status before retrying.',
   wrong_pr: 'This pull request does not match the task repository and branches.',
   stale_pr: 'The pull request is no longer open at the expected head.',
+  no_pr: 'Publish a pull request for this task first.',
+  ci_missing: 'CI 尚未开始',
+  ci_pending: 'CI 尚未完成',
+  ci_failed: 'CI 未通过',
   merge_failed: 'GitHub did not confirm the merge. Check PR status and required checks.',
 };
 
-class GitWorkerError extends Error {
-  constructor(code) {
-    super(messages[code]);
+export class GitWorkerError extends Error {
+  constructor(code, check) {
+    const name = typeof check === 'string' && check.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 100);
+    super(name ? `${messages[code]}（${name}）` : messages[code]);
     this.code = code;
   }
 }
@@ -36,20 +41,17 @@ function requireThat(ok, code) {
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const sameRepo = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
 const ref = name => `refs/heads/${name}`;
-const target = 'main';
-const main = name => name.toLowerCase() === target;
+const main = name => name.toLowerCase() === 'main';
 const existingFeature = spec => spec.branch === spec.base && !main(spec.branch);
-const branchName = name => typeof name === 'string' && name.length > 0 && Buffer.byteLength(name) <= 255
-  && name !== 'HEAD' && name !== '@' && !name.startsWith('-') && !name.endsWith('.')
-  && !/[\p{Cc} ~^:?*\[\\]|\.\.|@\{/u.test(name)
-  && name.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'));
 
 function source(input) {
-  const { repo, base, branch = base } = input ?? {};
+  const { repo, base = 'main', branch = base } = input ?? {};
   requireThat(typeof repo === 'string' && /^(?=[a-z0-9-]{1,39}\/)[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i.test(repo)
     && !/\.git$/i.test(repo) && branchName(base) && branchName(branch), 'invalid_request');
   requireThat(branch === base || !main(branch), 'branch_conflict');
-  return { repo, base, branch, url: `https://github.com/${repo}.git` };
+  // Pre-0.5 tasks could work directly on an existing feature and target main.
+  const target = existingFeature({ branch, base }) ? 'main' : base;
+  return { repo, base, branch, target, url: `https://github.com/${repo}.git` };
 }
 
 function command(file, args, { cwd, code, input, env, signal, timeout = 60_000 }) {
@@ -91,6 +93,12 @@ async function gh(method, path, body, code = 'github_failed') {
   }
 }
 
+export async function defaultBranch(repo) {
+  const result = await gh('GET', `repos/${repo}`);
+  requireThat(branchName(result?.default_branch), 'github_failed');
+  return result.default_branch;
+}
+
 export async function checkout(dir, req) {
   const spec = source(req);
   try {
@@ -99,7 +107,7 @@ export async function checkout(dir, req) {
     dir = resolve(dir);
     // Reserve the path exclusively; Git otherwise accepts an existing empty directory.
     await mkdir(dir, { mode: 0o700 });
-    // Review fetches main separately when needed. Keep the selected branch's full history.
+    // Keep the selected branch's full history.
     await git(dir, ['clone', '--single-branch', '--no-tags', '--no-recurse-submodules', '--branch', spec.base, '--', spec.url, '.'],
       { signal, timeout: 10 * 60_000 });
     dir = await realpath(dir);
@@ -178,7 +186,7 @@ export async function checkoutStart(dir) {
 
 async function snapshot(dir, spec, saved) {
   const head = await revision(dir, 'HEAD');
-  const base = await revision(dir, `refs/remotes/origin/${target}`);
+  const base = await revision(dir, `refs/remotes/origin/${spec.target}`);
   const sourceTip = existingFeature(spec) ? saved?.sourceTip ?? await revision(dir, `refs/remotes/origin/${spec.branch}`) : null;
   const parent = (await git(dir, ['merge-base', base, head])).trim();
   requireThat(oid(parent) && !(await git(dir, ['ls-files', '--unmerged'])), 'git_failed');
@@ -198,8 +206,9 @@ async function readPublication(path, spec) {
   if (!stat) return null;
   requireThat(stat.isFile() && stat.nlink === 1 && stat.size < 4096, 'wrong_checkout');
   const data = JSON.parse(await readFile(path, 'utf8'));
-  requireThat(data && sameRepo(data.repo, spec.repo) && data.base === spec.base && data.source === spec.branch
-    && branchName(data.branch) && !main(data.branch) && (main(spec.branch) || data.branch === spec.branch)
+  requireThat(data && sameRepo(data.repo, spec.repo) && (data.base ?? 'main') === spec.base && data.source === spec.branch
+    && branchName(data.branch) && !main(data.branch) && data.branch !== spec.target
+    && (spec.branch === spec.target || data.branch === spec.branch)
     && (existingFeature(spec) ? oid(data.sourceTip) : data.sourceTip === null)
     && oid(data.commit) && (data.previous === null || oid(data.previous)), 'wrong_checkout');
   return data;
@@ -217,7 +226,7 @@ async function savePublication(path, data) {
 
 const pulls = spec => `repos/${spec.repo}/pulls`;
 function matchesPR(pr, spec, branch) {
-  return pr?.base?.ref === target && pr?.head?.ref === branch
+  return pr?.base?.ref === spec.target && pr?.head?.ref === branch
     && sameRepo(pr.base.repo?.full_name, spec.repo) && sameRepo(pr.head.repo?.full_name, spec.repo);
 }
 function prResult(pr, spec) {
@@ -228,7 +237,7 @@ function prResult(pr, spec) {
 }
 async function findPR(spec, branch) {
   if (!branch) return null;
-  const query = new URLSearchParams({ state: 'all', head: `${spec.repo.split('/')[0]}:${branch}`, base: target, per_page: '100' });
+  const query = new URLSearchParams({ state: 'all', head: `${spec.repo.split('/')[0]}:${branch}`, base: spec.target, per_page: '100' });
   const found = await gh('GET', `${pulls(spec)}?${query}`);
   requireThat(Array.isArray(found), 'github_failed');
   const matching = found.filter(pr => matchesPR(pr, spec, branch));
@@ -256,13 +265,14 @@ async function remoteTips(dir, ...branches) {
 }
 
 async function publish(dir, spec, req, path, saved) {
+  const { target } = spec;
   requireThat(typeof req.title === 'string' && req.title.trim() && req.title.length <= 256 && !req.title.includes('\0')
     && (req.body === undefined || (typeof req.body === 'string' && req.body.length <= 65536 && !req.body.includes('\0')))
     && oid(req.expectedHead) && typeof req.reviewId === 'string' && /^[a-f0-9]{64}$/.test(req.reviewId), 'invalid_request');
-  requireThat(req.branch === undefined || (main(spec.branch) && branchName(req.branch)), 'invalid_request');
-  const branch = req.branch ?? saved?.branch ?? (main(spec.branch) ? null : spec.branch);
+  requireThat(req.branch === undefined || (spec.branch === target && branchName(req.branch)), 'invalid_request');
+  const branch = req.branch ?? saved?.branch ?? (spec.branch === target ? null : spec.branch);
   requireThat(branch, 'branch_required');
-  requireThat(!main(branch) && (!saved || saved.branch === branch), 'branch_conflict');
+  requireThat(!main(branch) && branch !== target && (!saved || saved.branch === branch), 'branch_conflict');
   const shot = await snapshot(dir, spec, saved);
   requireThat(shot.head === req.expectedHead && shot.reviewId === req.reviewId, 'stale_review');
   requireThat(shot.diff.length > 0, 'no_changes');
@@ -295,23 +305,113 @@ async function publish(dir, spec, req, path, saved) {
     await savePublication(path, data); // Keep a recoverable intent if the push response is lost.
     await push(dir, branch, commit, previous);
   }
-  await savePublication(path, { ...data, previous: commit });
-  const pr = await findPR(spec, branch);
+  data.previous = commit;
+  await savePublication(path, data);
+  let pr = await findPR(spec, branch);
   if (pr && (pr.state === 'open' || pr.head.sha === commit)) {
     requireThat(pr.head.sha === commit, 'stale_pr');
-    return prResult(pr, spec);
+    if (pr.state === 'open') {
+      const { number } = prResult(pr, spec);
+      pr = await gh('PATCH', `${pulls(spec)}/${number}`, { title: req.title, body: req.body });
+      requireThat(pr?.number === number && pr.state === 'open', 'stale_pr');
+    }
+  } else {
+    // Creation takes a branch name, not a SHA. Verify both sides of the call.
+    const tips = await remoteTips(dir, target, branch);
+    requireThat(tips.get(ref(target)) === shot.base, 'stale_review');
+    requireThat(tips.get(ref(branch)) === commit, 'stale_pr');
+    pr = await gh('POST', pulls(spec), { title: req.title, body: req.body ?? '', head: branch, base: target, maintainer_can_modify: false });
   }
-  // Creation takes a branch name, not a SHA. Verify just before it and verify the returned PR.
-  const tips = await remoteTips(dir, target, branch);
-  requireThat(tips.get(ref(target)) === shot.base, 'stale_review');
-  requireThat(tips.get(ref(branch)) === commit, 'stale_pr');
-  const created = await gh('POST', pulls(spec), { title: req.title, body: req.body ?? '', head: branch, base: target, maintainer_can_modify: false });
-  requireThat(matchesPR(created, spec, branch), 'wrong_pr');
-  requireThat(created.head.sha === commit, 'stale_pr');
-  return prResult(created, spec);
+  requireThat(matchesPR(pr, spec, branch), 'wrong_pr');
+  requireThat(pr.head.sha === commit, 'stale_pr');
+  const result = prResult(pr, spec);
+  await savePublication(path, { ...data, number: result.number, state: result.state });
+  return result;
 }
 
-export async function github(dir, req, task) {
+async function review(dir, spec, saved) {
+  // Never adopt an upstream advance of a legacy working feature.
+  await git(dir, ['fetch', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-fetch-head',
+    '--refmap=', 'origin', `${ref(spec.target)}:refs/remotes/origin/${spec.target}`], { code: 'github_failed' });
+  const { diff, head, reviewId } = await snapshot(dir, spec, saved);
+  return { diff, head, reviewId };
+}
+
+async function checkCI(dir, spec, head) {
+  // commit-tree usually left this object locally. A PR updated elsewhere may
+  // need a fetch. Never inspect the mutable checkout or its HEAD for workflows.
+  const files = () => git(dir, ['ls-tree', '-z', head, '--', '.github/workflows/']);
+  const workflows = await files().catch(async () => {
+    await git(dir, ['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
+      '--refmap=', 'origin', head], { code: 'github_failed' });
+    return files();
+  });
+  if (!workflows.split('\0').some(file => /^\d+ blob \w+\t\.github\/workflows\/[^/]*\.ya?ml$/.test(file))) return '该仓库没有 CI';
+
+  // /status reports the latest state per context, including reruns. Both
+  // endpoints paginate independently. A partial response cannot authorize a merge.
+  const commit = `repos/${spec.repo}/commits/${head}`;
+  let count = 0, pending;
+  for (const [endpoint, field] of [['check-runs', 'check_runs'], ['status', 'statuses']]) {
+    let seen = 0;
+    for (let page = 1; ; page++) {
+      const result = await gh('GET', `${commit}/${endpoint}?per_page=100&page=${page}`);
+      const items = result?.[field];
+      requireThat(Array.isArray(items) && Number.isSafeInteger(result.total_count) && result.total_count >= 0, 'github_failed');
+      for (const item of items) {
+        const run = field === 'check_runs';
+        const name = run ? item.name : item.context;
+        if (run ? item.status !== 'completed' : item.state === 'pending') {
+          // A later page or commit status may already have failed.
+          pending ??= new GitWorkerError('ci_pending', name);
+          continue;
+        }
+        if (!['success', 'neutral', 'skipped'].includes(run ? item.conclusion : item.state)) {
+          throw new GitWorkerError('ci_failed', name);
+        }
+      }
+      seen += items.length;
+      if (seen === result.total_count) break;
+      requireThat(items.length > 0 && seen < result.total_count, 'github_failed');
+    }
+    count += seen;
+  }
+  if (pending) throw pending;
+  requireThat(count, 'ci_missing');
+  return 'CI 已通过';
+}
+
+async function merge(dir, spec, req, branch, path, saved, { agent, onCI }) {
+  let { number, expectedHead } = req;
+  if (agent) {
+    requireThat(saved, 'no_pr');
+    // Older publication records predate PR numbers.
+    number = saved.number ?? (await findPR(spec, branch))?.number;
+    requireThat(number, 'no_pr');
+  }
+  requireThat(Number.isSafeInteger(number) && number > 0 && (agent || oid(expectedHead)), 'invalid_request');
+  requireThat(branch && !main(branch) && branch !== spec.target, 'wrong_pr');
+  const endpoint = `${pulls(spec)}/${number}`;
+  const pr = await gh('GET', endpoint);
+  requireThat(pr?.number === number && matchesPR(pr, spec, branch), 'wrong_pr');
+  const result = prResult(pr, spec);
+  if (agent) expectedHead = result.head;
+  requireThat(result.head === expectedHead && result.state === 'open', 'stale_pr');
+  const ci = await checkCI(dir, spec, expectedHead);
+  onCI?.(ci);
+  const merged = await gh('PUT', `${endpoint}/merge`, { sha: expectedHead }, 'merge_failed');
+  requireThat(merged?.merged === true, 'merge_failed');
+  // Local housekeeping must not turn a confirmed merge into a retry.
+  if (saved) await savePublication(path, { ...saved, number, state: 'merged' }).catch(() => {});
+  if (agent) {
+    requireThat(oid(merged.sha), 'merge_failed');
+    return { ...result, state: 'merged', ci, sha: merged.sha };
+  }
+  return { ...result, state: 'merged', ci };
+}
+
+// Execution context is supplied by the caller, never by an RPC field.
+export async function github(dir, req, task, context = {}) {
   try {
     if (task?.finished && ['diff', 'pr', 'merge'].includes(req?.action)) throw new GitWorkerError('finished');
     const spec = source(task);
@@ -320,32 +420,23 @@ export async function github(dir, req, task) {
     await checkedRepo(dir, spec);
     const path = join(dir, '.git', 'pi-worker-publication.json');
     const saved = await readPublication(path, spec);
-    if (req.action === 'diff') {
-      // Refresh only main. Do not adopt an upstream advance of the working feature.
-      await git(dir, ['fetch', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-fetch-head',
-        '--refmap=', 'origin', `${ref(target)}:refs/remotes/origin/${target}`], { code: 'github_failed' });
-      const { diff, head, reviewId } = await snapshot(dir, spec, saved);
-      return { diff, head, reviewId };
+    if (req.action === 'diff') return await review(dir, spec, saved);
+    if (req.action === 'pr') {
+      if (context.agent) {
+        const { head, reviewId } = await review(dir, spec, saved);
+        const branch = spec.branch === spec.target && !saved ? newWorkerBranch() : undefined;
+        req = { title: req.title, body: req.body, expectedHead: head, reviewId, branch };
+      }
+      return await publish(dir, spec, req, path, saved);
     }
-    if (req.action === 'pr') return await publish(dir, spec, req, path, saved);
-    const branch = saved?.branch ?? (main(spec.branch) ? null : spec.branch);
+    const branch = saved?.branch ?? (spec.branch === spec.target ? null : spec.branch);
     if (req.action === 'prStatus') {
       const pr = await findPR(spec, branch);
       return pr ? prResult(pr, spec) : { state: 'none' };
     }
-    requireThat(Number.isSafeInteger(req.number) && req.number > 0 && oid(req.expectedHead), 'invalid_request');
-    requireThat(branch && !main(branch), 'wrong_pr');
-    const endpoint = `${pulls(spec)}/${req.number}`;
-    const pr = await gh('GET', endpoint);
-    requireThat(pr?.number === req.number && matchesPR(pr, spec, branch), 'wrong_pr');
-    const result = prResult(pr, spec);
-    requireThat(result.head === req.expectedHead && result.state === 'open', 'stale_pr');
-    // GitHub enforces the expected head and branch rules on the merge itself.
-    const merged = await gh('PUT', `${endpoint}/merge`, { sha: req.expectedHead }, 'merge_failed');
-    requireThat(merged?.merged === true, 'merge_failed');
-    // The caller still holds this task's lock. Cleanup cannot undo a merge.
-    if (task.id) await finishTask(dirname(dir), task.id).catch(() => {});
-    return { ...result, state: 'merged' };
+    const result = await merge(dir, spec, req, branch, path, saved, context);
+    if (!context.agent && task.id) await finishTask(dirname(dir), task.id).catch(() => {});
+    return result;
   } catch (error) {
     if (error instanceof GitWorkerError) throw error;
     throw new GitWorkerError('git_failed');

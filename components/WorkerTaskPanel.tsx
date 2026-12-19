@@ -5,7 +5,7 @@ import type { SessionInfo } from "@/lib/types";
 import { compareVersions, MIN_CHAT_WORKER_VERSION, workerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
 import { openStackedDialog } from "@/lib/stacked-dialog";
 import { useI18n } from "@/hooks/useI18n";
-import { MIN_PROJECT_WORKER_VERSION, sameProject } from "@/lib/worker-projects";
+import { MIN_PROJECT_WORKER_VERSION, MIN_PUBLISH_WORKER_VERSION, sameProject } from "@/lib/worker-projects";
 import { AppSelect } from "./AppSelect";
 import { AtelierIcon } from "./AtelierIcon";
 import type { CloudLocationPicker } from "./ComposerWorkLocation";
@@ -184,6 +184,7 @@ function WorkerServerView({ newOnly, resumeBranch, serverId, serverName, repoHin
       {selected ? <WorkerTaskDetail key={selected.id} offline={offline} initial={selected} serverId={serverId} action={action}
         canPublish={canPublish} canUseModel={canUseModel} updateTask={updateTask} tr={tr} />
         : <WorkerStartForm key="new" resumeBranch={resumeBranch} serverId={serverId} repoHint={repoHint} ready={!offline && canUseModel} models={models} action={action} tr={tr}
+          agentPublish={!!probe?.version && compareVersions(probe.version, MIN_PUBLISH_WORKER_VERSION) >= 0}
           onStarted={(task, prompt) => {
             updateTask(task);
             if (onWorkerSessionCreated) onWorkerSessionCreated(startedWorkerSession(serverId, serverName, task, prompt, probe?.version));
@@ -199,25 +200,26 @@ function WorkerServerView({ newOnly, resumeBranch, serverId, serverName, repoHin
   </>;
 }
 
-export function WorkerStartForm({ resumeBranch, serverId, repoHint, ready, models, action, tr, onStarted }: {
+export function WorkerStartForm({ resumeBranch, serverId, repoHint, ready, models, action, tr, onStarted, agentPublish }: {
+  agentPublish?: boolean;
   resumeBranch?: string; serverId: string; repoHint: string; ready: boolean; models: string[]; action: WorkerAction; tr: WorkerTaskText; onStarted: (task: WorkerTask, prompt: string) => void;
 }) {
+  const { t } = useI18n();
   const [repo, setRepo] = useState(repoHint);
-  // checkout creates a new branch when branch differs from base. To resume
-  // an existing remote branch, clone it as base and omit the new branch.
-  const [base, setBase] = useState(resumeBranch || "main");
+  const [selectedBase, setBase] = useState(resumeBranch);
+  const base = selectedBase ?? (agentPublish ? "" : "main");
   const [branch, setBranch] = useState(() => resumeBranch ? "" : newWorkerBranch());
   const [model, setModel] = useState("");
   const [prompt, setPrompt] = useState("");
   const [blocked, setBlocked] = useState(false);
   const attempt = useRef<{ key: string; id: string } | null>(null);
-  const canStart = ready && /^[\w.-]+\/[\w.-]+$/.test(repo.trim()) && Boolean(base.trim() && prompt.trim())
-    && branch.trim() !== base.trim() && models.includes(model);
+  const canStart = ready && /^[\w.-]+\/[\w.-]+$/.test(repo.trim()) && Boolean((agentPublish || base.trim()) && prompt.trim())
+    && (!branch.trim() || branch.trim() !== base.trim()) && models.includes(model);
   const start = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canStart || action.pending.current) return;
     action.clearError();
-    if (workerMergeIntent(prompt)) { setBlocked(true); return; }
+    if (!agentPublish && workerMergeIntent(prompt)) { setBlocked(true); return; }
     const input: WorkerStart = { repo: repo.trim(), base: base.trim(), ...(branch.trim() ? { branch: branch.trim() } : {}), model, prompt };
     const key = JSON.stringify(input);
     void action.run(async (signal) => {
@@ -233,7 +235,8 @@ export function WorkerStartForm({ resumeBranch, serverId, repoHint, ready, model
     <fieldset disabled={action.busy} className="worker-task-form">
       <label className="worker-task-field">{tr("workerTask.repo")}<input value={repo} onChange={(event) => setRepo(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
       <div className="worker-task-grid">
-        <label className="worker-task-field">{tr("workerTask.base")}<input value={base} onChange={(event) => setBase(event.target.value)} required autoComplete="off" spellCheck={false} /></label>
+        <label className="worker-task-field">{tr("workerTask.base")}<input value={base} onChange={(event) => setBase(event.target.value)}
+          required={!agentPublish} placeholder={agentPublish ? t("chat.cloudDefaultBranch") : undefined} autoComplete="off" spellCheck={false} /></label>
         <label className="worker-task-field">{tr("workerTask.branch")}<input value={branch} onChange={(event) => setBranch(event.target.value)} autoComplete="off" spellCheck={false} /></label>
       </div>
       <div className="worker-task-field">

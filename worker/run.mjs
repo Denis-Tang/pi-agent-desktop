@@ -1,3 +1,4 @@
+import { fork } from 'node:child_process';
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,7 +7,8 @@ import { readTaskFile, writeTaskFile } from './tasks.mjs';
 import { createEventLog } from './events.mjs';
 import { prepareEnvironment, projectToolsNote } from './environment.mjs';
 
-const policy = `Work locally: make repository changes only in this checkout. Never push, create or update a pull request, or merge through shell commands, scripts or HTTP. Only the separate, user-authorized Worker RPC may publish or merge changes. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
+const policy = `Work locally: make repository changes only in this checkout. Never push, use gh, publish or merge through shell commands, scripts or HTTP. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
+const publishPolicy = `After completing the requested changes and passing tests, use publish_pull_request to push and create or update this task's PR only when the user asks. Publishing does not authorize merging. Only when the user asks to merge, explain the known CI status before calling merge_pull_request. If unknown, say the tool will verify CI first. Report the result, including blocked checks or absent CI. After a successful merge, give the user the PR URL and merge commit SHA. Never bypass a failed check.`;
 const publishing = /\b(?:(?:gh|hub)(?:\.exe)?|git-(?:send-pack|credential[\w-]*))\b|\bgit(?:\.exe)?\b[^;&|\n]*\b(?:push|send-pack|request-pull|merge|pull|credential[\w-]*)\b|\bapi\.github\.com\b/i;
 const outputLimit = 24 * 1024;
 const tail = (text) => text.slice(-outputLimit);
@@ -75,6 +77,51 @@ function shellHook(repo, env) {
     }
     return { command, cwd: repo, env };
   };
+}
+
+function createPublishTools(root, id, key) {
+  // Capture the host lookup environment before setup adds project executables
+  // to PATH. Only the private publisher inherits it, never a model command.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    /^(?:HOME$|USERPROFILE$|PATH$|SystemRoot$|PATHEXT$|LANG$|LC_|GH_|GITHUB_|GIT_|SSH_|XDG_)/i.test(name)));
+  const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+  const execute = action => async (_id, { title, body }, signal, onUpdate) => {
+    signal?.throwIfAborted();
+    const reply = result => {
+      if (action !== 'merge' || !result.error) return text(result);
+      const error = result.code === 'ci_missing' ? 'ci_not_started'
+        : ['no_pr', 'ci_failed', 'ci_pending', 'stale_pr'].includes(result.code) ? result.code : 'merge_failed';
+      return text({ error, detail: result.error });
+    };
+    const failed = { code: 'publisher_failed', error: 'Check PR status before retrying.' };
+    try {
+      return await new Promise(resolve => {
+        const child = fork(new URL('./publish.mjs', import.meta.url), [root, id, key], {
+          env, cwd: root, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true,
+        });
+        let result = failed;
+        child.on('message', message => {
+          if (message.progress) onUpdate?.(text({ ci: message.progress }));
+          else result = message;
+        });
+        child.once('error', () => resolve(reply(failed)));
+        child.once('close', () => resolve(reply(result)));
+        child.send({ action, title, body });
+      });
+    } catch { return reply(failed); }
+  };
+  return [{
+    name: 'publish_pull_request', label: 'Publish pull request', executionMode: 'sequential',
+    description: 'Push the current changes and create or update this task’s pull request when requested.',
+    parameters: { type: 'object', additionalProperties: false, required: ['title', 'body'],
+      properties: { title: { type: 'string', maxLength: 256 }, body: { type: 'string', maxLength: 65536 } } },
+    execute: execute('pr'),
+  }, {
+    name: 'merge_pull_request', label: 'Merge pull request', executionMode: 'sequential',
+    description: 'Check CI and merge this task’s open pull request at its exact GitHub head when requested.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    execute: execute('merge'),
+  }];
 }
 
 export function createDeliverTool(repo, runDir) {
@@ -188,8 +235,7 @@ export async function run(root, id, key) {
     const modelsPath = join(agentDir, 'models.json');
     const sessionPath = join(taskDir, 'session.jsonl');
     home = mkdtempSync(join(runDir, 'home-'));
-    // Checkout is the authorized Git RPC backend and runs before we drop its
-    // credential lookup environment. Pi and its tools use a throwaway HOME.
+    const publishTools = task.repo ? createPublishTools(root, id, key) : [];
     for (const key of Object.keys(process.env)) {
       if (/^(?:GIT_|GH_|GITHUB_|SSH_|XDG_|BASH_ENV$|ENV$)/i.test(key)) delete process.env[key];
     }
@@ -233,7 +279,7 @@ export async function run(root, id, key) {
       getAgentsFiles: () => ({ agentsFiles: [] }),
       getSystemPrompt: () => undefined,
       getSystemPromptSource: () => undefined,
-      getAppendSystemPrompt: () => [policy, projectToolsNote(toolEnv)].filter(Boolean),
+      getAppendSystemPrompt: () => [policy, publishTools.length && publishPolicy, projectToolsNote(toolEnv)].filter(Boolean),
       getAppendSystemPromptSources: () => [],
       extendResources() {},
       async reload() {},
@@ -242,11 +288,12 @@ export async function run(root, id, key) {
     const settingsManager = sdk.SettingsManager.inMemory({ cacheWarming: 'off' });
     const sessionManager = sdk.SessionManager.open(sessionPath, taskDir, cwd);
     ({ session } = await sdk.createAgentSession({ cwd, agentDir, modelRuntime: runtime, model,
-      sessionManager, settingsManager, resourceLoader, tools: ['read', 'edit', 'write', 'bash', DELIVER_TOOL_NAME],
+      sessionManager, settingsManager, resourceLoader,
+      tools: ['read', 'edit', 'write', 'bash', DELIVER_TOOL_NAME, ...publishTools.map(tool => tool.name)],
       customTools: [sdk.createReadToolDefinition, sdk.createEditToolDefinition, sdk.createWriteToolDefinition]
         .map(create => scopedFileTool(create(cwd), cwd)).concat(sdk.createBashToolDefinition(cwd, {
           exposeSessionEnvironment: false, spawnHook: shellHook(cwd, toolEnv),
-        }), createDeliverTool(cwd, runDir)),
+        }), createDeliverTool(cwd, runDir), publishTools),
     }));
     let lastAssistant;
     let streamingText = '';
