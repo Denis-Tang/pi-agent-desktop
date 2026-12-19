@@ -23,6 +23,14 @@ export function countTreeDescendants(node: SessionTreeNode): number {
   return node.children.reduce((total, child) => total + 1 + countTreeDescendants(child), 0);
 }
 
+/** The session list's first message for a session with no user text (a shell-only session). */
+export const NO_USER_TEXT = "(no messages)";
+
+/** A first message fit for a title: the list's placeholder is not one. */
+export function titleText(firstMessage: string | undefined): string {
+  return firstMessage === NO_USER_TEXT ? "" : firstMessage ?? "";
+}
+
 /** The name a session row shows (SessionItem's title, without a side chat's number). */
 export function sessionRowTitle(session: SessionInfo): string {
   const firstMessage = skillExpansionToCommand(session.firstMessage) ?? session.firstMessage;
