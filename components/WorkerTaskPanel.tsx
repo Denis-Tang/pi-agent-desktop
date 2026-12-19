@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { compareVersions, MIN_CHAT_WORKER_VERSION, workerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
+import { openStackedDialog } from "@/lib/stacked-dialog";
+import { useI18n } from "@/hooks/useI18n";
+import { MIN_PROJECT_WORKER_VERSION, sameProject } from "@/lib/worker-projects";
 import { AppSelect } from "./AppSelect";
 import { AtelierIcon } from "./AtelierIcon";
 import type { CloudLocationPicker } from "./ComposerWorkLocation";
@@ -10,7 +13,7 @@ import { localProjectKey, readCloudProjectChoices } from "./composer-cloud-proje
 import { ConnectionNote, connectionInfo } from "./ServerWorkerControls";
 import { WorkerTaskDetail, useWorkerAction, type WorkerAction } from "./WorkerTaskDetail";
 import { cachedWorkerTasks, isWorkerModel, rememberWorkerTasks, requestWorker, workerErrorDetail, workerMergeIntent, type WorkerError, type WorkerProbe, type WorkerStart, type WorkerTask } from "./worker-task-client";
-import { useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
+import { WorkerProjectContext, type ProjectWorker, useWorkerTaskText, type WorkerTaskText } from "./worker-task-text";
 
 interface WorkerEntry {
   worker?: WorkerSessionInfo;
@@ -27,6 +30,7 @@ export function startedWorkerSession(serverId: string, serverName: string, task:
     created: now, modified: now, messageCount: 1, firstMessage: prompt.trim().replace(/\s+/g, " ").slice(0, 200),
     worker: {
       serverId, serverName, taskId, repo, branch, base, model, state, offline: false,
+      ...(version && compareVersions(version, MIN_PROJECT_WORKER_VERSION) >= 0 ? { projectsCapable: true, setup: task.setup } : {}),
       ...(version && compareVersions(version, MIN_CHAT_WORKER_VERSION) < 0 ? { workerOutdated: true } : {}),
     },
   };
@@ -70,8 +74,8 @@ export function WorkerTaskPanel({ picker, onBack, worker, onWorkerSessionCreated
   </section>;
 }
 
-function WorkerServerView({ serverId, serverName, repoHint, tr, worker, onWorkerSessionCreated }: WorkerEntry & {
-  serverId: string; serverName: string; repoHint: string; tr: WorkerTaskText;
+function WorkerServerView({ newOnly, resumeBranch, serverId, serverName, repoHint, tr, worker, onWorkerSessionCreated }: WorkerEntry & {
+  newOnly?: boolean; resumeBranch?: string; serverId: string; serverName: string; repoHint: string; tr: WorkerTaskText;
 }) {
   const [probe, setProbe] = useState<WorkerProbe>();
   const [probeError, setProbeError] = useState<WorkerError | null>(null);
@@ -108,6 +112,7 @@ function WorkerServerView({ serverId, serverName, repoHint, tr, worker, onWorker
   }, [serverId, probeVersion]);
 
   useEffect(() => {
+    if (newOnly) return;
     const controller = new AbortController();
     updatesDuringList.current.clear();
     void requestWorker(serverId, "list", {}, controller.signal).then((result) => {
@@ -123,7 +128,7 @@ function WorkerServerView({ serverId, serverName, repoHint, tr, worker, onWorker
     }).catch((error) => { if (!controller.signal.aborted) setListError(workerErrorDetail(error)); })
       .finally(() => { if (!controller.signal.aborted) setLoadingList(false); });
     return () => controller.abort();
-  }, [serverId, listVersion]);
+  }, [serverId, listVersion, newOnly]);
 
   const updateTask = useCallback((task: WorkerTask) => {
     updatesDuringList.current.set(task.id, task);
@@ -156,7 +161,7 @@ function WorkerServerView({ serverId, serverName, repoHint, tr, worker, onWorker
         setProbe(undefined); recheckProbe((n) => n + 1);
       }}>{tr("workerTask.recheck")}</button>
     </div>
-    <div className="worker-task-history">
+    {!newOnly && <div className="worker-task-history">
       <div className="worker-task-field">
         <span>{tr("workerTask.tasks")}</span>
         <AppSelect aria-label={tr("workerTask.tasks")} value={selected?.id ?? ""} disabled={action.busy}
@@ -174,11 +179,11 @@ function WorkerServerView({ serverId, serverName, repoHint, tr, worker, onWorker
       {loadingList && <p role="status">{tr("workerTask.loading")}</p>}
       {listError && !listError.transport && <p role="alert" className="worker-task-error">{listError.message || tr("workerTask.readFailed")}</p>}
       {!tasks.size && !loadingList && !offline && <p>{tr("workerTask.noTasks")}</p>}
-    </div>
+    </div>}
     <div className="worker-task-card">
       {selected ? <WorkerTaskDetail key={selected.id} offline={offline} initial={selected} serverId={serverId} action={action}
         canPublish={canPublish} canUseModel={canUseModel} updateTask={updateTask} tr={tr} />
-        : <WorkerStartForm key="new" serverId={serverId} repoHint={repoHint} ready={!offline && canUseModel} models={models} action={action} tr={tr}
+        : <WorkerStartForm key="new" resumeBranch={resumeBranch} serverId={serverId} repoHint={repoHint} ready={!offline && canUseModel} models={models} action={action} tr={tr}
           onStarted={(task, prompt) => {
             updateTask(task);
             if (onWorkerSessionCreated) onWorkerSessionCreated(startedWorkerSession(serverId, serverName, task, prompt, probe?.version));
@@ -194,12 +199,14 @@ function WorkerServerView({ serverId, serverName, repoHint, tr, worker, onWorker
   </>;
 }
 
-function WorkerStartForm({ serverId, repoHint, ready, models, action, tr, onStarted }: {
-  serverId: string; repoHint: string; ready: boolean; models: string[]; action: WorkerAction; tr: WorkerTaskText; onStarted: (task: WorkerTask, prompt: string) => void;
+export function WorkerStartForm({ resumeBranch, serverId, repoHint, ready, models, action, tr, onStarted }: {
+  resumeBranch?: string; serverId: string; repoHint: string; ready: boolean; models: string[]; action: WorkerAction; tr: WorkerTaskText; onStarted: (task: WorkerTask, prompt: string) => void;
 }) {
   const [repo, setRepo] = useState(repoHint);
-  const [base, setBase] = useState("");
-  const [branch, setBranch] = useState("");
+  // checkout creates a new branch when branch differs from base. To resume
+  // an existing remote branch, clone it as base and omit the new branch.
+  const [base, setBase] = useState(resumeBranch || "main");
+  const [branch, setBranch] = useState(() => resumeBranch ? "" : newWorkerBranch());
   const [model, setModel] = useState("");
   const [prompt, setPrompt] = useState("");
   const [blocked, setBlocked] = useState(false);
@@ -240,4 +247,45 @@ function WorkerStartForm({ serverId, repoHint, ready, models, action, tr, onStar
       <div className="worker-task-actions"><button type="submit" className="worker-task-button worker-task-primary" disabled={!canStart || action.busy}>{tr("workerTask.start")}</button></div>
     </fieldset>
   </form>;
+}
+
+function newWorkerBranch() {
+  return `pi/${new Date().toISOString().slice(0, 10)}-${crypto.randomUUID().slice(0, 4)}`;
+}
+
+export function WorkerProjectSessions({ current, sessions, onCreated, children }: {
+  current?: ProjectWorker; sessions: SessionInfo[]; onCreated: (session: SessionInfo) => void; children: React.ReactNode;
+}) {
+  const [draft, setDraft] = useState<{ worker: ProjectWorker; resume?: boolean }>();
+  const [finished, setFinished] = useState(() => new Set<string>());
+  const dialog = useRef<HTMLDivElement>(null);
+  const { t } = useI18n();
+  const tr = useWorkerTaskText();
+  useEffect(() => {
+    if (draft) return openStackedDialog(document, dialog.current, () => setDraft(undefined));
+  }, [draft]);
+  return <WorkerProjectContext.Provider value={{
+    current, finished, sessions,
+    finish: (...ids) => setFinished(previous => new Set([...previous, ...ids])),
+    open: (worker, resume) => setDraft({ worker, resume }),
+  }}>
+    {children}
+    {draft && <div className="project-trust-backdrop">
+      <div ref={dialog} role="dialog" aria-modal="true" tabIndex={-1} aria-label={t("projects.new", { repo: draft.worker.repo })}
+        className="project-trust-dialog worker-project-dialog">
+        <div className="servers-settings-heading">
+          <strong>{draft.worker.serverName} · {draft.worker.repo}</strong>
+          <button className="worker-task-button" onClick={() => setDraft(undefined)}>{t("servers.cancel")}</button>
+        </div>
+        <WorkerServerView newOnly serverId={draft.worker.serverId} serverName={draft.worker.serverName}
+          repoHint={draft.worker.repo} resumeBranch={draft.resume ? draft.worker.branch || draft.worker.base : undefined} tr={tr}
+          onWorkerSessionCreated={session => {
+            const project = sessions.find(row => row.worker?.serverId === draft.worker.serverId
+              && sameProject(row.worker.repo, session.worker?.repo));
+            setDraft(undefined);
+            onCreated(project ? { ...session, cwd: project.cwd } : session);
+          }} />
+      </div>
+    </div>}
+  </WorkerProjectContext.Provider>;
 }

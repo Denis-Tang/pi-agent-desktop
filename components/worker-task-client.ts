@@ -1,8 +1,13 @@
 // Wire contract for the independent SSH Worker, not the Debian session API.
+import {
+  FINISH_BLOCKERS, SETUP_LOG_TAIL_BYTES, projectKey, validSetupScript, validSetupState,
+  type WorkerFinishReply, type WorkerProjectSummary, type WorkerSetupState,
+} from "../lib/worker-projects";
+
 const taskStates = ["starting", "running", "completed", "failed", "stopped"] as const;
 export type WorkerTask = {
   id: string; repo: string; base: string; branch: string; state: (typeof taskStates)[number];
-  output: string; error?: string; model: string;
+  output: string; error?: string; model: string; finished?: boolean; setup?: WorkerSetupState;
 };
 export type WorkerProbe = { installed: boolean; version?: string; github: boolean; authorized: boolean; models: string[] };
 export type WorkerReview = { diff: string; head: string; reviewId: string };
@@ -10,6 +15,12 @@ export type WorkerPR = { number: number; url: string; head: string; state: strin
 export type WorkerStart = { repo: string; base: string; branch?: string; prompt: string; model: string };
 
 type Actions = {
+  projects: [Record<string, never>, { projects: WorkerProjectSummary[] }];
+  projectSet: [{ repo: string; setup: string | null }, { ok: true }];
+  clearCache: [{ repo: string }, { ok: true }];
+  deleteProject: [{ repo: string; confirm: string }, { ok: true }];
+  finish: [{ id: string; force?: true }, WorkerFinishReply];
+  setupLog: [{ id: string }, { log: string }];
   probe: [Record<string, never>, WorkerProbe];
   list: [Record<string, never>, { tasks: WorkerTask[] }];
   start: [WorkerStart & { id: string }, WorkerTask];
@@ -28,13 +39,32 @@ export const isWorkerModel = (value: unknown): value is string => typeof value =
 export const workerTaskActive = (task: WorkerTask) => task.state === "starting" || task.state === "running";
 const isTask = (data: unknown): data is WorkerTask => record(data) && text(data.id) && text(data.repo) && text(data.base)
   && typeof data.branch === "string" && taskStates.some((state) => state === data.state)
+  && (data.finished === undefined || typeof data.finished === "boolean")
+  && (data.setup === undefined || validSetupState(data.setup))
   && typeof data.output === "string" && (data.error === undefined || typeof data.error === "string") && isWorkerModel(data.model);
 const isPR = (data: Record<string, unknown>) => Number.isSafeInteger(data.number) && Number(data.number) > 0
   && text(data.url) && text(data.head) && text(data.state) && data.state !== "none";
 
+const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const size = (value: unknown) => value === null || count(value);
+function isProject(data: unknown) {
+  return record(data) && !!projectKey(data.repo) && (data.setup === null || validSetupScript(data.setup))
+    && (data.repoInstall === null || typeof data.repoInstall === "boolean")
+    && record(data.sizes) && size(data.sizes.environment) && size(data.sizes.checkouts)
+    && record(data.sessions) && count(data.sessions.total) && count(data.sessions.active) && count(data.sessions.finished)
+    && text(data.updatedAt) && Number.isFinite(Date.parse(data.updatedAt));
+}
+
 function validResult(action: keyof Actions, data: unknown, fields: Actions[keyof Actions][0]) {
   if (!record(data)) return false;
   switch (action) {
+    case "projects": return Array.isArray(data.projects) && data.projects.every(isProject);
+    case "projectSet":
+    case "clearCache":
+    case "deleteProject": return data.ok === true;
+    case "finish": return "id" in fields && data.id === fields.id && (data.finished === true
+      ? data.blocked === undefined : data.finished === undefined && FINISH_BLOCKERS.some(reason => reason === data.blocked));
+    case "setupLog": return typeof data.log === "string" && new TextEncoder().encode(data.log).length <= SETUP_LOG_TAIL_BYTES;
     case "probe": return typeof data.installed === "boolean" && (data.version === undefined || text(data.version))
       && typeof data.github === "boolean" && typeof data.authorized === "boolean"
       && Array.isArray(data.models) && data.models.every((model) => typeof model === "string");
@@ -43,7 +73,7 @@ function validResult(action: keyof Actions, data: unknown, fields: Actions[keyof
     case "prStatus": return data.state === "none" || isPR(data);
     case "pr": return isPR(data);
     case "merge": return isPR(data) && "number" in fields && data.number === fields.number;
-    default: return isTask(data) && data.id === fields.id;
+    default: return "id" in fields && isTask(data) && data.id === fields.id;
   }
 }
 
@@ -52,7 +82,7 @@ const cloudHeaders = { "x-pi-cloud": "status" };
 
 export function rememberWorkerTasks(serverId: string, tasks: WorkerTask[]) {
   if (!tasks.length) return;
-  const summaries = tasks.map(({ id, repo, base, branch, model, state }) => ({ id, repo, base, branch, model, state }));
+  const summaries = tasks.map(({ id, repo, base, branch, model, state, finished, setup }) => ({ id, repo, base, branch, model, state, finished, setup }));
   // A local cache failure must not turn a successful remote mutation into a retry.
   void fetch(deliveries, { method: "POST", headers: { ...cloudHeaders, "Content-Type": "application/json" },
     body: JSON.stringify({ action: "remember", serverId, tasks: summaries }) }).catch(() => {});

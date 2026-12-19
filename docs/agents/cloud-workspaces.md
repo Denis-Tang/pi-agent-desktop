@@ -33,12 +33,12 @@ current/  agent/  bin/                 现有：程序、节点授权、gh
 tasks/<taskId>/                         P1–P2：现有任务（= 未来的会话）
   task.json  checkout.json  session.jsonl  repo/  runs/<runKey>/
   deliveries/<deliveryId>/manifest.json + files/<相对路径>     ← P1 新增
-projects/<projectId>/                   P3 新增
-  project.json  mirror.git  environment/{tools,cache,data,setup.json}
-  sessions/<sessionId>/{worktree/, session.jsonl, runs/, deliveries/}
+projects/<owner>/<name>/                P3 新增（见「P3 持久云项目」）
+  project.json  environment/{cache,tools}
+locks/projects/<owner>/<name>.lock      P3 项目锁
 ```
 
-P3 引入 `projects/` 时，`tasks/<id>` 作为旧任务继续可读；用户明确选择后才迁移。注意 `worker/git.mjs` 的 `checkedRepo()` 要求 `.git` 是目录，linked worktree 的 `.git` 是文件，P3 要一并调整。
+P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保留自己的完整克隆；共享仓库（mirror + worktree）推迟。
 
 ### 本机目录（`<AgentDir>/pi-web/cloud/`）
 
@@ -288,12 +288,173 @@ P3 引入 `projects/` 时，`tasks/<id>` 作为旧任务继续可读；用户明
 - 浏览器 e2e（`e2e/worker-chat.mjs`）：侧栏分组、打开、实时输出、刷新后不重复、停止、离线只读、版本过旧；截图覆盖桌面和 400px 窄窗口、深浅两种主题，并逐张查看。
 - 真机验收（需要用户同意部署 0.3.0，由用户在普通终端启动）：新建会话 → 实时看到过程 → 关掉 Pi → 任务完成 → 打开 Pi，完整显示且不重复 → 带图追问 → 停止。
 
+## P3 持久云项目（本阶段施工范围）
+
+**目标**（用户原话的要求）：开发时装好的依赖和工具能保存，并且留在项目里；在同一个云项目里新建会话时，能复用之前的开发环境；每个会话有一份独立的工作副本；用完不留临时文件。
+
+**验收**：
+- 同一个仓库的第二个会话装依赖时命中缓存，明显更快；第一个会话装的全局工具，第二个会话直接能用；
+- 两个会话的改动互不影响；
+- 「结束工作」后，工作副本被删除，对话记录、成果和环境都保留；
+- 不会在用户不知情的情况下删掉任何没有推送到 GitHub 的内容。
+
+**协议**：常量和校验规则以 `worker/project.mjs` 为准，桌面端镜像在 `lib/worker-projects.ts`，由 `lib/worker-projects.contract.test.mjs` 保证两边一致。本节经过一轮 Codex 独立审查（2026-12-18）修订。
+
+**信任边界（如实说明）**：Agent、准备脚本和 Worker 用的是同一个 Linux 用户。本节的各种检查只能防误操作，不是沙箱；项目之间、会话之间都没有隔离。只能用于你自己信任的仓库，这一点从 P1 起就没变。
+
+### 1. 布局：每个会话仍然完整克隆一份
+
+```text
+~/.pi-worker/
+  projects/<owner>/<name>/        一个云项目（仓库名统一小写）
+    project.json                  { schema, repo, setup?, createdAt, updatedAt }
+    environment/cache/<工具>/      npm、pnpm、yarn、corepack、pip、uv、go、playwright 的缓存
+    environment/tools/            npm -g、cargo install、pip --user、go install、uv tool 装的工具；tools/bin 在 PATH 上
+  locks/projects/<owner>/<name>.lock   项目锁（放在项目目录之外，删除项目后不会出现两个锁文件）
+  tasks/<id>/                     会话，仍然放在这里（P1、P2 的布局不变）
+    repo/                         这个会话自己的完整克隆（和现在一样）
+```
+
+**共享仓库（mirror + linked worktree）推迟**，原因是审查确认了它会带来三个问题：
+- P1 的成果自动发现要求 `.git` 是目录（`worker/deliver.mjs`）；
+- 一个会话改了共享的 git 配置，会影响 Worker 自己执行的 git 操作；
+- 全量拉取会改变别的会话发布 PR 时依据的基准。
+
+等真机实测证明克隆是瓶颈，再单独做。
+
+### 2. 项目与持久环境（`worker/run.mjs`、新文件 `worker/projects.mjs`）
+
+- **项目的确定**：由任务的 `repo` 推出（`projectKey()`），大小写不敏感。旧任务也属于对应的项目。
+- **每轮运行的工具环境**（包括准备脚本）= 现有的 `commandEnvironment()` 加上 `projectEnvironment(<项目>/environment)`；PATH 前面加上 `projectPath()`。
+  - **HOME 仍然是每轮的临时目录**；授权文件和 GitHub 凭据永远不进入工具环境。
+  - 第一次使用时创建目录，权限 0700。创建、读取、清理时，遇到符号链接或指向目录之外的路径一律拒绝。
+  - **告诉模型**：项目环境生效时，系统提示在 `policy` 之后追加 `PROJECT_TOOLS_NOTE`（`worker/environment.mjs`），说明全局安装（`npm i -g`、`pip install --user`、`uv tool install`、`cargo install`、`go install`）会进入项目环境、后续会话复用、不改仓库。`policy` 的第一句是「仓库改动只在这个 checkout 里做」。2026-12-19 真机验收时，旧措辞「只在这个 checkout 里工作」让模型以"装到 checkout 外面"为由拒绝了 `npm i -g`。
+  - `npm ci` 每个新 checkout 都要把全部包重新解压到 `node_modules`。真机上这个仓库（853 个包）冷、热两次都是 45 秒，所以"缓存热了，准备就快"不成立。推断（未单独测量）：瓶颈在解压和写盘，缓存只省下了下载。要提速，得让多个会话共享已解压的依赖（pnpm 的硬链接存储，或者按 lockfile 复用 `node_modules`），这是后续的设计题。
+- **不设 `RUSTUP_HOME`**，以免把已安装的工具链藏起来。
+- **Node 使用系统自带的**（`npm_config_prefix` 和 nvm 不兼容，P3 不支持 nvm）。
+- **Python 命令行工具推荐用 `uv tool install`**：Debian 遵循 PEP 668，会拒绝 `pip install --user`。
+- `GIT_ALLOW_PROTOCOL=''` 保持现状，所以通过 git 地址声明的依赖仍然装不了（已知限制）。
+- 两个会话同时往同一个工具目录安装同一个工具，P3 不做协调（已知风险，概率低）。
+
+### 3. 准备脚本（模型开始之前执行，由 `checkout.json` 里的标记触发）
+
+新会话克隆完成后，`checkout.json` 写成 `{ startTree, startHead, setup: "pending" }`。之后每一轮在模型开始之前，只要 `setup.json` 的状态是 `pending`、`stopped` 或 `interrupted`（或者 `setup.json` 还不存在、而 `checkout.json` 标记为 `pending`），就执行准备脚本。旧任务的 `checkout.json` 只是 `true`，不会执行准备脚本。这样测试也可以直接准备好一份 checkout，不用依赖网络克隆。
+
+1. **仓库命令**：checkout 里如果有 `.agents/environment.json`，并且 `install` 合法（`repoInstallCommand()`），先执行它。这和 Antigravity 是同一个约定。读取这个文件时要求它是普通文件，不能是链接。
+2. **项目脚本**：再执行 `project.json` 里的 `setup`。**第一阶段失败就不执行第二阶段。**
+
+执行和中止：
+- 每个阶段用 `bash -c <脚本>` 执行，放在独立的进程组里（`setsid`），工作目录是 checkout，环境和第 2 节相同，最多跑 `SETUP_TIMEOUT_MS`；
+- 超时或停止时：先给整个进程组发 TERM，5 秒后发 KILL，并等它真正退出；
+- 输出的末尾 `SETUP_LOG_TAIL_BYTES` 写进 `runs/<runKey>/setup.log`。
+
+状态记在 `tasks/<id>/setup.json` 里，任务快照里带上 `setup: {state, phase?}`：
+- `done`、`failed`、`skipped`（没有任何脚本）：这三种之后不再执行；
+- `stopped`（被停止）、`interrupted`（进程中途消失）：**下一轮发送之前重新执行**；
+- 被停止时，这一轮不启动模型，直接以 stopped 结束；
+- 失败时，照常启动模型，并在提示里追加「环境准备失败（仓库命令 / 项目脚本），请先检查并安装需要的依赖」；
+- 进度文字显示「正在准备环境…」。
+
+日志只能按需通过 `setupLog {id}` RPC 读取（每次最多 `SETUP_LOG_TAIL_BYTES`），**不做脱敏**：日志由用户自己的脚本产生，环境里也没有凭据。
+
+### 4. 会话生命周期（`worker/projects.mjs`、`worker/git.mjs`）
+
+**创建会话时**，在 `checkout.json` 里记下开工时的内容树：`{ startTree, startHead, setup }`。旧任务的 `checkout.json` 是 `true`，没有这个记录，就以 HEAD 的树作为开工时的内容（Agent 一般不会自己提交）。
+
+**`finish {id, force?}`（结束工作）**：
+
+- **持锁顺序**：先拿项目锁，再拿任务锁。删除项目、清空缓存时，**任务锁一律用非阻塞方式拿**，拿不到就拒绝，避免两种操作互相等待而卡死。
+- 先在任务锁内重新确认任务空闲。正在运行就返回 `blocked: "running"`，`force` 也不行。
+- **判断能不能安全删除**（不带 `force` 时）：先用 `snapshot()` 的算法算出 checkout 当前的完整内容树（包括已跟踪和未跟踪的文件，不包括被忽略的文件），然后：
+  - 等于 `startTree`，或者等于最后一次**已确认推送**的发布提交的树（`publication.previous === publication.commit`）→ 可以删除；
+  - 真实暂存区里有既不在 HEAD 里、也不在当前内容树里的内容，或者有未解决的冲突 → `dirty`；
+  - 发布过，但之后又有改动 → `dirty`；
+  - 从没发布过，但有改动 → `unpushed`。
+  - **PR 已合并本身不能证明可以删除**：用户可能发布了 A，又继续改了 B。
+- **删除过程**：
+  1. 先在 `task.json` 里写 `finishing: true`；
+  2. 删除 `repo/`。被忽略的文件（`node_modules`、构建产物）一起删掉，需要的成果 P1 已经打包；
+  3. 再写 `finished: true`。
+  - 如果下次访问时发现 `finishing` 已经写了、但 `repo/` 不存在，就补写 `finished`。
+- **合并后自动结束**：`merge` RPC 成功后，按不带 `force` 的规则尝试结束。不允许删除时，合并结果照常返回，只是不结束会话。
+- **数量上限**：创建新会话后，如果项目里未结束的 checkout 超过 `MAX_PROJECT_CHECKOUTS`，就按"最后更新时间"从旧到新，尝试用不带 `force` 的规则结束空闲会话。拿不到任务锁的直接跳过；都不允许删除就算了，新会话照常创建。
+- **已结束的会话只读**：`send`、`diff`、`pr`、`merge` 都返回固定文案「这项工作已结束，可以在同一分支新建会话继续」。`history`、`follow`、成果读取照常可用。
+
+### 5. 项目 RPC（`worker/main.mjs` 分发；读请求不取锁）
+
+- **`projects`**：返回每个项目的 `WorkerProjectSummary`。
+  - 会话数按 `tasks/*/task.json` 里的 `repo` 统计；
+  - 大小用 `du -sk` 测，**整个列表最多 20 秒**，超时的那一项记 `null`；
+  - `repoInstall` 看最新一个未结束 checkout 里的 `.agents/environment.json`，没有 checkout 时为 `null`。
+- **`projectSet {repo, setup}`**：持项目锁，设置或删除项目脚本，项目不存在时创建。
+- **`clearCache {repo}`**：持项目锁，非阻塞地拿到这个项目所有任务的锁，并确认没有会话在运行，然后清空 `environment/cache`（`tools` 保留）。
+- **`deleteProject {repo, confirm}`**：`confirm` 必须和仓库名逐字相同；锁的规则同上；对每个未结束的会话执行 `force` 结束，再删除项目目录；对话记录和成果保留。
+- **`setupLog {id}`**：见第 3 节。
+- 所有错误都只返回固定文案。
+
+### 6. 桌面端
+
+**服务端**：
+- `lib/worker-ssh.ts`：
+  - `validWorkerRequest` 加上新动作；
+  - 部署清单加上 `project.mjs` 和 `projects.mjs`；
+  - `projects` 的超时放宽到 40 秒。
+- `/api/cloud/worker`：转发新动作。`deleteProject`、带 `force` 的 `finish`、`clearCache` 只接受本机请求。
+- 注册表的会话行加上 `finished`、`setup`；`finished` 的会话在 `/api/agent/[id]` 的 `prompt` 上返回 `prompt_rejected`。
+- 版本判断：
+  - Worker 低于 `MIN_PROJECT_WORKER_VERSION`：项目功能隐藏，提示部署 0.4.0；
+  - Worker 为 0.3：P2 的聊天照常可用；
+  - 两种能力分开判断。
+
+**界面**：
+- **侧栏**：
+  - 云项目分组的组头加「＋」，在这个项目里新建会话：服务器和仓库预先填好；基础分支默认 `main`；**每个新会话默认自动生成新分支名**，避免两个会话都在 `main` 上；
+  - 已结束的会话显示为灰色，带"已结束"标记。
+- **设置 → 开发服务器**：每台服务器下列出它的云项目：
+  - 仓库、环境和 checkout 各占多少空间、会话数（运行中 / 已结束）；
+  - 项目脚本编辑框。如果仓库里有 `.agents/environment.json`，提示"仓库里的安装命令会先执行"；
+  - 「清空缓存」「删除项目」。删除需要手动输入仓库名。
+- **聊天页状态条**：
+  - 「结束工作」：被拦下时，用一句话说明原因（运行中 / 上次推送之后又有改动 / 改动还没推送）。有改动时，二次确认「放弃这些改动并结束」才发 `force`；
+  - 已结束的会话只读，显示「在此分支新建会话」；
+  - 显示环境准备的进度；失败时显示警告，可以展开日志末尾（来自 `setupLog`）。
+
+### 7. 不在 P3 范围内
+
+共享仓库（mirror + worktree）、`.agents/environment.json` 里的终端标签页、维护脚本、nvm 和 rustup 的多版本管理、跨服务器复制项目、磁盘配额和自动清理缓存、项目之间的安全隔离。
+
+### 8. P3 验收
+
+- **Worker 单测**（临时目录；远端用本地 bare 仓库，测试中通过 git 配置的 `url.<本地>.insteadOf` 指过去，不加生产代码里的测试开关）：
+  - 持久环境：变量和 PATH 生效；一个会话用 `npm_config_prefix` 装的命令，另一个会话能用；环境目录里出现指向外部的链接时被拒绝；
+  - 准备脚本：执行顺序、第一阶段失败就不执行第二阶段、超时会结束孙进程、停止后不启动模型、`stopped` 在下一轮重新执行、`failed` 不重新执行、日志末尾；
+  - `finish`：
+    - 发布了 A、又改了 B、再合并 A 时，不能自动结束；
+    - 暂存区里有独有内容时会拦下；
+    - 有冲突时会拦下；
+    - 被忽略的文件会被删除；
+    - `finishing` 中断后能补写 `finished`；
+    - `force` 对运行中的会话无效；
+  - 锁：`send` 和 `finish`、`deleteProject`、`clearCache` 同时发生；数量上限遇到忙的任务时跳过；
+  - 已结束的会话拒绝 `send`、`diff`、`pr`、`merge`，`history` 和成果照常可读。
+- **契约测试**：`lib/worker-projects.contract.test.mjs`。
+- **真实全链路测试**：沿用 `lib/worker-chat.real.test.mjs` 的写法，同一个项目先后两个会话：
+  - 第二个会话能用第一个装的工具，准备脚本只执行一次；
+  - 结束第一个会话后，P1 的成果和 P2 的历史仍然可读；
+  - 桌面端连的是旧版 Worker 时，项目功能自动隐藏。
+- **浏览器 e2e**：设置页的项目列表、项目脚本、删除确认、结束工作的两步确认、已结束会话只读、准备失败的警告；深浅主题、桌面和窄屏都要截图并逐张查看。
+- **真机验收**（需要用户同意部署 0.4.0，在普通终端运行）：
+  - 在 `Denis-Tang/pi-agent-desktop` 上先后开两个会话，都执行 `npm ci`，记录各自的耗时，以及 npm 缓存目录的大小变化；
+  - 第一个会话里 `npm i -g` 一个小工具，第二个会话里能直接用；
+  - 设置项目脚本后，新会话会自动执行；
+  - 结束第一个会话后，checkout 被删除，对话记录和成果还在。
+
 ## 后续阶段（只定方向，具体约定到时补充）
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | P2 正式云聊天 | 见上方「P2 正式云聊天」一节 | 关闭 Pi 后服务器继续，重新打开完整显示、无重复消息 |
-| P3 持久云项目 | `projects/`、`mirror.git` + 每会话 worktree、项目环境缓存、受控分支操作、工作副本生命周期 | 第二个会话直接用上次装好的依赖；未提交修改不丢 |
+| P3 持久云项目 | 见上方「P3 持久云项目」一节 | 第二个会话直接用上次装好的依赖；未提交修改不丢 |
 | P4 交互预览 | Three.js 离线场景包（隔离的本地资源服务和预览窗口，不放宽现有 iframe 沙箱硬规则）；运行中的开发服务器通过专用 SSH 端口转发实时预览 | 断网后能进地图、转视角、听音效 |
 | P5 GitHub 闭环 | 成果与代码状态关联、更新已有 PR、显示 CI 检查、必需检查不过不能合并 | 从开分支到合并全程在聊天中完成 |
 | P6 收敛 | Worker 上的 `/swarm`；旧 Debian 入口退出新建菜单 | 关掉桌面团队仍运行 |

@@ -8,14 +8,27 @@ import { isSha256, isUuid, MAX_FILE_BYTES, relativeDeliveryPath } from "./cloud-
 import { HostIssue, savedServerId, sshFailure, sshOptions, sshProcessOptions, sshText, withCloudHost } from "./cloud-hosts.ts";
 import { EVENT_MAX_BYTES, validHistoryRequest, validFollowRequest } from "../worker/chat.mjs";
 import { FOLLOW_IDLE_TIMEOUT_MS, parseFollowLine, parseHistoryHeader, type FollowFrame, type HistoryHeader } from "./worker-chat.ts";
+import {
+  validProjectsRequest, validProjectSetRequest, validClearCacheRequest,
+  validDeleteProjectRequest, validFinishRequest, validSetupLogRequest,
+} from "./worker-projects.ts";
 
 export { HostIssue };
 
-const actions = new Set(["install", "probe", "authStart", "authFinish", "authStatus", "list", "start", "send", "status", "stop", "diff", "pr", "prStatus", "merge"]);
-const taskActions = new Set(["start", "send", "status", "stop", "diff", "pr", "prStatus", "merge"]);
+const projectRequests = new Map([
+  ["projects", validProjectsRequest], ["projectSet", validProjectSetRequest], ["clearCache", validClearCacheRequest],
+  ["deleteProject", validDeleteProjectRequest], ["finish", validFinishRequest], ["setupLog", validSetupLogRequest],
+]);
+export const isProjectAction = (action: string) => projectRequests.has(action);
+
+const actions = new Set(["install", "probe", "authStart", "authFinish", "authStatus", "list", "start", "send", "status", "stop", "diff", "pr", "prStatus", "merge", ...projectRequests.keys()]);
+const taskActions = new Set(["start", "send", "status", "stop", "diff", "pr", "prStatus", "merge", "finish", "setupLog"]);
 
 type ReadRequest = { action: "deliveryRead"; id: string; deliveryId: string; path: string; offset: number };
-export type WorkerRequest = { action: string; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number; images?: unknown; prompt?: string; requestId?: string };
+export type WorkerRequest = {
+  action: string; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number;
+  images?: unknown; prompt?: string; requestId?: string; repo?: string; setup?: string | null; confirm?: string; force?: true;
+};
 
 export function validWorkerRequest(data: unknown): data is WorkerRequest {
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
@@ -25,10 +38,10 @@ export function validWorkerRequest(data: unknown): data is WorkerRequest {
   if (action === "deliveries") return isUuid(id) && (cursor === undefined || typeof cursor === "string" && !!cursor);
   if (action === "deliveryRead") return isUuid(id) && isUuid(deliveryId) && !!relativeDeliveryPath(path)
     && typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0;
-  return typeof action === "string" && actions.has(action) && (!taskActions.has(action) || isUuid(id));
+  return actions.has(action) && (!taskActions.has(action) || isUuid(id)) && (projectRequests.get(action)?.(data) ?? true);
 }
 
-const files = ["package.json", "package-lock.json", "main.mjs", "bridge.mjs", "tasks.mjs", "run.mjs", "git.mjs", "auth.mjs", "deliver.mjs", "chat.mjs", "events.mjs", "history.mjs", "follow.mjs"];
+const files = ["package.json", "package-lock.json", "main.mjs", "bridge.mjs", "tasks.mjs", "run.mjs", "git.mjs", "auth.mjs", "deliver.mjs", "chat.mjs", "events.mjs", "history.mjs", "follow.mjs", "project.mjs", "projects.mjs", "environment.mjs"];
 async function installer() {
   const source = (name: string) => readFile(join(process.cwd(), "worker", name), "utf8");
   const bundle = Object.fromEntries(await Promise.all(files.map(async name => [name, await source(name)])));
@@ -58,7 +71,7 @@ export async function workerSSH(host: string, data: WorkerRequest, signal?: Abor
   const input = install ? await installer() : JSON.stringify(data);
   const id = data.serverId ?? savedServerId(host);
   const { value, address } = await withCloudHost(host, id, signal, verifyHost(host), address =>
-    sshText(sshOptions(host, command, address), input, install ? 300000 : 60000, signal));
+    sshText(sshOptions(host, command, address), input, install ? 300000 : data.action === "projects" ? 40000 : 60000, signal));
   if (install) return workerSSH(host, { action: "probe", serverId: id }, signal);
   const result = JSON.parse(value);
   if (!result || typeof result !== "object" || Array.isArray(result)) throw Error("Invalid worker response");

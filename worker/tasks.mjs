@@ -5,11 +5,13 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validSendImages } from './chat.mjs';
 
+export const finishedMessage = 'This work has finished. Start a new session on the same branch to continue.';
+
 const runner = fileURLToPath(new URL('./run.mjs', import.meta.url));
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const repoName = /^(?=[a-z0-9-]{1,39}\/)[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i;
 const modelName = /^[^/\s\p{Cc}]+\/[^\s\p{Cc}]+$/u;
-const active = (state) => state === 'starting' || state === 'running';
+export const active = (state) => state === 'starting' || state === 'running';
 const starting = { state: 'starting', output: 'Preparing worker task…' };
 let bootId;
 
@@ -66,7 +68,7 @@ export function writeTaskFile(path, value) {
   }
 }
 
-function directory(path, create = false) {
+export function directory(path, create = false) {
   if (create) {
     try { mkdirSync(path, { mode: 0o700 }); }
     catch (error) { if (error.code !== 'EEXIST') throw error; }
@@ -101,8 +103,26 @@ function identity(pid) {
   }
 }
 
+function setupState(dir) {
+  try {
+    const { state, phase } = readTaskFile(join(dir, 'setup.json')) ?? {};
+    if (['running', 'done', 'failed', 'stopped', 'interrupted', 'skipped'].includes(state)
+      && (phase === undefined || phase === 'repo' || phase === 'project')) {
+      return phase ? { state, phase } : { state };
+    }
+  } catch { /* A malformed optional setup snapshot must not hide the task. */ }
+}
+
+export function markFinished(dir, task) {
+  delete task.finishing;
+  task.finished = true;
+  writeTaskFile(join(dir, 'task.json'), task);
+}
+
 export function snapshot(dir, task) {
   const { id, repo, base, branch, model, run } = task;
+  if (task.finishing && !lstatSync(join(dir, 'repo'), { throwIfNoEntry: false })) markFinished(dir, task);
+  const setup = setupState(dir);
   const runDir = join(dir, 'runs', run.key);
   directory(runDir);
   let progress = readTaskFile(join(runDir, 'progress.json')) ?? starting;
@@ -119,6 +139,7 @@ export function snapshot(dir, task) {
     }
   }
   return { id, repo, base, branch, model, runKey: run.key, state: progress.state, output: progress.output,
+    ...(task.finished ? { finished: true } : {}), ...(setup ? { setup } : {}),
     ...(progress.error ? { error: progress.error } : {}) };
 }
 
@@ -136,19 +157,28 @@ function firstTitle(dir, task) {
   } catch { /* A missing title must not hide a task. */ }
 }
 
+export function taskUpdatedAt(dir, task, session = lstatSync(join(dir, 'session.jsonl'), { throwIfNoEntry: false })) {
+  const runKey = task.run.key;
+  const progress = lstatSync(join(dir, 'runs', runKey, 'progress.json'), { throwIfNoEntry: false });
+  const updated = Math.max(session?.mtimeMs ?? 0, progress?.mtimeMs ?? 0)
+    || lstatSync(join(dir, 'task.json')).mtimeMs;
+  return new Date(updated).toISOString();
+}
+
+export function textTail(text, limit) {
+  const bytes = Buffer.from(text);
+  let start = Math.max(0, bytes.length - limit);
+  while ((bytes[start] & 0xc0) === 0x80) start++;
+  return bytes.toString('utf8', start);
+}
+
 function listItem(dir, task) {
   const item = snapshot(dir, task);
   const runKey = task.run.key;
   const session = lstatSync(join(dir, 'session.jsonl'), { throwIfNoEntry: false });
-  const progress = lstatSync(join(dir, 'runs', runKey, 'progress.json'), { throwIfNoEntry: false });
-  const updated = Math.max(session?.mtimeMs ?? 0, progress?.mtimeMs ?? 0)
-    || lstatSync(join(dir, 'task.json')).mtimeMs;
-  const output = Buffer.from(item.output ?? '');
-  let start = Math.max(0, output.length - 1024);
-  while ((output[start] & 0xc0) === 0x80) start++;
   const title = firstTitle(dir, task);
-  return { ...item, output: output.toString('utf8', start), ...(title ? { title } : {}),
-    updatedAt: new Date(updated).toISOString(), runKey, sessionBytes: session?.size ?? 0 };
+  return { ...item, output: textTail(item.output ?? '', 1024), ...(title ? { title } : {}),
+    updatedAt: taskUpdatedAt(dir, task, session), runKey, sessionBytes: session?.size ?? 0 };
 }
 
 function launch(root, dir, task, text, images, requestId) {
@@ -221,7 +251,9 @@ export async function tasks(root, req) {
       directory(dir, true);
       const existing = readTaskFile(join(dir, 'task.json'));
       if (existing) return snapshot(dir, existing);
-      return launch(root, dir, { id: taskId, repo, base, branch: selected, model, requests: [] }, text, req.images);
+      const { launchInProject } = await import('./projects.mjs');
+      return await launchInProject(root, repo, taskId, () =>
+        launch(root, dir, { id: taskId, repo, base, branch: selected, model, requests: [] }, text, req.images));
     }
 
     const task = directory(dir) && readTaskFile(join(dir, 'task.json'));
@@ -235,6 +267,7 @@ export async function tasks(root, req) {
       return snapshot(dir, task);
     }
 
+    if (current.finished) throw new TaskError(finishedMessage);
     const requestId = id(req.requestId, 'request ID');
     if (task.requests.includes(requestId)) return current;
     const text = prompt(req.prompt, req.images);

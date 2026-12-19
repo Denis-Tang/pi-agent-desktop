@@ -2,9 +2,12 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { finishedMessage } from './tasks.mjs';
+import { finishTask } from './projects.mjs';
 
 const messages = {
+  finished: finishedMessage,
   invalid_request: 'Invalid GitHub request.',
   checkout_failed: 'Could not clone the GitHub branch into a new directory.',
   wrong_checkout: 'The task repository or checked-out branch does not match.',
@@ -137,6 +140,42 @@ async function revision(dir, name) {
   return sha;
 }
 
+export async function contentTree(dir, head = 'HEAD') {
+  return scratch(async path => {
+    const index = join(path, 'index');
+    await git(dir, ['read-tree', head], { index });
+    await git(dir, ['add', '--all', '--', '.'], { index });
+    return (await git(dir, ['write-tree'], { index })).trim();
+  });
+}
+
+export async function finishBlocker(dir, task, checkout) {
+  requireThat((await lstat(join(dir, '.git'))).isDirectory(), 'wrong_checkout');
+  if (await git(dir, ['ls-files', '--unmerged'])) return 'dirty';
+  const head = await revision(dir, 'HEAD');
+  const tree = await contentTree(dir, head);
+  requireThat(oid(tree) && await revision(dir, 'HEAD') === head, 'stale_review');
+  // A staged entry can match HEAD for one path and the worktree for another.
+  // Intersect by path, ignoring deletions (no staged blob to lose).
+  const staged = async ref => (await git(dir, ['diff', '--cached', '--no-renames', '--name-only',
+    '--no-ext-diff', '--no-textconv', '--diff-filter=ACMTU', '-z', ref, '--'])).split('\0').filter(Boolean);
+  const changed = new Set(await staged(head));
+  if (changed.size && (await staged(tree)).some(path => changed.has(path))) return 'dirty';
+  const start = checkout === true ? await revision(dir, head + '^{tree}') : checkout?.startTree;
+  if (tree === start) return;
+  const saved = await readPublication(join(dir, '.git', 'pi-worker-publication.json'), source(task));
+  if (!saved) return 'unpushed';
+  if (saved.previous !== saved.commit || tree !== await revision(dir, saved.commit + '^{tree}')) return 'dirty';
+}
+
+/** The HEAD and full content tree a new checkout starts from (P3 finish rules). */
+export async function checkoutStart(dir) {
+  const head = await revision(dir, 'HEAD');
+  const tree = await contentTree(dir, head);
+  requireThat(oid(tree) && await revision(dir, 'HEAD') === head, 'stale_review');
+  return { head, tree };
+}
+
 async function snapshot(dir, spec, saved) {
   const head = await revision(dir, 'HEAD');
   const base = await revision(dir, `refs/remotes/origin/${target}`);
@@ -144,12 +183,7 @@ async function snapshot(dir, spec, saved) {
   const parent = (await git(dir, ['merge-base', base, head])).trim();
   requireThat(oid(parent) && !(await git(dir, ['ls-files', '--unmerged'])), 'git_failed');
   if (sourceTip) requireThat((await git(dir, ['merge-base', sourceTip, head])).trim() === sourceTip, 'branch_conflict');
-  const tree = await scratch(async path => {
-    const index = join(path, 'index');
-    await git(dir, ['read-tree', head], { index });
-    await git(dir, ['add', '--all', '--', '.'], { index });
-    return (await git(dir, ['write-tree'], { index })).trim();
-  });
+  const tree = await contentTree(dir, head);
   requireThat(oid(tree) && await revision(dir, 'HEAD') === head, 'stale_review');
   const diff = await git(dir, ['diff', '--binary', '--full-index', '--no-color', '--no-renames', '--no-textconv', '--no-ext-diff', '--submodule=short', parent, tree, '--']);
   const reviewId = createHash('sha256').update(JSON.stringify([dir, spec.repo, spec.base, spec.branch, base, sourceTip, head, tree, diff])).digest('hex');
@@ -279,6 +313,7 @@ async function publish(dir, spec, req, path, saved) {
 
 export async function github(dir, req, task) {
   try {
+    if (task?.finished && ['diff', 'pr', 'merge'].includes(req?.action)) throw new GitWorkerError('finished');
     const spec = source(task);
     requireThat(['diff', 'pr', 'prStatus', 'merge'].includes(req?.action), 'invalid_request');
     dir = await realpath(dir).catch(() => { throw new GitWorkerError('wrong_checkout'); });
@@ -308,6 +343,8 @@ export async function github(dir, req, task) {
     // GitHub enforces the expected head and branch rules on the merge itself.
     const merged = await gh('PUT', `${endpoint}/merge`, { sha: req.expectedHead }, 'merge_failed');
     requireThat(merged?.merged === true, 'merge_failed');
+    // The caller still holds this task's lock. Cleanup cannot undo a merge.
+    if (task.id) await finishTask(dirname(dir), task.id).catch(() => {});
     return { ...result, state: 'merged' };
   } catch (error) {
     if (error instanceof GitWorkerError) throw error;

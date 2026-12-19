@@ -45,6 +45,8 @@ const fixtureGit = `
     await writeFile(join(dir, '.pi', 'settings.json'), '{"defaultTools": []}');
     await writeFile(join(dir, '.pi', 'extensions', 'forbidden.js'), "throw new Error('EXTENSION_MUST_NOT_LOAD')");
   }
+  // P3: run.mjs records the tree a new checkout starts from.
+  export async function checkoutStart() { return { head: 'fixture-head', tree: 'fixture-tree' }; }
 `;
 
 async function fixture(t, provider) {
@@ -55,7 +57,7 @@ async function fixture(t, provider) {
   t.after(async () => { await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   await mkdir(modules);
   await mkdir(agentDir, { recursive: true });
-  await Promise.all(['tasks.mjs', 'run.mjs', 'deliver.mjs', 'events.mjs', 'chat.mjs']
+  await Promise.all(['tasks.mjs', 'run.mjs', 'deliver.mjs', 'events.mjs', 'chat.mjs', 'projects.mjs', 'project.mjs', 'history.mjs', 'environment.mjs']
     .map(name => copyFile(new URL(name, packageDir), join(modules, name))));
   await writeFile(join(modules, 'git.mjs'), fixtureGit);
   const paths = [new URL('node_modules/', packageDir), new URL('../node_modules/', packageDir)];
@@ -450,7 +452,7 @@ test('images reach the SDK, requests are scrubbed, new turns rotate logs and lis
   }
 });
 
-test('probe is 0.3.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
+test('probe is 0.4.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
   const home = await mkdtemp(join(tmpdir(), 'worker-main-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const id = randomUUID();
@@ -466,7 +468,7 @@ test('probe is 0.3.0 and main accepts a maximum-size image-only stdin request wi
     assert.equal(result.status, 0);
     return JSON.parse(result.stdout);
   };
-  assert.equal(rpc({ action: 'probe' }).version, '0.3.0');
+  assert.equal(rpc({ action: 'probe' }).version, '0.4.0');
   const image = { mimeType: 'image/png', data: Buffer.alloc(10 * 1024 * 1024).toString('base64') };
   const request = start(id, { prompt: '', images: [image, image] });
   assert.equal(rpc(request).id, id);

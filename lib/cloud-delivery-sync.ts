@@ -8,6 +8,7 @@ import {
   cloudRoot, deliveryDir, isUuid, MAX_LISTED_DELIVERIES, parseManifest, relativeDeliveryPath, sessionDir, transfersDir,
   type DeliveriesResponse, type DeliveryItem, type DeliveryManifest, type DeliveryView, type LocalItemState,
 } from "./cloud-delivery.ts";
+import { validSetupState, type WorkerSetupState } from "./worker-projects.ts";
 import type { WorkerTask } from "../components/worker-task-client";
 import type { readServers } from "./cloud-servers";
 import { WorkerFrameMismatch, workerReadStream, workerSSH } from "./worker-ssh.ts";
@@ -100,13 +101,21 @@ function summary(value: unknown): value is TaskSummary {
     && ["starting", "running", "completed", "failed", "stopped"].includes(state);
 }
 
-type ChatFields = { title?: string; serverUpdatedAt?: string; runKey?: string; sessionBytes?: number };
+type ChatFields = { finished?: boolean; setup?: WorkerSetupState; title?: string; serverUpdatedAt?: string; runKey?: string; sessionBytes?: number };
 
 function taskSummary(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const { title, updatedAt, runKey, sessionBytes, ...task } = value as Record<string, unknown>;
+  const { title, updatedAt, runKey, sessionBytes, finished, setup, ...task } = value as Record<string, unknown>;
   if (!summary(task)) return;
   const fields: ChatFields = {};
+  if (finished !== undefined) {
+    if (typeof finished !== "boolean") return;
+    fields.finished = finished;
+  }
+  if (setup !== undefined) {
+    if (!validSetupState(setup)) return;
+    fields.setup = setup;
+  }
   if (title !== undefined) {
     if (typeof title !== "string" || [...title].length > 200 || /[\r\n]/.test(title)) return;
     fields.title = title;
@@ -139,8 +148,8 @@ export async function rememberTasks(serverId: string, tasks: unknown) {
     if (task.runKey === undefined) {
       const previous = await json(path).catch(() => undefined);
       if (previous?.id === task.id) {
-        const { title, serverUpdatedAt, runKey, sessionBytes } = previous;
-        const merged = taskSummary({ title, ...(previous.state === task.state
+        const { title, serverUpdatedAt, runKey, sessionBytes, finished, setup } = previous;
+        const merged = taskSummary({ title, finished, setup, ...(previous.state === task.state
           ? { updatedAt: serverUpdatedAt, runKey, sessionBytes } : {}), ...task });
         if (merged) Object.assign(task, merged);
       }

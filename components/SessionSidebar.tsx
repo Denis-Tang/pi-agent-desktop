@@ -19,6 +19,7 @@ import {
 } from "@/lib/sidebar-subagent-expansion";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
 import { isCloudProjectHint } from "@/lib/cloud-workspace-hint";
+import { useWorkerProject, type ProjectWorker } from "./worker-task-text";
 import { isWorkerProjectCwdHint } from "@/lib/worker-chat";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
@@ -312,6 +313,7 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
 
 export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
   const { t } = useI18n();
+  const projects = useWorkerProject();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const isCloudWorkspaceHint = useMemo(() => {
     // A just-started task may not have its canonical project path yet.
@@ -1656,6 +1658,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
   });
 
   const renderProjectGroup = (group: ReturnType<typeof groupByProject>[number], archived = false) => {
+    const project: ProjectWorker | undefined = group.sessions[0]?.worker;
     const workerGroup = group.sessions.some(isWorkerRow);
     const cloudGroup = workerGroup || isCloudWorkspaceHint(group.projectRoot);
     // Archived projects open folded and unfold only for this visit.
@@ -1763,6 +1766,12 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
           </button>
           {/* Hover-only overlay at the row's trailing edge: it covers the tail of a
               long name instead of reserving width the rest of the time. */}
+          {project?.projectsCapable && <div className="sidebar-project-tree-row-actions" data-no-drag>
+            <button type="button" className="sidebar-project-tree-action" onClick={() => projects.open(project)}
+              aria-label={t("projects.new", { repo: project.repo })} title={t("projects.new", { repo: project.repo })}>
+              <AtelierIcon kind="plus" size={14} />
+            </button>
+          </div>}
           {!cloudGroup && <div className="sidebar-project-tree-row-actions" data-no-drag>
             {/* No new session in an archived project until it is restored. */}
             {!archived && (
@@ -2796,6 +2805,9 @@ function SessionItem({
     setTouchMode(window.matchMedia?.("(hover: none)").matches ?? false);
   }, []);
 
+  const projects = useWorkerProject();
+  const worker: ProjectWorker | undefined = session.worker;
+  const finished = worker && (worker.finished || projects.finished.has(session.id));
   const workerRow = isWorkerRow(session);
   const cloud = workerRow || isCloudProjectHint(session.cwd);
   const showActions = hovered || treeFocused || touchMode || menuOpen ? !workerRow : false;
@@ -2915,7 +2927,29 @@ function SessionItem({
     return shown;
   }, [archive, beginDeleteConfirmation, onContinueInProject, onFork, pin, session, locale, startRename, t]);
 
+  const toggleMenu = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (menuOpen) { setMenuOpen(false); return; }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const openDomMenu = () => {
+      const left = Math.max(8, Math.min(rect.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
+      setMenuPos({ top: rect.bottom + 4, left });
+      // The menu measures itself and flips above the row when the space below
+      // is too small, so the delete entry stays reachable.
+      setMenuAnchor({ top: rect.top, bottom: rect.bottom, right: rect.right });
+      setMenuOpen(true);
+    };
+    if (!finished && canUseNativeMenu()) {
+      void showNativeSessionMenu(menuPointBelow(e.currentTarget)).then((shown) => {
+        if (!shown) openDomMenu();
+      });
+      return;
+    }
+    openDomMenu();
+  }, [finished, menuOpen, showNativeSessionMenu]);
+
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (finished) { e.preventDefault(); return toggleMenu(e); }
     if (workerRow) return;
     const handled = !cloud && dispatchSessionRowContextMenu({
       id: session.id,
@@ -2939,28 +2973,7 @@ function SessionItem({
       e.stopPropagation();
       void showNativeSessionMenu({ x: e.clientX, y: e.clientY });
     }
-  }, [cloud, workerRow, onRenamed, session.cwd, session.id, session.name, session.path, session.transient, showNativeSessionMenu]);
-
-  const toggleMenu = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (menuOpen) { setMenuOpen(false); return; }
-    const rect = e.currentTarget.getBoundingClientRect();
-    const openDomMenu = () => {
-      const left = Math.max(8, Math.min(rect.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
-      setMenuPos({ top: rect.bottom + 4, left });
-      // The menu measures itself and flips above the row when the space below
-      // is too small, so the delete entry stays reachable.
-      setMenuAnchor({ top: rect.top, bottom: rect.bottom, right: rect.right });
-      setMenuOpen(true);
-    };
-    if (canUseNativeMenu()) {
-      void showNativeSessionMenu(menuPointBelow(e.currentTarget)).then((shown) => {
-        if (!shown) openDomMenu();
-      });
-      return;
-    }
-    openDomMenu();
-  }, [menuOpen, showNativeSessionMenu]);
+  }, [finished, toggleMenu, cloud, workerRow, onRenamed, session.cwd, session.id, session.name, session.path, session.transient, showNativeSessionMenu]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -2992,7 +3005,7 @@ function SessionItem({
   return (
     <div
       ref={rowRef}
-      className={`session-item${isSelected ? " is-selected" : ""}${isRunning ? " is-running" : ""}${isUnread ? " is-unread" : ""}`}
+      className={`session-item${isSelected ? " is-selected" : ""}${finished ? " is-finished" : ""}${isRunning ? " is-running" : ""}${isUnread ? " is-unread" : ""}`}
       data-sidebar-tree-row
       tabIndex={0}
       role="treeitem"
@@ -3109,6 +3122,7 @@ function SessionItem({
           >
             {title}
           </span>
+          {finished && <span className="worker-session-badge">{t("projects.finished")}</span>}
           {session.worker?.offline && <span className="worker-session-badge">{t("worker.offline")}</span>}
           {session.worker?.workerOutdated && <span className="worker-session-badge">{t("worker.outdated")}</span>}
           {pin?.pinned && (
@@ -3153,17 +3167,17 @@ function SessionItem({
               <span
                 className="session-item-time"
                 title={formatRelativeTime(session.modified, locale)}
-                aria-hidden={showActions || undefined}
+                aria-hidden={finished || showActions || undefined}
                 style={{
                   fontSize: "var(--fs-micro)", lineHeight: 1, color: "var(--text-dim)",
                   whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums",
                   paddingRight: 2,
-                  visibility: showActions ? "hidden" : undefined,
+                  visibility: finished || showActions ? "hidden" : undefined,
                 }}
               >
                 {formatCompactRelativeTime(session.modified, locale)}
               </span>
-              {showActions ? (
+              {finished || showActions ? (
                 <button
                   ref={menuButtonRef}
                   onClick={toggleMenu}
@@ -3195,6 +3209,10 @@ function SessionItem({
                 display: "flex", flexDirection: "column", gap: 1,
               }}
             >
+              {finished ? <button role="menuitem" className="worker-resume-item"
+                onClick={() => { setMenuOpen(false); projects.open(worker, true); }}>
+                {t("projects.resume")}
+              </button> : <>
               <button
                 role="menuitem"
                 onClick={() => { setMenuOpen(false); startRename(); }}
@@ -3308,6 +3326,7 @@ function SessionItem({
                   </div>
                 )}
               </div>
+              </>}
             </div>,
             document.body,
           )}

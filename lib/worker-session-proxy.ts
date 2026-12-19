@@ -46,13 +46,13 @@ class ProxySession implements WorkerSessionProxy {
   constructor(ref: WorkerSessionRef) {
     this.ref = ref;
     const row = workerRow(ref);
-    this.active = activeWorkerState(row?.state);
+    this.active = !row?.finished && activeWorkerState(row?.state);
     this.expected = row?.runKey;
     watchWorkerTask(ref, {
       tracking: () => !!this.connection || !!this.retry || this.admitting,
       update: next => {
-        if (this.admitting) return;
-        const running = activeWorkerState(next.state);
+        if (this.admitting && !next.finished) return;
+        const running = !next.finished && activeWorkerState(next.state);
         if (running === this.active && next.runKey === this.expected) return;
         this.close();
         this.active = running;
@@ -270,7 +270,7 @@ class ProxySession implements WorkerSessionProxy {
     // The Worker decides whether its task is still running (it refuses a send
     // while a run is active). Our `active` can lag: a turn nobody followed, or an
     // end frame still syncing the mirror. Found on the real phone, 2026-12-18.
-    if (this.admitting || row?.workerOutdated || command.streamingBehavior !== undefined ||
+    if (this.admitting || row?.finished || row?.workerOutdated || command.streamingBehavior !== undefined ||
       typeof message !== "string" || Buffer.byteLength(message) > 256 * 1024 || !validSendImages(images)
       || (!message.trim() && !(Array.isArray(images) && images.length))) throw rejected();
 
@@ -282,7 +282,7 @@ class ProxySession implements WorkerSessionProxy {
       const req = { action: "send", id: this.ref.taskId, prompt: message, images, requestId };
       const result = await workerSSH(server.sshHost, req).catch(() => workerSSH(server.sshHost, req))
         .catch(() => { throw Error("Worker submission unconfirmed"); });
-      if (result.id !== req.id) throw rejected();
+      if (result.id !== req.id || workerRow(this.ref)?.finished) throw rejected();
       // Accepted, so the previous run is over. Drop a follow still on it: its
       // late end frame must not settle the run that starts now.
       this.close();

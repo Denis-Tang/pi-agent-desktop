@@ -327,3 +327,42 @@ test('a failed PR response is sanitized; retry recovers the immutable pushed com
   assert.equal(pr.head, first);
   assert.equal(remote.gitCalls.filter(call => call.verb === 'push').length, 1);
 });
+
+for (const afterPush of ['finish', 'merge', 'edit then merge']) {
+  test('legacy full clone: confirmed publication then ' + afterPush, async t => {
+    const { root } = await fixture(t);
+    const { randomUUID } = await import('node:crypto');
+    const { mkdir } = await import('node:fs/promises');
+    const { readTaskFile, writeTaskFile } = await import('./tasks.mjs');
+    const { projects } = await import('./projects.mjs');
+    const id = randomUUID(), key = randomUUID();
+    const folder = join(root, 'tasks', id), dir = join(folder, 'repo');
+    const run = join(folder, 'runs', key);
+    await mkdir(run, { recursive: true });
+    const task = { ...await checkout(dir, fromMain), id, run: { key } };
+    writeTaskFile(join(folder, 'task.json'), task);
+    writeTaskFile(join(folder, 'checkout.json'), true);
+    writeTaskFile(join(run, 'progress.json'), { state: 'completed' });
+    await writeFile(join(dir, 'tracked'), 'A\n');
+    const pr = await publish(dir, task, await diff(dir, task), { branch: 'topic' });
+    const finish = () => projects(root, { action: 'finish', id });
+    if (afterPush === 'finish') {
+      const path = join(dir, '.git', 'pi-worker-publication.json');
+      const saved = readTaskFile(path);
+      writeTaskFile(path, { ...saved, previous: null });
+      assert.deepEqual(await finish(), { id, blocked: 'dirty' });
+      writeTaskFile(path, saved);
+      assert.deepEqual(await finish(), { id, finished: true });
+    } else {
+      if (afterPush === 'edit then merge') await writeFile(join(dir, 'tracked'), 'B\n');
+      assert.deepEqual(await merge(dir, task, pr), { ...pr, state: 'merged' });
+    }
+    if (afterPush === 'edit then merge') {
+      assert.deepEqual(await finish(), { id, blocked: 'dirty' });
+      assert.equal(await readFile(join(dir, 'tracked'), 'utf8'), 'B\n');
+    } else {
+      assert.equal(readTaskFile(join(folder, 'task.json')).finished, true);
+      await assert.rejects(readFile(join(dir, 'tracked')), { code: 'ENOENT' });
+    }
+  });
+}
