@@ -17,6 +17,7 @@ use std::os::windows::process::CommandExt as _;
 
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 
+mod desktop_debug;
 mod logging;
 mod native_prefs;
 mod shell;
@@ -1769,6 +1770,7 @@ pub fn run() {
             app_ready,
             window_painted,
             set_ui_theme,
+            desktop_debug::desktop_debug_enabled,
             clear_app_cache
         ])
         .setup(move |app| {
@@ -1831,6 +1833,8 @@ pub fn run() {
             // last successful launch (fixes WebKitGTK loading stale hashed
             // Next.js assets after an upgrade).
             reconcile_webview_cache_for_version(app.handle());
+            #[cfg(windows)]
+            desktop_debug::initialize(app.handle());
             let window = build_window(app.handle(), url)?;
             // Safety net: whatever the page does, the hidden window appears.
             schedule_reveal_deadline(app.handle());

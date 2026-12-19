@@ -38,6 +38,14 @@ tauri-plugin-single-instance = "2"
 # Same versions wry already pulls in.
 webview2-com = "0.39"
 windows-core = "0.62"
+# Desktop debug pipe, SID-only ACL, WebView2 memory stream and PNG transport.
+# Use the same versions already resolved for Tauri and WebView2.
+base64 = "0.22"
+tokio = { version = "1", features = ["net", "io-util", "time", "sync"] }
+windows = { version = "0.62", features = [
+    "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_WindowsProgramming",
+    "Win32_System_Com", "Win32_UI_Shell",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # NSVisualEffectView behind the (transparent) webview: the sidebar material.

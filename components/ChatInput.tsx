@@ -668,6 +668,7 @@ function ModelNoticeBanner({ tone, title, body, action, onClose, dismissLabel }:
   const color = tone === "error" ? "239,68,68" : "234,179,8";
   return (
     <div
+      data-banner={`model-${tone}`}
       role="alert"
       style={{
         display: "flex",
@@ -2511,7 +2512,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         )}
         {/* Retry banner */}
         {retryInfo && (
-          <div style={{
+          <div data-banner="retry" style={{
             marginBottom: 8, padding: "5px 10px",
             background: "rgba(234,179,8,0.08)", border: "var(--hairline) solid rgba(234,179,8,0.25)",
             borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "rgba(180,130,0,0.9)",
@@ -2531,7 +2532,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
         {branchSummaryPending && (
-          <div role="status" style={{
+          <div data-banner="branch-summary" role="status" style={{
             marginBottom: 8, padding: "5px 10px",
             background: "var(--bg-hover)", border: "var(--hairline) solid var(--border)",
             borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "var(--text-muted)",
@@ -2551,7 +2552,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
         {compactResultText && (
-          <div style={{
+          <div data-banner="compact-result" style={{
             marginBottom: 8, padding: "5px 10px",
             background: "rgba(16,185,129,0.08)", border: "var(--hairline) solid rgba(16,185,129,0.24)",
             borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "rgba(5,150,105,0.95)",
@@ -2562,7 +2563,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
         {compactNotice && (
-          <div role="status" style={{
+          <div data-banner="compact-notice" role="status" style={{
             marginBottom: 8, padding: "5px 10px",
             background: "var(--bg-panel)", border: "var(--hairline) solid var(--border)",
             borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "var(--text-muted)",
@@ -2574,6 +2575,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         )}
         {compactError && (
           <div
+            data-banner="compact-error"
             role="alert"
             style={{
               marginBottom: 8,

@@ -20,6 +20,39 @@ Fork-owned notes moved out of `AGENTS.md` to keep it short. The upstream doc on 
 - `lib/workspace-state.ts` restores the last session/cwd/file tabs on cold start. URL params always win over the persisted workspace.
 - `useDesktopConnection` polls `/api/home` only in Tauri to drive the offline banner. Its cleanup must stop in-flight probes from rescheduling, otherwise an unmount leaves a timer nobody owns and it pings forever.
 
+## Local window inspection on Windows
+
+Open Settings › General › Desktop and enable “Allow local agents to take screenshots and read UI state”.
+The main WebView reads and changes this preference via `desktop_debug_enabled`. Rust uses the existing
+`ui-prefs.json` so a change of port does not reset consent. Packaged builds use `desktopDebug` (off
+by default). `tauri dev` uses `desktopDebugDev` (on by default). Switching off aborts the listener and
+its current exchange. No browser route or network listener is involved.
+
+- `node scripts/desktop-debug.mjs state` prints `{ui, window}`. The fixed WebView2 script
+  `window.__piDebugState?.()` returns language, resolved theme, view, session ID and kind, open
+  overlays, banner types, panel flags and viewport size in CSS pixels. Identifiers come from a fixed
+  list in `lib/desktop-debug-state.ts`. Dynamic labels, message text, file contents and form values
+  stay out. Rust adds the physical client size, OS scale factor, WebView zoom, minimized and visible flags.
+- `node scripts/desktop-debug.mjs capture window.png` writes the PNG locally. Only the client sees the
+  path. `CapturePreview` returns the main WebView surface including DOM menus and dialogs. Native OS
+  dialogs, other windows and desktop occlusion are outside that surface. Restore a hidden or minimized
+  window before judging its appearance. The response contains `base64`, `width` and `height` from the PNG.
+  **The pixels can contain anything visible**, including private messages and secrets.
+
+The pipe `\\.\pipe\pi-agent-desktop-debug-<hash>` uses the eight hex digits of FNV-1a over the
+UTF-8 Windows username for discovery. Each instance rejects remote clients and has the protected
+DACL `D:P(A;;GA;;;<current-user-SID>)` built from the process identity. **Any local program running
+as this user can make requests** while access is on. A sandbox can still block pipe access.
+One connection takes one UTF-8 JSON line (128 bytes including LF) and returns one JSON line.
+Only `{"cmd":"capture"}` and `{"cmd":"state"}` are accepted. Extra fields, arbitrary scripts,
+window selection, DevTools and input control are unavailable. The app resolves the main window
+for each request so renderer recovery can replace it. On other platforms the CLI returns
+`{"error":"unsupported"}` and the switch is hidden.
+
+For offline Rust checks in an unstaged worktree, run from `src-tauri` in PowerShell with
+`$env:TAURI_CONFIG = Get-Content -Raw tauri.dev.conf.json` then `cargo test --offline --locked`.
+This omits packaging resources. It does not launch or exercise a live WebView.
+
 ## What must not be inside a package
 - A staged payload carries no `.pi/`, no `Bearer ak_`, no armoured private key and no `src-tauri/target` leftover. `outputFileTracingExcludes` is inert on Windows (Next joins the drive path before picomatch), so the defence that holds is in `scripts/prepare-desktop.mjs`: it clears build output before tracing, prunes the traced `.pi/`, and runs the throwing scan of `scripts/packaged-payload.mjs` twice (traced standalone, then `src-tauri/resources`). `npm run desktop:check-payload [--root <dir>]` re-runs it on a built tree.
 - `desktop:prepare` deletes `src-tauri/resources/{server,node}`, the helper `.app` and `target/<profile>/{resources,bundle}` / `target/nsis`, so **locally built dmg/deb/NSIS installers are removed**; the cargo cache stays.

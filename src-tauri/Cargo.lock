@@ -2827,6 +2827,7 @@ dependencies = [
 name = "pi-agent-desktop"
 version = "1.0.10"
 dependencies = [
+ "base64 0.22.1",
  "dunce",
  "getrandom 0.3.4",
  "ksni",
@@ -2845,8 +2846,10 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tokio",
  "webview2-com",
  "window-vibrancy",
+ "windows 0.62.2",
  "windows-core 0.62.2",
 ]
 

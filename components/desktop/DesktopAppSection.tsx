@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { APP_PREF_KEYS, getPrefBool, setPrefBool } from "@/lib/app-prefs";
 import {
   clearAppCacheNative,
+  desktopDebugEnabledNative,
   isAutostartEnabledNative,
   openLogDirNative,
   quitAppNative,
@@ -22,6 +23,52 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function DesktopDebugOption() {
+  const { t } = useI18n();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    desktopDebugEnabledNative()
+      .then((value) => { if (!cancelled) setEnabled(value); })
+      .catch(() => { if (!cancelled) setError(true); });
+    return () => { cancelled = true; };
+  }, []);
+
+  async function change(next: boolean) {
+    setBusy(true);
+    setError(false);
+    try {
+      setEnabled(await desktopDebugEnabledNative(next));
+    } catch {
+      setError(true);
+      // Turning access off stops the listener even if the preference write fails.
+      setEnabled(await desktopDebugEnabledNative().catch(() => null));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="settings-option">
+      <span className="settings-option-text">
+        <span className="settings-option-title">{t("appSettings.desktopDebug")}</span>
+        <span className="settings-option-hint" role="status">
+          {error ? t("appSettings.desktopDebugError") : t("appSettings.desktopDebugHint")}
+        </span>
+      </span>
+      <ConfigSwitch
+        checked={enabled === true}
+        disabled={busy || enabled === null}
+        label={t("appSettings.desktopDebug")}
+        onChange={(next) => void change(next)}
+      />
+    </div>
+  );
+}
+
 /**
  * Window, tray and notification behaviour for the packaged desktop app.
  *
@@ -33,7 +80,7 @@ function formatBytes(bytes: number): string {
  */
 export function DesktopAppSection() {
   const { t } = useI18n();
-  const { isDesktop } = useDesktopChrome();
+  const { isDesktop, platform } = useDesktopChrome();
   const [closeQuits, setCloseQuits] = useState(() => getPrefBool(APP_PREF_KEYS.closeQuits, false));
   const [notifyOnComplete, setNotifyOnComplete] = useState(
     () => getPrefBool(APP_PREF_KEYS.notifyOnComplete, true),
@@ -126,6 +173,7 @@ export function DesktopAppSection() {
             }}
           />
         </div>
+        {platform === "windows" && <DesktopDebugOption />}
         <div className="settings-option">
           <span className="settings-option-text">
             <span className="settings-option-title">{t("appSettings.clearCache")}</span>

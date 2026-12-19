@@ -59,6 +59,11 @@ description = "Allows the UI to persist light/dark theme for the next cold start
 commands.allow = ["set_ui_theme"]
 
 [[permission]]
+identifier = "allow-desktop-debug-enabled"
+description = "Allows the main WebView to read or change local desktop debug access."
+commands.allow = ["desktop_debug_enabled"]
+
+[[permission]]
 identifier = "allow-get-desktop-api-token"
 description = "Allows the trusted desktop WebView to authorize native-dialog filesystem requests."
 commands.allow = ["get_desktop_api_token"]

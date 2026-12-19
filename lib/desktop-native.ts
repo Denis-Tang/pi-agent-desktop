@@ -387,6 +387,13 @@ export async function setCloseQuitsNative(quit: boolean): Promise<void> {
   await invoke("set_close_quits", { quit });
 }
 
+/** Omit enabled to read the current state of the Windows debug pipe. */
+export async function desktopDebugEnabledNative(enabled?: boolean): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("desktop_debug_enabled", { enabled: enabled ?? null });
+}
+
 /** Whether the OS currently launches Pi Agent at login (false in a browser). */
 export async function isAutostartEnabledNative(): Promise<boolean> {
   if (!isTauriDesktop()) return false;

@@ -131,7 +131,7 @@ fn normalize_theme(theme: &str) -> Option<&'static str> {
     }
 }
 
-fn read_ui_prefs(app: &AppHandle) -> serde_json::Value {
+pub(crate) fn read_ui_prefs(app: &AppHandle) -> serde_json::Value {
     let Ok(path) = ui_prefs_path(app) else {
         return serde_json::json!({});
     };
@@ -141,7 +141,7 @@ fn read_ui_prefs(app: &AppHandle) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
-fn write_ui_prefs(app: &AppHandle, prefs: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn write_ui_prefs(app: &AppHandle, prefs: &serde_json::Value) -> Result<(), String> {
     let path = ui_prefs_path(app)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;

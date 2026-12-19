@@ -51,6 +51,7 @@ import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useDesktopConnection } from "@/lib/desktop-connection";
 import { isTauriDesktop, setCloseQuitsNative } from "@/lib/desktop-native";
+import { registerDesktopDebugState } from "@/lib/desktop-debug-state";
 import { canUseNativeMenu, menuPointBelow, showNativeMenu } from "@/lib/desktop-menu";
 import { useNativeContextMenu } from "@/hooks/useNativeContextMenu";
 import { DomContextMenuHost } from "./DomContextMenuHost";
@@ -162,12 +163,12 @@ export function AppShell() {
     desktopMode ? getPrefJson<PersistedWorkspace>(APP_PREF_KEYS.workspace) : null
   ));
   const [initialNavigation, setInitialNavigation] = useState(() => resolveInitialNavigation(searchParams, persistedWorkspace));
-  // Subscribed for its side effects only: this hook installs the shared theme
+  // Report the resolved theme. This hook also installs the shared theme
   // store's listener for the app's lifetime, so an "auto" preference keeps
   // following OS scheme changes and the resolved palette keeps being mirrored
   // into the desktop config while the settings dialog is closed. The sidebar's
   // sun/moon toggle was removed — theme selection lives in Settings → General.
-  useTheme();
+  const { theme } = useTheme();
   useFonts();
   const { locale, t: translate } = useI18n();
   const isMobile = useIsMobile();
@@ -2061,6 +2062,20 @@ export function AppShell() {
     activeNewSessionDraftKeyRef.current = newSessionDraftKey;
   }, [newSessionDraftKey]);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
+  useEffect(() => {
+    if (desktopChrome.platform !== "windows") return;
+    return registerDesktopDebugState(window, {
+      language: locale,
+      theme,
+      view: settingsSection ? "settings" : workspaceView ?? (selectedSessionId ? "session" : "new-session"),
+      sessionId: selectedSessionId,
+      sessionType: !selectedSessionId ? null : isWorker ? "worker" : isChatWorkspaceActive ? "chat" : "project",
+      topPanel: topPanelPos ? activeTopPanel : null,
+      sidebarOpen,
+      rightPanelOpen,
+    });
+  }, [desktopChrome.platform, locale, theme, settingsSection, workspaceView, selectedSessionId,
+    isWorker, isChatWorkspaceActive, topPanelPos, activeTopPanel, sidebarOpen, rightPanelOpen]);
   const projectTrustCwd = isChatWorkspaceActive || isRemoteTask
     ? null
     : selectedSession?.cwd ?? effectiveNewSessionCwd;
@@ -2294,6 +2309,7 @@ export function AppShell() {
           lineHeight: 1.35,
           textAlign: "left",
         }}
+        data-banner="restricted"
         data-mobile-trust-banner={mobileBanner ? "true" : undefined}
       >
         <AtelierIcon kind="shield" size={13} style={{ flexShrink: 0 }} />
@@ -2423,6 +2439,7 @@ export function AppShell() {
     >
       {connectionState === "offline" && (
         <div
+          data-banner="offline"
           role="alert"
           style={{
             display: "flex",
@@ -2541,6 +2558,7 @@ export function AppShell() {
           </div>
           {showChat && !pageOpen && projectTrust?.requiresTrust && !projectTrust.trusted && (
             <button
+              data-banner="restricted"
               type="button"
               onClick={() => {
                 setProjectTrustError(null);

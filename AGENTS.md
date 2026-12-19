@@ -16,6 +16,12 @@ The end-to-end gate for the session runtime and event stream is `e2e/send-reply.
 
 ## Local environment traps
 
+- **界面验收：用 `scripts/desktop-debug.mjs` 看真实窗口**。Windows 上先打开待验收的
+  Pi 桌面端，保留要看的菜单或弹窗。在「设置 › 常规」开启「允许本机 Agent 截图和读取界面状态」
+  （安装版默认关闭，`tauri dev` 默认开启）。运行 `node scripts/desktop-debug.mjs state`
+  核对语言、主题、视图及窗口状态，再用 `node scripts/desktop-debug.mjs capture window.png`
+  保存主窗口 WebView 的画面。两次调用各取当时状态。系统对话框不在图中，截图可能包含敏感信息，
+  不要提交。验收后按需关闭。详见 [桌面安全边界](docs/agents/fork-desktop.md#local-window-inspection-on-windows)。
 - **This checkout is a mirror of `origin/main`, not where work lands.** Changes
   are made in `.claude/worktrees/*` (or any branch), pushed, and merged on
   GitHub, so `main` here only moves when something pulls it — it is almost
