@@ -9,7 +9,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { prepareEnvironment } from './environment.mjs';
+import { prepareEnvironment, PROJECT_TOOLS_NOTE, projectToolsNote } from './environment.mjs';
 import { checkoutStart } from './git.mjs';
 import { projectDir, projectEnvironment, projectPath, SETUP_LOG_TAIL_BYTES } from './project.mjs';
 import { run } from './run.mjs';
@@ -114,6 +114,7 @@ for (const part of ['', 'cache', 'tools/cargo/bin']) test('reject linked environ
   assert.equal(f.state().state, 'failed');
   assert.equal(turn.env.PI_PROJECT_ENV, undefined);
   assert.equal(turn.env.PATH, process.env.PATH);
+  assert.equal(projectToolsNote(turn.env), '');
 });
 
 for (const kind of ['directory', 'link', 'parent', 'hardlink', 'json', 'install']) test('reject repository input: ' + kind, async t => {
@@ -189,14 +190,18 @@ test('stop prevents SDK startup, next turn retries before faux model and guards 
   assert.equal(text(join(first.dir, 'events.jsonl')), '');
   f.install('echo complete > ready');
   const next = f.turn();
-  let ready;
-  faux.setResponses([() => {
+  let ready, systemPrompt;
+  faux.setResponses([context => {
     ready = text(join(f.cwd, 'ready'));
+    systemPrompt = JSON.stringify(context.messages.filter(message => message.role === 'system'));
     return fauxAssistantMessage(['echo "$PI_PROJECT_ENV|$HOME"', 'cat ../../projects/o/r/project.json', 'ls ../../locks/']
       .map(command => fauxToolCall('bash', { command })), { stopReason: 'toolUse' });
   }, () => fauxAssistantMessage('finished')]);
   assert.equal((await send(next)).state, 'completed');
   assert.equal(ready, 'complete\n');
+  // The agent is told that global installs land in the persistent project environment.
+  assert.ok(systemPrompt.includes(JSON.stringify(PROJECT_TOOLS_NOTE).slice(1, -1)), systemPrompt);
+  assert.match(systemPrompt, /make repository changes only in this checkout/);
   assert.equal(f.state().state, 'done');
   const messages = text(join(f.taskDir, 'session.jsonl')).trim().split('\n').map(JSON.parse)
     .filter(row => row.message?.role === 'toolResult').map(row => row.message.content[0].text);

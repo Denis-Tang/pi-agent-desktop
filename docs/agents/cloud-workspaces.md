@@ -328,6 +328,8 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
 - **每轮运行的工具环境**（包括准备脚本）= 现有的 `commandEnvironment()` 加上 `projectEnvironment(<项目>/environment)`；PATH 前面加上 `projectPath()`。
   - **HOME 仍然是每轮的临时目录**；授权文件和 GitHub 凭据永远不进入工具环境。
   - 第一次使用时创建目录，权限 0700。创建、读取、清理时，遇到符号链接或指向目录之外的路径一律拒绝。
+  - **告诉模型**：项目环境生效时，系统提示在 `policy` 之后追加 `PROJECT_TOOLS_NOTE`（`worker/environment.mjs`），说明全局安装（`npm i -g`、`pip install --user`、`uv tool install`、`cargo install`、`go install`）会进入项目环境、后续会话复用、不改仓库。`policy` 的第一句是「仓库改动只在这个 checkout 里做」。2026-12-19 真机验收时，旧措辞「只在这个 checkout 里工作」让模型以"装到 checkout 外面"为由拒绝了 `npm i -g`。
+  - `npm ci` 每个新 checkout 都要把全部包重新解压到 `node_modules`。真机上这个仓库（853 个包）冷、热两次都是 45 秒，所以"缓存热了，准备就快"不成立。推断（未单独测量）：瓶颈在解压和写盘，缓存只省下了下载。要提速，得让多个会话共享已解压的依赖（pnpm 的硬链接存储，或者按 lockfile 复用 `node_modules`），这是后续的设计题。
 - **不设 `RUSTUP_HOME`**，以免把已安装的工具链藏起来。
 - **Node 使用系统自带的**（`npm_config_prefix` 和 nvm 不兼容，P3 不支持 nvm）。
 - **Python 命令行工具推荐用 `uv tool install`**：Debian 遵循 PEP 668，会拒绝 `pip install --user`。

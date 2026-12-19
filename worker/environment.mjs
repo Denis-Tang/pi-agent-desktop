@@ -5,6 +5,22 @@ import { projectDir, projectEnvironment, projectPath, REPO_ENVIRONMENT_FILE, rep
   SETUP_LOG_TAIL_BYTES, SETUP_TIMEOUT_MS, validSetupScript } from './project.mjs';
 import { readTaskFile, writeTaskFile } from './tasks.mjs';
 
+/**
+ * Appended to the agent's system prompt when the project environment is active.
+ * Without it the "work in this checkout" policy reads as a ban on global
+ * installs, and the model refuses exactly the tools P3 keeps (device run
+ * 2026-12-19: `npm i -g` declined as "outside the checkout").
+ */
+export const PROJECT_TOOLS_NOTE = 'This checkout belongs to a persistent cloud project. Developer tools and package caches '
+  + 'live in its project environment ($PI_PROJECT_ENV), which later sessions of this project reuse. Global installs '
+  + '(npm i -g, pip install --user, uv tool install, cargo install, go install) already go there and stay on PATH, '
+  + 'so installing tools that way is allowed and does not change the repository.';
+
+/** The system-prompt note for this turn's tool environment ('' without a project environment). */
+export function projectToolsNote(env) {
+  return env?.PI_PROJECT_ENV ? PROJECT_TOOLS_NOTE : '';
+}
+
 function requireSafe(ok) {
   if (!ok) throw new Error('Invalid environment setup.');
 }

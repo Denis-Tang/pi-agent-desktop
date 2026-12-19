@@ -4,9 +4,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DELIVER_TOOL_NAME, createDelivery, credentialPath, discoverOutputs, resolveDeclared } from './deliver.mjs';
 import { readTaskFile, writeTaskFile } from './tasks.mjs';
 import { createEventLog } from './events.mjs';
-import { prepareEnvironment } from './environment.mjs';
+import { prepareEnvironment, projectToolsNote } from './environment.mjs';
 
-const policy = `Work locally in this checkout only. Never push, create or update a pull request, or merge through shell commands, scripts or HTTP. Only the separate, user-authorized Worker RPC may publish or merge changes. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
+const policy = `Work locally: make repository changes only in this checkout. Never push, create or update a pull request, or merge through shell commands, scripts or HTTP. Only the separate, user-authorized Worker RPC may publish or merge changes. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
 const publishing = /\b(?:(?:gh|hub)(?:\.exe)?|git-(?:send-pack|credential[\w-]*))\b|\bgit(?:\.exe)?\b[^;&|\n]*\b(?:push|send-pack|request-pull|merge|pull|credential[\w-]*)\b|\bapi\.github\.com\b/i;
 const outputLimit = 24 * 1024;
 const tail = (text) => text.slice(-outputLimit);
@@ -233,7 +233,7 @@ export async function run(root, id, key) {
       getAgentsFiles: () => ({ agentsFiles: [] }),
       getSystemPrompt: () => undefined,
       getSystemPromptSource: () => undefined,
-      getAppendSystemPrompt: () => [policy],
+      getAppendSystemPrompt: () => [policy, projectToolsNote(toolEnv)].filter(Boolean),
       getAppendSystemPromptSources: () => [],
       extendResources() {},
       async reload() {},
