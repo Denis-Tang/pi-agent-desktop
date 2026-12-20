@@ -1892,6 +1892,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const runId = promptRunIdRef.current;
           if (!sid) break;
           loadSession(sid);
+          // Worker state is carried by follow, not the local model/extension endpoint.
+          if (parseWorkerSessionId(sid)) break;
           fetch(`/api/agent/${encodeURIComponent(sid)}`)
             .then((r) => r.json())
             .then((d: { state?: AgentStateResponse }) => {

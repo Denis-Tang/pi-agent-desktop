@@ -101,7 +101,9 @@ try {
       if (pathname === `/api/sessions/${id}`) {
         if (readConflict) return route.fulfill({ status: 409, json: { code: readConflict, error: "Unsupported" } });
         const history = persisted ? [...messages, live] : messages;
-        return reply({ sessionId: id, info, worker, offline, tree: [], leafId: null, totalActiveMs: 0,
+        // The transcript may still describe the previous running state after
+        // the live channel and sidebar report completion. Stop must still unlock.
+        return reply({ sessionId: id, info, worker: { ...worker, state: "running" }, offline, tree: [], leafId: null, totalActiveMs: 0,
           context: { messages: history, entryIds: history.map((_, i) => String(i)), hasMore: false, oldestEntryId: null, model: null } });
       }
       const state = { isStreaming: running, isRunning: running, isPromptRunning: running };
@@ -245,7 +247,7 @@ try {
         reject = false;
         await page.goto(base + "/?cwd=D%3A%2Fproject");
         const bar = page.locator(".composer-location-bar");
-        const local = page.locator(".composer-workspace-shell textarea");
+        const local = page.locator(".chat-composer textarea");
         const projectMenu = page.getByRole("menu", { name: "项目", exact: true });
         await local.fill("项目草稿");
         await bar.getByRole("button", { name: "项目: project" }).click();
@@ -261,11 +263,12 @@ try {
         assert.equal(await local.inputValue(), "项目草稿");
         await bar.getByRole("button", { name: "工作位置: 本机" }).click();
         const menu = page.getByRole("menu", { name: "工作位置" });
-        const remote = menu.getByRole("menuitemradio", { name: /^远程/ });
+        const remote = menu.locator('[role="menuitemradio"][title="工作室"]');
         await remote.click({ trial: true });
-        assert.deepEqual(await menu.locator("button").allTextContents(), ["本机在这台电脑上运行", "远程在服务器上运行"]);
+        assert.equal(await menu.getByRole("menuitemradio").count(), 2);
+        assert.match(await remote.innerText(), /网络服务器/);
         await remote.click();
-        await bar.getByRole("button", { name: "项目: 选择仓库" }).click();
+        await bar.getByRole("button", { name: "项目: 不选项目" }).click();
         await page.getByRole("menuitem", { name: "GitHub 仓库" }).click();
         await page.getByRole("searchbox", { name: /搜索 GitHub/ }).fill("studio/new");
         await page.getByRole("menuitemradio", { name: "studio/new" }).click();
