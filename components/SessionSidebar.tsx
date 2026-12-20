@@ -1784,7 +1784,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     const workerGroup = Boolean(saved) || group.sessions.some(isWorkerRow);
     const cloudGroup = workerGroup || isCloudWorkspaceHint(group.projectRoot);
     const remote = saved ?? (project && !isScratchRepo(project.repo) ? project : undefined);
-    const openRemote = remote && onNewRemoteSession ? () => {
+    const openRemote = remote && onNewRemoteSession && (saved || project?.projectsCapable) ? () => {
       const server = remoteCatalog?.servers.find((item) => item.id === remote.serverId)
         ?? { id: remote.serverId, name: project?.serverName ?? saved?.name ?? remote.serverId, sshHost: "", enabled: false };
       onNewRemoteSession({ server, repo: remote.repo, branch: "" });
@@ -1916,7 +1916,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
               long name instead of reserving width the rest of the time. */}
           {!archived && openRemote && <div className="sidebar-project-tree-row-actions" data-no-drag>
             <button type="button" className="sidebar-project-tree-action" onClick={openRemote}
-              aria-label={t("sidebar.newSessionTitle", { path: displayName })} title={t("sidebar.newSessionTitle", { path: displayName })}>
+              aria-label={t("projects.new", { repo: displayName })} title={t("projects.new", { repo: displayName })}>
               <AtelierIcon kind="plus" size={14} />
             </button>
           </div>}
