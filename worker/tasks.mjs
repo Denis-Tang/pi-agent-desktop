@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validSendImages } from './chat.mjs';
+import { openWorkerFile, readBytes } from './history.mjs';
 
 export const finishedMessage = 'This work has finished. Start a new session on the same branch to continue.';
 
@@ -39,7 +40,7 @@ export function workerWorkspaceKind(repo) {
 }
 
 export function reservedWorkspaceRepo(repo) {
-  return typeof repo === 'string' && /^pi-(?:workspace|scratch)\//i.test(repo);
+  return typeof repo === 'string' && workerWorkspaceKind(repo.toLowerCase()) !== undefined;
 }
 
 export function validWorkerWorkspaceStart({ repo, workspaceKind, manualBranch, base, branch }) {
@@ -161,7 +162,19 @@ export function markFinished(dir, task) {
   writeTaskFile(join(dir, 'task.json'), task);
 }
 
-export function snapshot(dir, task) {
+function currentWorkBranch(dir) {
+  try {
+    const head = openWorkerFile(dir, 'repo', '.git', 'HEAD');
+    if (!head) return null;
+    try {
+      if (head.size > 272) return null;
+      const match = /^ref: refs\/heads\/(.+)\r?\n$/.exec(readBytes(head.fd, 0, head.size).toString('utf8'));
+      return branchName(match?.[1]) ? match[1] : null;
+    } finally { closeSync(head.fd); }
+  } catch { return null; }
+}
+
+export function snapshot(dir, task, includeCurrentBranch = false) {
   const { id, repo, base = 'main', branch, model, run } = task;
   if (task.workspaceKind === undefined && task.finishing && !lstatSync(join(dir, 'repo'), { throwIfNoEntry: false })) markFinished(dir, task);
   const setup = task.workspaceKind === undefined ? setupState(dir) : undefined;
@@ -180,10 +193,12 @@ export function snapshot(dir, task) {
       progress = { state: progress.state, output: 'Stopping…' };
     }
   }
-  return { id, repo, base, branch, model, runKey: run.key, state: progress.state, output: progress.output,
+  return { id, repo, base, branch: task.finished && branchName(task.finishedBranch) ? task.finishedBranch : branch,
+    model, runKey: run.key, state: progress.state, output: progress.output,
     ...(task.finished ? { finished: true } : {}), ...(setup ? { setup } : {}),
     ...(task.workspaceKind === undefined ? {} : { workspaceKind: task.workspaceKind }),
-    ...(task.manualBranch === true ? { manualBranch: true } : {}),
+    ...(task.manualBranch === true ? { manualBranch: true,
+      ...(includeCurrentBranch && !task.finished ? { currentBranch: currentWorkBranch(dir) } : {}) } : {}),
     ...(progress.error ? { error: progress.error } : {}) };
 }
 
@@ -320,7 +335,7 @@ export async function tasks(root, req) {
 
     const task = directory(dir) && readTaskFile(join(dir, 'task.json'));
     if (!task) throw new TaskError('Unknown task');
-    const current = snapshot(dir, task);
+    const current = snapshot(dir, task, req.action === 'status');
     if (req.action === 'status') return current;
     if (req.action === 'stop') {
       if (!active(current.state)) return current;

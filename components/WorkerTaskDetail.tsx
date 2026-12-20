@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import { CloudDeliveries } from "./CloudDeliveries";
 import { ConnectionNote, connectionInfo } from "./ServerWorkerControls";
 import {
-  requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRUrl, workerTaskActive,
+  requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRBranch, workerPRUrl, workerTaskActive,
   type WorkerError, type WorkerPR, type WorkerProbe, type WorkerReview, type WorkerTask,
 } from "./worker-task-client";
 import { useI18n } from "@/hooks/useI18n";
@@ -91,7 +91,8 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
   const { id } = initial;
   const { busy, pending, run } = action;
   const [snapshot, setTask] = useState(initial);
-  // Chat owns its task state through the session read and event stream.
+  // Chat owns its run status. The changes panel reads checkout branch metadata
+  // from the Worker, not from the potentially older session catalog.
   const task = section ? initial : snapshot;
   const [statusError, setStatusError] = useState<WorkerError | null>(null);
   const [statusVersion, refreshStatus] = useState(0);
@@ -107,17 +108,18 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
   const [body, setBody] = useState("");
   const [branch, setBranch] = useState("");
   const active = workerTaskActive(task);
+  const viewingActiveChat = section === "changes" && active;
   const canReadPR = !offline && canPublish && fresh && !active;
   const canOperate = fresh && !active && !busy;
-  const workingBranch = task.branch || task.base;
-  const needsPRBranch = task.branch === "main";
+  const { manual, working, needsPRBranch, manualTopic } = workerPRBranch(snapshot, review);
+  const workingBranch = working ?? tr("workerTask.detached");
   const canCreatePR = canOperate && canPublish && pr === null && Boolean(review?.diff && title.trim())
-    && (!needsPRBranch || Boolean(branch.trim() && branch.trim() !== task.base && branch.trim() !== workingBranch));
+    && (manual ? manualTopic : !needsPRBranch || Boolean(branch.trim() && branch.trim() !== task.base && branch.trim() !== workingBranch));
   const mergeable = canOperate && canPublish && pr?.state.toLowerCase() === "open";
   const prUrl = pr ? workerPRUrl(pr.url) : undefined;
 
   useEffect(() => {
-    if (section || busy || offline) return;
+    if (section === "deliveries" || viewingActiveChat || busy || offline) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
@@ -130,7 +132,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
         setStatusError(null);
         setFresh(true);
         if (workerTaskActive(data)) setReview(undefined);
-        poll = workerTaskActive(data);
+        poll = !section && workerTaskActive(data);
       } catch (error) {
         if (controller.signal.aborted || pending.current) return;
         setStatusError(workerErrorDetail(error));
@@ -140,7 +142,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
     };
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [section, busy, id, offline, pending, serverId, statusVersion, updateTask]);
+  }, [section, viewingActiveChat, busy, id, offline, pending, serverId, statusVersion, updateTask]);
 
   useEffect(() => {
     // The Worker rejects Git operations while it is running a task, even
@@ -302,6 +304,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
             <label className="worker-task-field">{tr("workerTask.prTitle")}<input value={title} onChange={(event) => setTitle(event.target.value)} required /></label>
             <label className="worker-task-field">{tr("workerTask.prBody")}<textarea value={body} onChange={(event) => setBody(event.target.value)} rows={3} /></label>
             {needsPRBranch && <label className="worker-task-field">{tr("workerTask.prBranch")}<input value={branch} onChange={(event) => setBranch(event.target.value)} required spellCheck={false} /></label>}
+            {manual && !manualTopic && <p>{tr("workerTask.manualBranchHint")}</p>}
             <div className="worker-task-actions"><button type="submit" className="worker-task-button worker-task-primary" disabled={!canCreatePR}>{tr("workerTask.createPR")}</button></div>
           </fieldset>
         </form>}

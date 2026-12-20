@@ -27,6 +27,11 @@ export function workerWorkspaceKind(repo: unknown): WorkerWorkspaceKind | undefi
   return owner === "pi-workspace" ? "folder" : owner === "pi-scratch" ? "scratch" : undefined;
 }
 
+/** Also reserve case variants so a UUID identity cannot fall through to GitHub. */
+export function reservedWorkspaceRepo(repo: unknown): boolean {
+  return typeof repo === "string" && workerWorkspaceKind(repo.toLowerCase()) !== undefined;
+}
+
 export function validWorkerWorkspaceStart(req: unknown): boolean {
   if (!isObject(req)) return false;
   const { repo, workspaceKind, manualBranch, base, branch } = req;
@@ -35,7 +40,7 @@ export function validWorkerWorkspaceStart(req: unknown): boolean {
     return (workspaceKind === "folder" || workspaceKind === "scratch") && workspaceKind === workerWorkspaceKind(repo)
       && manualBranch === undefined && empty(base) && empty(branch);
   }
-  return !(typeof repo === "string" && /^pi-(?:workspace|scratch)\//i.test(repo))
+  return !reservedWorkspaceRepo(repo)
     && (manualBranch === undefined || manualBranch === false || (manualBranch === true && !!projectKey(repo) && empty(branch)));
 }
 export const REPO_ENVIRONMENT_FILE = ".agents/environment.json";
@@ -83,7 +88,7 @@ export interface WorkerProjectSummary {
 }
 
 export type WorkerFinishReply =
-  | { id: string; finished: true }
+  | { id: string; finished: true; branch?: string }
   | { id: string; blocked: FinishBlocker };
 
 /** Setup state of a session's latest run (in the task snapshot, P3). */

@@ -17,6 +17,10 @@ test("Worker 0.6 sends exactly one workspace mode; legacy Workers still admit Gi
     assert.deepEqual(workerStartMode(folder, version), { workspaceKind: "folder" });
     assert.deepEqual(workerStartMode(scratch, version), { workspaceKind: "scratch" });
     assert.deepEqual(workerStartMode("pi-workspace/not-a-uuid", version), { manualBranch: true });
+    assert.deepEqual(workerStartMode("pi-scratch/ordinary-repo", version), { manualBranch: true });
+    assert.equal(workerStartMode(folder.toUpperCase(), version), null);
+    assert.equal(workerStartMode(scratch + "/extra", version), null);
+    assert.equal(workerStartMode(folder + "\n", version), null);
   }
 });
 

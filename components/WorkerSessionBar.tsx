@@ -13,7 +13,7 @@ import {
 } from "@/lib/worker-chat";
 import type { AttachedImage, ChatInputHandle } from "./ChatInput";
 import { AtelierIcon } from "./AtelierIcon";
-import { MIN_PROJECT_WORKER_VERSION, type FinishBlocker } from "@/lib/worker-projects";
+import { MIN_PROJECT_WORKER_VERSION, workerWorkspaceKind, type FinishBlocker } from "@/lib/worker-projects";
 import { useWorkerAction } from "./WorkerTaskDetail";
 import { requestWorker } from "./worker-task-client";
 import { useWorkerProject, type ProjectWorker, useWorkerTaskText } from "./worker-task-text";
@@ -32,24 +32,31 @@ export function WorkerSessionBar({ worker, onOpen }: {
   const done = worker.finished || row?.finished || finished.has(id);
   const capable = row?.projectsCapable ?? worker.projectsCapable;
   const setup = row?.setup ?? worker.setup;
+  const [finishedCheckout, setFinishedCheckout] = useState<{ id: string; branch: string }>();
+  const branch = (finishedCheckout?.id === id ? finishedCheckout.branch : undefined)
+    ?? (row?.finished ? row.branch : worker.branch) ?? worker.base;
   useEffect(() => {
     if (done && !finished.has(id)) finish(id);
   }, [done, id, finish, finished]);
   // Folder and scratch sessions have no repository or publish/finish action.
   // The internal routing id is not a user-facing branch or project name.
-  if (/^pi-(?:workspace|scratch)\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(worker.repo)) {
+  if (workerWorkspaceKind(worker.repo)) {
     return worker.offline ? <div className="worker-session-bar">{worker.serverName} · {t("worker.offline")}</div> : null;
   }
   return <div className="worker-session-bar">
     <div><AtelierIcon kind="cloud" size={16} />
-      <span>{[worker.serverName, worker.repo, worker.branch || worker.base,
+      <span>{[worker.serverName, worker.repo, branch || worker.base,
         done ? t("projects.ended") : worker.offline ? t("worker.offline") : tr(`workerTask.state.${worker.state}`)].join(" · ")}</span>
     </div>
     <div className="worker-session-actions">
       {!done && <button className="worker-task-button" onClick={() => onOpen?.("changes")}>{t("worker.changes")}</button>}
       <button className="worker-task-button" onClick={() => onOpen?.("deliveries")}>{t("worker.deliveries")}</button>
-      {done ? <button className="worker-task-button" onClick={() => open(worker, true)}>{t("projects.resume")}</button>
-        : capable && !worker.offline && <FinishWork key={id + worker.state} worker={worker} />}
+      {done ? <button className="worker-task-button" onClick={() => open({ ...worker, branch }, true)}>{t("projects.resume")}</button>
+        : capable && !worker.offline && <FinishWork key={id + worker.state} worker={worker}
+          onFinished={branch => {
+            if (branch) setFinishedCheckout({ id, branch });
+            finish(id);
+          }} />}
     </div>
     {capable === false && <span>{t("projects.upgrade", { version: MIN_PROJECT_WORKER_VERSION })}</span>}
     {!done && capable && setup && <SetupNotice key={id + setup.state} worker={worker} setup={setup} />}
@@ -60,9 +67,8 @@ export function finishFields(id: string, confirmed?: FinishBlocker) {
   return confirmed === "dirty" || confirmed === "unpushed" ? { id, force: true as const } : { id };
 }
 
-function FinishWork({ worker }: { worker: ProjectWorker }) {
+function FinishWork({ worker, onFinished }: { worker: ProjectWorker; onFinished: (branch?: string) => void }) {
   const { t } = useI18n();
-  const projects = useWorkerProject();
   const action = useWorkerAction();
   const [blocked, setBlocked] = useState<FinishBlocker>();
   function send(confirmed?: FinishBlocker) {
@@ -70,7 +76,7 @@ function FinishWork({ worker }: { worker: ProjectWorker }) {
     void action.run(async signal => {
       const reply = await requestWorker(worker.serverId, "finish", finishFields(worker.taskId, confirmed), signal);
       if ("blocked" in reply) setBlocked(reply.blocked);
-      else projects.finish(workerSessionId(worker));
+      else onFinished(reply.branch);
     });
   }
   return <>

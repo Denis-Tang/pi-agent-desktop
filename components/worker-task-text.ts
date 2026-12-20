@@ -83,6 +83,8 @@ const messages = {
   "workerTask.prTitle": ["PR title", "PR 标题", "PR 標題"],
   "workerTask.prBody": ["PR description (optional)", "PR 描述（可选）", "PR 說明（選填）"],
   "workerTask.prBranch": ["New branch for PR", "用于 PR 的新分支", "用於 PR 的新分支"],
+  "workerTask.detached": ["Detached HEAD", "未检出工作分支", "未簽出工作分支"],
+  "workerTask.manualBranchHint": ["Ask the agent to switch to a working branch, then load the diff again.", "请让 Agent 切换到工作分支，再重新加载 Diff。", "請讓 Agent 切換到工作分支，再重新載入 Diff。"],
   "workerTask.createPR": ["Push branch & create PR", "推送分支并创建 PR", "推送分支並建立 PR"],
   "workerTask.refreshPR": ["Refresh PR status", "刷新 PR 状态", "更新 PR 狀態"],
   "workerTask.prNone": ["No PR for this task.", "此任务还没有 PR。", "此任務還沒有 PR。"],

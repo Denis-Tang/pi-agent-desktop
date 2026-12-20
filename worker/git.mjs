@@ -170,6 +170,12 @@ export async function contentTree(dir, head = 'HEAD') {
   });
 }
 
+export async function publishedBranch(dir, task) {
+  requireThat((await lstat(dir)).isDirectory() && (await lstat(join(dir, '.git'))).isDirectory(), 'wrong_checkout');
+  const saved = await readPublication(join(dir, '.git', 'pi-worker-publication.json'), source(task));
+  return saved && saved.previous === saved.commit ? saved.branch : undefined;
+}
+
 export async function finishBlocker(dir, task, checkout) {
   requireThat((await lstat(join(dir, '.git'))).isDirectory(), 'wrong_checkout');
   if (await git(dir, ['ls-files', '--unmerged'])) return 'dirty';
@@ -183,8 +189,17 @@ export async function finishBlocker(dir, task, checkout) {
   const changed = new Set(await staged(head));
   if (changed.size && (await staged(tree)).some(path => changed.has(path))) return 'dirty';
   const start = checkout === true ? await revision(dir, head + '^{tree}') : checkout?.startTree;
+  let saved;
+  if (task.manualBranch === true) {
+    if (!oid(checkout?.startHead)) return 'unpushed';
+    saved = await readPublication(join(dir, '.git', 'pi-worker-publication.json'), source(task));
+    // A clean base tree can hide unpublished work on other local branches or
+    // at detached HEAD. Only count the original history and confirmed pushes.
+    const published = saved && saved.previous === saved.commit ? [saved.commit] : [];
+    if (await git(dir, ['rev-list', '--max-count=1', head, '--branches', '--not', checkout.startHead, ...published])) return 'unpushed';
+  }
   if (tree === start) return;
-  const saved = await readPublication(join(dir, '.git', 'pi-worker-publication.json'), source(task));
+  if (task.manualBranch !== true) saved = await readPublication(join(dir, '.git', 'pi-worker-publication.json'), source(task));
   if (!saved) return 'unpushed';
   if (saved.previous !== saved.commit || tree !== await revision(dir, saved.commit + '^{tree}')) return 'dirty';
 }
@@ -351,7 +366,7 @@ async function review(dir, spec, saved) {
   await git(dir, ['fetch', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-fetch-head',
     '--refmap=', 'origin', `${ref(spec.target)}:refs/remotes/origin/${spec.target}`], { code: 'github_failed' });
   const { diff, head, reviewId } = await snapshot(dir, spec, saved);
-  return { diff, head, reviewId };
+  return { diff, head, reviewId, ...(spec.manualBranch ? { currentBranch: currentTopic(spec) ?? null } : {}) };
 }
 
 async function checkCI(dir, spec, head) {

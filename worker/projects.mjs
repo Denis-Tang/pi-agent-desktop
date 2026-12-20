@@ -89,11 +89,19 @@ export async function finishTask(dir, id, force = false) {
       const blocked = await finishBlocker(work, task, readTaskFile(join(dir, 'checkout.json')));
       if (blocked) return { id, blocked };
     }
+    if (task.manualBranch === true && !task.finishing) {
+      const { publishedBranch } = await import('./git.mjs');
+      // Capture the confirmed branch before removing .git. An explicit force
+      // can discard even a corrupt checkout or publication record.
+      task.finishedBranch = await publishedBranch(work, task).catch(error => {
+        if (!force) throw error;
+      });
+    }
     writeTaskFile(join(dir, 'task.json'), { ...task, finishing: true });
     await rm(work, { force: true, recursive: true });
     markFinished(dir, task);
   }
-  return { id, finished: true };
+  return { id, finished: true, ...(task.finishedBranch ? { branch: task.finishedBranch } : {}) };
 }
 
 async function trimCheckouts(root, repo, id) {
