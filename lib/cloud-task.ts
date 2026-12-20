@@ -117,6 +117,7 @@ function readBinding(task: string): Binding {
 async function requireServer(id: string) {
   const { servers } = await readServers().catch(() => { throw new Error("Cloud server settings unavailable"); });
   const server = servers.find(s => s.id === id);
+  if (server?.transport === "usb") throw new Error("USB servers require the independent Worker");
   if (!server?.enabled || server.sshHost !== host) throw new Error("Cloud tasks require an enabled honor-dev server");
 }
 
