@@ -186,6 +186,39 @@ test('checkout reserves a new directory, defaults to the given branch, and rejec
   assert.equal(remote.gitCalls.length, count);
 });
 
+test('manual mode starts detached at the latest base, then publishes only the checked-out topic', async t => {
+  const { dir, root, seed, origin, calls, remote, current } = await fixture(t);
+  remote.base = 'existing';
+  fixtureGit(seed, 'switch', remote.base);
+  fixtureGit(seed, 'commit', '--allow-empty', '-m', 'Latest source');
+  fixtureGit(origin, 'fetch', seed, `+${headRef(remote.base)}:${headRef(remote.base)}`);
+  const task = await checkout(dir, { repo, base: remote.base, manualBranch: true });
+  assert.deepEqual(task, { repo, base: remote.base, branch: remote.base, manualBranch: true });
+  assert.equal(fixtureGit(dir, 'branch', '--show-current'), '');
+  assert.equal(fixtureGit(dir, 'rev-parse', 'HEAD'), current(remote.base));
+  assert.equal(fixtureGit(dir, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'), remote.base);
+  await writeFile(join(dir, 'tracked'), 'manual edit\n');
+  const agentPublish = () => github(dir, { action: 'pr', title: 'Manual changes', body: '' }, task, { agent: true });
+  await assert.rejects(agentPublish(), failure('branch_required'));
+  await assert.rejects(github(dir, { action: 'pr' }, { ...task, workspaceKind: 'folder' }), failure('invalid_request'));
+  await assert.rejects(checkout(join(root, 'non-git'), { repo: 'pi-scratch/not-a-github-repo', manualBranch: true }), failure('invalid_request'));
+  assert.equal(calls.length, 0);
+  const detached = await diff(dir, task);
+  fixtureGit(dir, 'switch', '-c', 'topic/chosen');
+  await assert.rejects(publish(dir, task, detached), failure('stale_review'));
+  fixtureGit(dir, 'add', 'tracked');
+  fixtureGit(dir, 'commit', '-m', 'Agent makes a local commit');
+  await assert.rejects(publish(dir, task, await diff(dir, task), { branch: 'topic/not-checked-out' }), failure('branch_conflict'));
+  const pr = await agentPublish();
+  assert.equal(pr.head, current('topic/chosen'));
+  assert.equal(calls.find(call => call.method === 'POST').body.head, 'topic/chosen');
+  assert.equal(calls.find(call => call.method === 'POST').body.base, remote.base);
+  assert.deepEqual(await status(dir, task), pr);
+  const merged = await github(dir, { action: 'merge' }, task, { agent: true });
+  assert.equal(merged.state, 'merged');
+  assert.equal(fixtureGit(dir, 'branch', '--show-current'), 'topic/chosen');
+});
+
 test('abort interrupts a running clone subprocess', async t => {
   const { dir, remote } = await fixture(t);
   const controller = new AbortController();

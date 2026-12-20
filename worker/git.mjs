@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { branchName, finishedMessage, newWorkerBranch } from './tasks.mjs';
+import { branchName, finishedMessage, newWorkerBranch, reservedWorkspaceRepo } from './tasks.mjs';
 import { finishTask } from './projects.mjs';
 
 const messages = {
@@ -42,16 +42,18 @@ const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const sameRepo = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
 const ref = name => `refs/heads/${name}`;
 const main = name => name.toLowerCase() === 'main';
-const existingFeature = spec => spec.branch === spec.base && !main(spec.branch);
+const existingFeature = spec => !spec.manualBranch && spec.branch === spec.base && !main(spec.branch);
+const currentTopic = spec => spec.headRef?.startsWith('refs/heads/') ? spec.headRef.slice('refs/heads/'.length) : undefined;
 
 function source(input) {
-  const { repo, base = 'main', branch = base } = input ?? {};
-  requireThat(typeof repo === 'string' && /^(?=[a-z0-9-]{1,39}\/)[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i.test(repo)
-    && !/\.git$/i.test(repo) && branchName(base) && branchName(branch), 'invalid_request');
+  const { repo, base = 'main', branch = base, workspaceKind, manualBranch } = input ?? {};
+  requireThat(workspaceKind === undefined && typeof repo === 'string' && /^(?=[a-z0-9-]{1,39}\/)[a-z0-9]+(?:-[a-z0-9]+)*\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i.test(repo)
+    && !/\.git$/i.test(repo) && branchName(base) && branchName(branch)
+    && (manualBranch === undefined || manualBranch === false || (manualBranch === true && branch === base)), 'invalid_request');
   requireThat(branch === base || !main(branch), 'branch_conflict');
   // Pre-0.5 tasks could work directly on an existing feature and target main.
-  const target = existingFeature({ branch, base }) ? 'main' : base;
-  return { repo, base, branch, target, url: `https://github.com/${repo}.git` };
+  const target = existingFeature({ branch, base, manualBranch }) ? 'main' : base;
+  return { repo, base, branch, target, manualBranch: manualBranch === true, url: `https://github.com/${repo}.git` };
 }
 
 function command(file, args, { cwd, code, input, env, signal, timeout = 60_000 }) {
@@ -94,13 +96,16 @@ async function gh(method, path, body, code = 'github_failed') {
 }
 
 export async function defaultBranch(repo) {
-  const result = await gh('GET', `repos/${repo}`);
+  const spec = source({ repo });
+  requireThat(!reservedWorkspaceRepo(spec.repo), 'invalid_request');
+  const result = await gh('GET', `repos/${spec.repo}`);
   requireThat(branchName(result?.default_branch), 'github_failed');
   return result.default_branch;
 }
 
 export async function checkout(dir, req) {
   const spec = source(req);
+  requireThat(!reservedWorkspaceRepo(spec.repo), 'invalid_request');
   try {
     const { signal } = req;
     signal?.throwIfAborted();
@@ -111,9 +116,10 @@ export async function checkout(dir, req) {
     await git(dir, ['clone', '--single-branch', '--no-tags', '--no-recurse-submodules', '--branch', spec.base, '--', spec.url, '.'],
       { signal, timeout: 10 * 60_000 });
     dir = await realpath(dir);
-    await checkedRepo(dir, { ...spec, branch: spec.base }, signal); // A same-named tag is not a base branch.
-    if (spec.branch !== spec.base) await git(dir, ['switch', '--no-track', '-c', spec.branch], { signal });
-    return { repo: spec.repo, base: spec.base, branch: spec.branch };
+    await checkedRepo(dir, { ...spec, manualBranch: false, branch: spec.base }, signal); // A same-named tag is not a base branch.
+    if (spec.manualBranch) await git(dir, ['switch', '--detach'], { signal });
+    else if (spec.branch !== spec.base) await git(dir, ['switch', '--no-track', '-c', spec.branch], { signal });
+    return { repo: spec.repo, base: spec.base, branch: spec.branch, ...(spec.manualBranch ? { manualBranch: true } : {}) };
   } catch (error) {
     if (error instanceof GitWorkerError && error.code === 'branch_conflict') throw error;
     throw new GitWorkerError('checkout_failed');
@@ -133,7 +139,14 @@ async function checkedRepo(dir, spec, signal) {
     const match = /^https:\/\/github\.com\/(.+)\.git$/.exec(url);
     requireThat(match && sameRepo(match[1], spec.repo), code);
   }
-  requireThat((await git(dir, ['symbolic-ref', '--quiet', 'HEAD'], options)).trimEnd() === ref(spec.branch), code);
+  if (!spec.manualBranch) {
+    requireThat((await git(dir, ['symbolic-ref', '--quiet', 'HEAD'], options)).trimEnd() === ref(spec.branch), code);
+    return;
+  }
+  const headRef = (await git(dir, ['rev-parse', '--symbolic-full-name', 'HEAD'], options)).replace(/\r?\n$/, '');
+  requireThat((headRef === 'HEAD' || (headRef.startsWith('refs/heads/') && branchName(headRef.slice('refs/heads/'.length))))
+    && (spec.headRef === undefined || headRef === spec.headRef), code);
+  return headRef;
 }
 
 async function scratch(fn) {
@@ -194,7 +207,9 @@ async function snapshot(dir, spec, saved) {
   const tree = await contentTree(dir, head);
   requireThat(oid(tree) && await revision(dir, 'HEAD') === head, 'stale_review');
   const diff = await git(dir, ['diff', '--binary', '--full-index', '--no-color', '--no-renames', '--no-textconv', '--no-ext-diff', '--submodule=short', parent, tree, '--']);
-  const reviewId = createHash('sha256').update(JSON.stringify([dir, spec.repo, spec.base, spec.branch, base, sourceTip, head, tree, diff])).digest('hex');
+  const review = [dir, spec.repo, spec.base, spec.branch, base, sourceTip, head, tree, diff];
+  if (spec.manualBranch) review.push(spec.headRef);
+  const reviewId = createHash('sha256').update(JSON.stringify(review)).digest('hex');
   return { diff, head, reviewId, base, sourceTip, parent, tree };
 }
 
@@ -270,9 +285,11 @@ async function publish(dir, spec, req, path, saved) {
     && (req.body === undefined || (typeof req.body === 'string' && req.body.length <= 65536 && !req.body.includes('\0')))
     && oid(req.expectedHead) && typeof req.reviewId === 'string' && /^[a-f0-9]{64}$/.test(req.reviewId), 'invalid_request');
   requireThat(req.branch === undefined || (spec.branch === target && branchName(req.branch)), 'invalid_request');
-  const branch = req.branch ?? saved?.branch ?? (spec.branch === target ? null : spec.branch);
+  const branch = spec.manualBranch ? currentTopic(spec) : req.branch ?? saved?.branch ?? (spec.branch === target ? null : spec.branch);
   requireThat(branch, 'branch_required');
-  requireThat(!main(branch) && branch !== target && (!saved || saved.branch === branch), 'branch_conflict');
+  requireThat(!main(branch) && branch !== target && (!saved || saved.branch === branch)
+    && (!spec.manualBranch || (branch.toLowerCase() !== target.toLowerCase()
+      && (req.branch === undefined || req.branch === branch))), 'branch_conflict');
   const shot = await snapshot(dir, spec, saved);
   requireThat(shot.head === req.expectedHead && shot.reviewId === req.reviewId, 'stale_review');
   requireThat(shot.diff.length > 0, 'no_changes');
@@ -417,14 +434,15 @@ export async function github(dir, req, task, context = {}) {
     const spec = source(task);
     requireThat(['diff', 'pr', 'prStatus', 'merge'].includes(req?.action), 'invalid_request');
     dir = await realpath(dir).catch(() => { throw new GitWorkerError('wrong_checkout'); });
-    await checkedRepo(dir, spec);
+    const headRef = await checkedRepo(dir, spec);
+    if (spec.manualBranch) spec.headRef = headRef;
     const path = join(dir, '.git', 'pi-worker-publication.json');
     const saved = await readPublication(path, spec);
     if (req.action === 'diff') return await review(dir, spec, saved);
     if (req.action === 'pr') {
       if (context.agent) {
         const { head, reviewId } = await review(dir, spec, saved);
-        const branch = spec.branch === spec.target && !saved ? newWorkerBranch() : undefined;
+        const branch = !spec.manualBranch && spec.branch === spec.target && !saved ? newWorkerBranch() : undefined;
         req = { title: req.title, body: req.body, expectedHead: head, reviewId, branch };
       }
       return await publish(dir, spec, req, path, saved);

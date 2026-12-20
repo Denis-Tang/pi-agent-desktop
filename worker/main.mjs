@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { auth } from './auth.mjs';
 import { isUuid, deliveryPage, openDeliveryFile } from './deliver.mjs';
-import { tasks } from './tasks.mjs';
+import { directory, readTaskFile, tasks } from './tasks.mjs';
 import { projects } from './projects.mjs';
 import { github } from './git.mjs';
 import { history } from './history.mjs';
@@ -25,10 +25,16 @@ function deliveryTask(id) {
   return join(root, 'tasks', id);
 }
 
+function nonGitHubTask(dir) {
+  return directory(dir) && readTaskFile(join(dir, 'task.json'))?.workspaceKind !== undefined;
+}
+
 async function deliveryRead({ id, deliveryId, path, offset }) {
   let file;
   try {
-    file = await openDeliveryFile(deliveryTask(id), deliveryId, path, offset);
+    const dir = deliveryTask(id);
+    if (nonGitHubTask(dir)) throw new Error('No deliveries for this workspace');
+    file = await openDeliveryFile(dir, deliveryId, path, offset);
   } catch {
     process.stdout.write('{"error":"Could not read delivery file."}\n');
     return;
@@ -44,10 +50,14 @@ async function handle(req) {
   switch (req.action) {
     case 'projects': case 'projectSet': case 'clearCache': case 'deleteProject': case 'setupLog': case 'finish':
       return projects(root, req);
-    case 'deliveries': return deliveryPage(deliveryTask(req.id), req.cursor);
+    case 'deliveries': {
+      const dir = deliveryTask(req.id);
+      return nonGitHubTask(dir) ? { deliveries: [] } : deliveryPage(dir, req.cursor);
+    }
     case 'probe': {
-      const github = spawnSync('gh', ['auth', 'status', '--hostname', 'github.com'], { stdio: 'ignore', timeout: 12000 }).status === 0;
       const { version } = JSON.parse(readFileSync(new URL('package.json', import.meta.url), 'utf8'));
+      if (req.versionOnly === true) return { version };
+      const github = spawnSync('gh', ['auth', 'status', '--hostname', 'github.com'], { stdio: 'ignore', timeout: 12000 }).status === 0;
       return { installed: true, version, github, ...await auth(root, { action: 'authStatus' }) };
     }
     case 'authStart': case 'authFinish': case 'authStatus':

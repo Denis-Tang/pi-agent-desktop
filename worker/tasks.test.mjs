@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { listDeliveries } from './deliver.mjs';
-import { readTaskFile, writeTaskFile } from './tasks.mjs';
+import { branchName, readTaskFile, writeTaskFile } from './tasks.mjs';
 
 const exec = promisify(execFile);
 const fakeToken = 'this-is-only-a-fixture-api-key';
@@ -104,7 +104,8 @@ async function fixture(t, provider) {
     models: [{ id: 'model', input: ['text', 'image'] }],
   } } }));
   await writeFile(join(agentDir, 'auth.json'), JSON.stringify({ fixture: { type: 'api_key', key: fakeToken } }));
-  return { rpc, tasks, seen, dir: id => join(root, 'tasks', id) };
+  return { rpc, tasks, seen, root, dir: id => join(root, 'tasks', id),
+    projects: (await import(pathToFileURL(join(modules, 'projects.mjs')).href)).projects };
 }
 
 function start(id = randomUUID(), fields = {}) {
@@ -452,7 +453,57 @@ test('images reach the SDK, requests are scrubbed, new turns rotate logs and lis
   }
 });
 
-test('probe is 0.5.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
+test('non-GitHub sessions share a folder or get private scratch directories without GitHub or setup tools', { timeout: 40_000 }, async t => {
+  const { tasks, seen, root, dir, projects } = await fixture(t, (_body, res) => stream(res, { content: 'Ready.' }, 'stop'));
+  const key = randomUUID();
+  const folderRepo = `pi-workspace/${key}`;
+  const folder = join(root, 'workspaces', key);
+  const first = start(randomUUID(), { workspaceKind: 'folder', repo: folderRepo, base: '' });
+  for (const fields of [{ workspaceKind: undefined }, { workspaceKind: 'unknown' }, { workspaceKind: 'scratch' },
+    { repo: folderRepo.toUpperCase() }, { repo: folderRepo + '\n' }, { repo: 'pi-workspace/../x' },
+    { base: 'main' }, { branch: 'topic' }, { manualBranch: true }]) {
+    await assert.rejects(tasks({ ...first, ...fields }), /Invalid repository or workspace/);
+  }
+  const sessionCwd = async id => JSON.parse((await readFile(join(dir(id), 'session.jsonl'), 'utf8')).split('\n')[0]).cwd;
+  const completed = id => until(() => tasks({ action: 'status', id }), terminal);
+  await tasks(first);
+  assert.equal((await completed(first.id)).state, 'completed');
+  await mkdir(join(folder, '.agents'));
+  await writeFile(join(folder, '.agents', 'environment.json'), '{"install":"echo ran > setup-ran"}');
+  await writeFile(join(folder, 'persist.png'), 'user data');
+  const second = { ...first, id: randomUUID() };
+  await tasks(second);
+  assert.equal((await completed(second.id)).state, 'completed');
+  assert.equal(await sessionCwd(first.id), fs.realpathSync(folder));
+  assert.equal(await sessionCwd(second.id), fs.realpathSync(folder));
+  assert.equal(fs.existsSync(join(folder, 'setup-ran')), false);
+  assert.equal(fs.existsSync(join(root, 'projects')), false);
+  for (const force of [undefined, true]) {
+    assert.match((await projects(root, { action: 'finish', id: first.id, force })).error, /cannot be finished/);
+  }
+  assert.deepEqual(await projects(root, { action: 'projects' }), { projects: [] });
+  assert.equal(await readFile(join(folder, 'persist.png'), 'utf8'), 'user data');
+  assert.deepEqual(await listDeliveries(dir(second.id)), []);
+  const scratch = start(randomUUID(), { workspaceKind: 'scratch', repo: `pi-scratch/${randomUUID()}`, base: undefined });
+  const other = { ...scratch, id: randomUUID() };
+  for (const req of [scratch, other]) {
+    await tasks(req);
+    assert.equal((await completed(req.id)).state, 'completed');
+    assert.equal(await sessionCwd(req.id), fs.realpathSync(join(dir(req.id), 'scratch')));
+  }
+  const send = { action: 'send', id: scratch.id, requestId: randomUUID(), prompt: 'continue scratch' };
+  await tasks(send);
+  assert.equal((await completed(scratch.id)).state, 'completed');
+  for (const { body } of seen) {
+    assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), ['bash', 'edit', 'read', 'write']);
+  }
+  for (const task of (await tasks({ action: 'list' })).tasks) {
+    assert.ok(branchName(task.base) && branchName(task.branch));
+    assert.ok(['folder', 'scratch'].includes(task.workspaceKind));
+  }
+});
+
+test('probe is 0.6.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
   const home = await mkdtemp(join(tmpdir(), 'worker-main-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const id = randomUUID();
@@ -468,9 +519,22 @@ test('probe is 0.5.0 and main accepts a maximum-size image-only stdin request wi
     assert.equal(result.status, 0);
     return JSON.parse(result.stdout);
   };
-  assert.equal(rpc({ action: 'probe' }).version, '0.5.0');
+  const fullProbe = rpc({ action: 'probe' });
+  assert.equal(fullProbe.version, '0.6.0');
+  assert.equal(fullProbe.installed, true);
+  assert.equal(typeof fullProbe.github, 'boolean');
+  assert.deepEqual(rpc({ action: 'probe', versionOnly: true }), { version: '0.6.0' });
+  const pkg = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
+  const lock = JSON.parse(await readFile(new URL('./package-lock.json', import.meta.url), 'utf8'));
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
   const image = { mimeType: 'image/png', data: Buffer.alloc(10 * 1024 * 1024).toString('base64') };
   const request = start(id, { prompt: '', images: [image, image] });
   assert.equal(rpc(request).id, id);
   assert.match(rpc({ ...request, images: [...request.images, { ...image, data: 'YQ==' }] }).error, /Invalid/);
+  writeTaskFile(join(dir, 'task.json'), { id, run, workspaceKind: 'folder', repo: `pi-workspace/${id}`, base: 'workspace', branch: 'workspace' });
+  for (const action of ['diff', 'prStatus', 'pr', 'merge', 'finish', 'deliveryRead']) {
+    assert.ok(rpc({ action, id, force: true }).error, action);
+  }
+  assert.deepEqual(rpc({ action: 'deliveries', id }), { deliveries: [] });
 });

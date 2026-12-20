@@ -3,9 +3,41 @@
 // lib/worker-projects.contract.test.mjs) and the reply shapes of the project RPCs.
 // Client-safe: no Node or SDK imports (the Settings panel and the chat bar use it).
 
+import { compareVersions } from "./worker-chat.ts";
+
 export const PROJECT_SCHEMA_VERSION = 1;
 export const MIN_PROJECT_WORKER_VERSION = "0.4.0";
 export const MIN_PUBLISH_WORKER_VERSION = "0.5.0";
+export const MIN_WORKSPACE_WORKER_VERSION = "0.6.0";
+
+export type WorkerWorkspaceKind = "folder" | "scratch";
+
+export function supportsWorkerWorkspaces(version: unknown): boolean {
+  // Do not interpret a missing, malformed or prerelease probe as an upgrade.
+  return typeof version === "string" && /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.exec(version)?.[0] === version
+    && version.split(".").every(part => Number.isSafeInteger(Number(part)))
+    && compareVersions(version, MIN_WORKSPACE_WORKER_VERSION) >= 0;
+}
+
+/** Mirror of worker/tasks.mjs. These are logical project identities, not GitHub repositories. */
+export function workerWorkspaceKind(repo: unknown): WorkerWorkspaceKind | undefined {
+  if (typeof repo !== "string") return;
+  const [owner, key, extra] = repo.split("/");
+  if (extra !== undefined || !validTaskId(key)) return;
+  return owner === "pi-workspace" ? "folder" : owner === "pi-scratch" ? "scratch" : undefined;
+}
+
+export function validWorkerWorkspaceStart(req: unknown): boolean {
+  if (!isObject(req)) return false;
+  const { repo, workspaceKind, manualBranch, base, branch } = req;
+  const empty = (value: unknown) => value === undefined || value === "";
+  if (workspaceKind !== undefined) {
+    return (workspaceKind === "folder" || workspaceKind === "scratch") && workspaceKind === workerWorkspaceKind(repo)
+      && manualBranch === undefined && empty(base) && empty(branch);
+  }
+  return !(typeof repo === "string" && /^pi-(?:workspace|scratch)\//i.test(repo))
+    && (manualBranch === undefined || manualBranch === false || (manualBranch === true && !!projectKey(repo) && empty(branch)));
+}
 export const REPO_ENVIRONMENT_FILE = ".agents/environment.json";
 export const MAX_SETUP_SCRIPT_BYTES = 16 * 1024;
 export const SETUP_TIMEOUT_MS = 30 * 60 * 1000;
@@ -84,7 +116,7 @@ export function validDeleteProjectRequest(req: unknown) {
 }
 
 function validTaskId(id: unknown) {
-  return typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
+  return typeof id === "string" && id.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
 }
 
 export function validFinishRequest(req: unknown) {
