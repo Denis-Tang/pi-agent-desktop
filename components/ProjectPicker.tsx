@@ -64,7 +64,7 @@ export interface ValidatedProjectDirectory {
   projectKey?: string | null;
 }
 
-async function validateProjectDirectory(path: string): Promise<ValidatedProjectDirectory> {
+export async function validateProjectDirectory(path: string): Promise<ValidatedProjectDirectory> {
   const res = await fetch("/api/cwd/validate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

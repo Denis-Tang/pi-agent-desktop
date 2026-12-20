@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   readSessionUiState,
+  SessionUiStateFullError,
   SessionUiStateLockedError,
   updateSessionUiState,
 } from "@/lib/session-ui-state";
@@ -65,6 +66,7 @@ export async function POST(req: Request) {
     }
     return NextResponse.json({ state } satisfies SessionUiStateResponse, { headers: NO_STORE });
   } catch (error) {
+    if (error instanceof SessionUiStateFullError) return refusal(409, "full", error.message);
     if (error instanceof SessionUiStateLockedError) return refusal(409, "locked", error.message);
     return refusal(500, "internal", error instanceof Error ? error.message : String(error));
   }

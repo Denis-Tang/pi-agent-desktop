@@ -147,6 +147,28 @@ test("a name with no room left is refused, and nothing is written", async () => 
   assert.equal(renamed.revision, 6);
 });
 
+test("a write over 4 MiB in final UTF-8 bytes keeps the exact previous file readable", async () => {
+  await reset();
+  const maxBytes = 4 * 1024 * 1024;
+  const document = { version: 1, revision: 5, sessions: { keep: { pinnedAt: 1 } }, projects: {}, future: "" };
+  const serialize = () => JSON.stringify(document, null, 2) + "\n";
+  const remaining = maxBytes - Buffer.byteLength(serialize());
+  document.future = "界".repeat(Math.floor(remaining / 3)) + "x".repeat(remaining % 3);
+  const before = serialize();
+  assert.equal(Buffer.byteLength(before), maxBytes);
+  assert.ok(before.length < maxBytes, "measuring JS string length would miss this overflow");
+  await writeFile(statePath, before);
+
+  const response = await post({ action: "add-project", projectKey: "/new", root: "/new" });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).reason, "full");
+  assert.equal(await readFile(statePath, "utf8"), before);
+  resetSessionUiStateCacheForTests();
+  assert.deepEqual(await okState(await GET()), { version: 1, revision: 5, sessions: document.sessions, projects: {} });
+  const removed = await okState(await post({ action: "set", ids: ["keep"], pinned: false }));
+  assert.equal(removed.revision, 6, "a shrinking write is still allowed");
+});
+
 test("refuses untrusted, non-JSON and invalid requests without writing", async () => {
   await reset();
   const cases = [

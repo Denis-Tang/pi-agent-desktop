@@ -98,6 +98,17 @@ export interface SessionUiStateErrorResponse { error: string; reason: SessionUiS
 
 const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
 
+/** UI-only identity for comparing native roots with legacy Windows path keys. Never used for file access. */
+export function projectUiIdentity(root: string): string {
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/])/i.test(root)) return root;
+  return root.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
+
+function matchingProjectKeys(projects: SessionUiState["projects"], key: string, root: string): string[] {
+  const identity = projectUiIdentity(root);
+  return Object.keys(projects).filter(item => item === key || projectUiIdentity(projects[item].root) === identity);
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -648,35 +659,45 @@ export function applySessionUiStateRequest(
       break;
     case "pin-project": {
       const { projectKey, root } = request;
-      const previous = hasOwn(next.projects, projectKey) ? next.projects[projectKey] : undefined;
-      const wasPinned = previous?.pinnedAt !== undefined;
+      const keys = matchingProjectKeys(next.projects, projectKey, root);
+      const pinnedKeys = keys.filter(key => next.projects[key].pinnedAt !== undefined);
+      const key = pinnedKeys[0] ?? keys[0] ?? projectKey;
+      const wasPinned = pinnedKeys.length > 0;
       if (request.pinned) {
+        const previous = hasOwn(next.projects, key) ? next.projects[key] : undefined;
         if (!wasPinned || previous?.root !== root) {
-          next.projects[projectKey] = { ...previous, pinnedAt: now, root };
+          next.projects[key] = { ...previous, pinnedAt: now, root };
           changed = true;
         }
-      } else if (previous?.pinnedAt !== undefined) {
-        delete previous.pinnedAt;
-        if (previous.addedAt === undefined) delete next.projects[projectKey];
-        changed = true;
+      } else {
+        // PR20 could already have written separate legacy and canonical entries.
+        // Clear every matching pin, but keep the project's explicit registration.
+        for (const pinnedKey of pinnedKeys) {
+          const previous = next.projects[pinnedKey];
+          delete previous.pinnedAt;
+          if (previous.addedAt === undefined) delete next.projects[pinnedKey];
+          changed = true;
+        }
       }
       // A project that changes band gets a saved place next to the boundary
       // (a new root for a pinned project is no change of band), never at the
       // cost of another key: a full list leaves a project it lacks unsaved.
       const rebanded = request.pinned !== wasPinned;
       if (rebanded && next.projectOrder) {
-        const order = withProjectRebanded(next.projectOrder, projectKey, next.projects, request.pinned);
+        const order = withProjectRebanded(next.projectOrder, key, next.projects, request.pinned);
         if (orderFits(order.length, orderBytes(order)) && writeProjectOrder(next, order)) changed = true;
       }
       break;
     }
     case "add-project": {
       const { projectKey, root } = request;
-      const previous = hasOwn(next.projects, projectKey) ? next.projects[projectKey] : undefined;
-      if (previous?.addedAt === undefined) {
-        next.projects[projectKey] = { ...previous, root, addedAt: now };
-        changed = true;
-      }
+      const keys = matchingProjectKeys(next.projects, projectKey, root);
+      if (keys.some(key => next.projects[key].addedAt !== undefined)) break;
+      // Keep an existing (possibly legacy) project's pin and its place in the order.
+      const key = keys[0] ?? projectKey;
+      const previous = hasOwn(next.projects, key) ? next.projects[key] : undefined;
+      next.projects[key] = { ...previous, root, addedAt: now };
+      changed = true;
       break;
     }
     case "add-projects":
