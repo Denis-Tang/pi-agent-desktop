@@ -1,4 +1,4 @@
-import type { SessionUiProjectState } from "./session-ui-state-shared";
+import { projectUiIdentity, type SessionUiProjectState } from "./session-ui-state-shared.ts";
 import type { SessionInfo } from "./types";
 
 /**
@@ -67,11 +67,12 @@ export function groupByProject(
   for (const session of sessions) {
     if (session.workspaceKind === "chat") continue;
     const root = session.projectRoot || session.cwd;
+    const identity = projectUiIdentity(root);
     if (session.projectKey) sessionProjectKeys.add(session.projectKey);
-    let group = groups.get(root);
+    let group = groups.get(identity);
     if (!group) {
       group = createGroup(root);
-      groups.set(root, group);
+      groups.set(identity, group);
     }
     group.sessions.push(session);
     if (session.modified > group.latestModified) {
@@ -95,8 +96,9 @@ export function groupByProject(
   const occupiedRoots = new Set(groups.keys());
   const saved = Object.entries(savedProjects ?? {}).sort(([, a], [, b]) => (b.addedAt ?? 0) - (a.addedAt ?? 0));
   for (const [key, { root, addedAt }] of saved) {
-    if (addedAt === undefined || occupiedRoots.has(root) || sessionProjectKeys.has(key)) continue;
-    occupiedRoots.add(root);
+    const identity = projectUiIdentity(root);
+    if (addedAt === undefined || occupiedRoots.has(identity) || sessionProjectKeys.has(key)) continue;
+    occupiedRoots.add(identity);
     emptyGroups.push(createGroup(root));
   }
   return [...emptyGroups, ...[...groups.values()].sort((a, b) => b.latestModified.localeCompare(a.latestModified))];

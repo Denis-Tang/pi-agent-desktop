@@ -416,11 +416,11 @@ test("a project's sessions can be pinned to the top of it, kept by the server (S
 
 test("projects can be pinned above the others from both project menus (S2)", async () => {
   assert.match(source, /const pinnedProjects = uiFlags\.projects;/);
-  assert.match(source, /const pinned = uiFlags\.projects\.has\(root\);[\s\S]*?action: "pin-project", projectKey: key, root, pinned: !pinned/);
-  assert.match(source, /const activeProjects = pinnedFirst\(\s*allProjects\.filter\(\(group\) => !archivedProjectRoots\.has\(group\.projectRoot\)\),\s*\(group\) => pinnedProjects\.has\(group\.projectRoot\),\s*\);/);
+  assert.match(source, /const pinned = pinnedProjects\.has\(projectUiIdentity\(root\)\);[\s\S]*?action: "pin-project", projectKey: root, root, pinned: !pinned/);
+  assert.match(source, /const activeProjects = pinnedFirst\(\s*allProjects\.filter\(\(group\) => !archivedProjectRoots\.has\(group\.projectRoot\)\),\s*\(group\) => pinnedProjects\.has\(projectUiIdentity\(group\.projectRoot\)\),\s*\);/);
   const nativeMenu = source.slice(source.indexOf("const showNativeProjectMenu = useCallback"));
   assert.match(nativeMenu.slice(0, 4000), /sidebar\.unpinProject" : "sidebar\.pinProject"/);
-  assert.match(source, /pinned=\{pinnedProjects\.has\(projectMenu\.root\)\}/);
+  assert.match(source, /pinned=\{pinnedProjects\.has\(projectUiIdentity\(projectMenu\.root\)\)\}/);
   const menu = (await readFile(new URL("./ProjectContextMenu.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   assert.match(menu, /t\(pinned \? "sidebar\.unpinProject" : "sidebar\.pinProject"\)/);
 });

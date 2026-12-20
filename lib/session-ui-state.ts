@@ -51,6 +51,13 @@ export class SessionUiStateLockedError extends Error {
   }
 }
 
+export class SessionUiStateFullError extends Error {
+  constructor() {
+    super("The session UI state cannot exceed 4 MiB");
+    this.name = "SessionUiStateFullError";
+  }
+}
+
 interface CachedRead {
   mtimeMs: number;
   size: number;
@@ -210,7 +217,6 @@ function editState(
             if (!KNOWN_KEYS.has(key)) extras[key] = value;
           }
         } else {
-          backUpCorruptFile(path);
           state = { ...emptySessionUiState(), revision: lastRevision + 1 };
           // The file was moved away: write the fresh state even when the edit itself changes nothing.
           reset = true;
@@ -229,7 +235,10 @@ function editState(
         ...(next.archivedProjects && Object.keys(next.archivedProjects).length > 0 ? { archivedProjects: next.archivedProjects } : {}),
         ...extras,
       };
-      writePrivateFileAtomicSync(path, JSON.stringify(document, null, 2) + "\n");
+      const serialized = JSON.stringify(document, null, 2) + "\n";
+      if (Buffer.byteLength(serialized, "utf8") > MAX_BYTES) throw new SessionUiStateFullError();
+      if (reset) backUpCorruptFile(path);
+      writePrivateFileAtomicSync(path, serialized);
       noteRevision(path, next.revision);
       try {
         const stats = statSync(path);
