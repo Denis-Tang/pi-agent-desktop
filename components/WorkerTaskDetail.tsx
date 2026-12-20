@@ -123,7 +123,7 @@ export function WorkerTaskDetail({ initial, offline, serverId, action, canPublis
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
-      let poll = true;
+      let poll = !section;
       try {
         const data = await requestWorker(serverId, "status", { id }, controller.signal);
         if (controller.signal.aborted || pending.current) return;

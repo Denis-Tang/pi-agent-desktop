@@ -38,7 +38,7 @@ const emit = (channel, frame) => streams.get(channel)?.write(`data: ${JSON.strin
 const serverId = "10000000-0000-4000-8000-000000000001";
 const taskId = "20000000-0000-4000-8000-000000000002";
 const id = `worker.${serverId}.${taskId}`;
-let running, offline, outdated;
+let running, offline, outdated, mirrorOffline = false;
 const runningFrame = () => ({ type: "running", runningSessionIds: running ? [id] : [], sessionListVersion: running ? 1 : 2 });
 const title = "检查图片导出";
 const assistant = { role: "assistant", provider: "demo", model: "vision", timestamp: Date.now() - 40000, stopReason: "stop" };
@@ -103,7 +103,7 @@ try {
         const history = persisted ? [...messages, live] : messages;
         // The transcript may still describe the previous running state after
         // the live channel and sidebar report completion. Stop must still unlock.
-        return reply({ sessionId: id, info, worker: { ...worker, state: "running" }, offline, tree: [], leafId: null, totalActiveMs: 0,
+        return reply({ sessionId: id, info, worker: { ...worker, state: "running" }, offline: offline || mirrorOffline, tree: [], leafId: null, totalActiveMs: 0,
           context: { messages: history, entryIds: history.map((_, i) => String(i)), hasMore: false, oldestEntryId: null, model: null } });
       }
       const state = { isStreaming: running, isRunning: running, isPromptRunning: running };
@@ -185,7 +185,8 @@ try {
       await chat.getByText("改动与 PR").click();
       await page.locator(".worker-session-detail .worker-task-review").waitFor();
       await shot("detail");
-      assert.ok(!actions.includes("status"));
+      // One checkout metadata read on opening Changes, not a second run poller.
+      assert.equal(actions.filter(action => action === "status").length, 1);
       await page.locator(".right-panel-tab-strip button").last().click();
       reject = "worker_session";
       await chat.locator("[data-action=send]").click();
@@ -214,6 +215,13 @@ try {
         chat.locator("[data-action=send]").click(),
       ]);
       assert.equal(commands.filter(c => c.type === "prompt").at(-1).images[0].mimeType, "image/png");
+      if (width > 400 && theme === "light") {
+        mirrorOffline = true;
+        await page.reload();
+        await chat.getByText(/已切换为离线查看/).waitFor();
+        mirrorOffline = false;
+        await input.waitFor({ timeout: 12000 });
+      }
       offline = true;
       await page.reload();
       await chat.getByText(/已切换为离线查看/).waitFor();
