@@ -104,7 +104,7 @@ async function refresh(server: Server, status: Refresh) {
   let changed = false;
   try {
     if (!status.probed || Date.now() - status.probed >= 600_000) {
-      const probe = await workerSSH(server.sshHost, { action: "probe", serverId: server.id });
+      const probe = await workerSSH(server.sshHost, { action: "probe", serverId: server.id, versionOnly: true });
       if (typeof probe.version !== "string") throw Error("Worker unavailable");
       status.outdated = compareVersions(probe.version, MIN_CHAT_WORKER_VERSION) < 0;
       status.projectsCapable = compareVersions(probe.version, MIN_PROJECT_WORKER_VERSION) >= 0;
