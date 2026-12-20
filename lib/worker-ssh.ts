@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isSha256, isUuid, MAX_FILE_BYTES, relativeDeliveryPath } from "./cloud-delivery.ts";
-import { HostIssue, savedServerId, sshFailure, sshOptions, sshProcessOptions, sshText, withCloudHost } from "./cloud-hosts.ts";
+import { HostIssue, sshFailure, sshOptions, sshProcessOptions, sshText, withWorkerTransport } from "./cloud-hosts.ts";
 import { EVENT_MAX_BYTES, validHistoryRequest, validFollowRequest } from "../worker/chat.mjs";
 import { FOLLOW_IDLE_TIMEOUT_MS, parseFollowLine, parseHistoryHeader, type FollowFrame, type HistoryHeader } from "./worker-chat.ts";
 import {
@@ -26,7 +26,7 @@ const taskActions = new Set(["start", "send", "status", "stop", "diff", "pr", "p
 
 type ReadRequest = { action: "deliveryRead"; id: string; deliveryId: string; path: string; offset: number };
 export type WorkerRequest = {
-  action: string; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number;
+  action: string; versionOnly?: boolean; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number;
   images?: unknown; prompt?: string; requestId?: string; repo?: string; base?: string; setup?: string | null; confirm?: string; force?: true;
 };
 
@@ -69,9 +69,10 @@ export async function workerSSH(host: string, data: WorkerRequest, signal?: Abor
   const command = install ? deploy : data.action === "probe" ? probe : taskActions.has(data.action)
     ? `umask 077; cd ${dir} || exit 1; ${entry}; exec flock -o -w 5 ${data.id}.lock node "$entry"` : rpc;
   const input = install ? await installer() : JSON.stringify(data);
-  const id = data.serverId ?? savedServerId(host);
-  const { value, address } = await withCloudHost(host, id, signal, verifyHost(host), address =>
-    sshText(sshOptions(host, command, address), input, install ? 300000 : data.action === "projects" ? 40000 : 60000, signal));
+  const id = data.serverId;
+  const timeout = install ? 300000 : data.action === "projects" ? 40000 : 60000;
+  const { value, address } = await withWorkerTransport(host, id, command, signal, verifyHost(host), ({ args, executable }) =>
+    sshText(args, input, timeout, signal, executable), true);
   if (install) return workerSSH(host, { action: "probe", serverId: id }, signal);
   const result = JSON.parse(value);
   if (!result || typeof result !== "object" || Array.isArray(result)) throw Error("Invalid worker response");
@@ -93,18 +94,16 @@ export async function workerReadStream(host: string, req: ReadRequest, sink: Wri
     sink.destroy();
     throw Error("Invalid or cancelled worker read");
   }
-  const id = savedServerId(host);
   try {
-    await withCloudHost(host, id, signal, verifyHost(host), read);
+    await withWorkerTransport(host, undefined, rpc, signal, verifyHost(host), read, start === spawn);
   } catch (error) {
     sink.destroy();
     if (error instanceof WorkerFrameMismatch || error instanceof HostIssue) throw error;
     throw Error("Worker file transfer failed");
   }
 
-  async function read(address?: string) {
-    const args = sshOptions(host, rpc, address, !!id);
-    const child = start("ssh", args, sshProcessOptions());
+  async function read({ executable, args }: { executable: string; args: string[] }) {
+    const child = start(executable, args, sshProcessOptions());
     let stderr = "";
     child.stderr.on("data", chunk => { if (stderr.length < 4096) stderr += chunk.toString(); });
     const stop = new AbortController();
@@ -174,10 +173,9 @@ async function chatStream<T>(host: string, request: WorkerRequest, options: Stre
   consume: (source: AsyncIterable<Buffer>, tick: () => void, signal: AbortSignal) => Promise<T>) {
   const { signal, spawn: start = spawn, idleMs = 60_000 } = options;
   if (!validWorkerRequest(request)) throw Error("Invalid worker request");
-  const id = savedServerId(host);
   try {
-    const result = await withCloudHost(host, id, signal, verifyHost(host), async address => {
-      const child = start("ssh", sshOptions(host, rpc, address, !!id), sshProcessOptions());
+    const result = await withWorkerTransport(host, undefined, rpc, signal, verifyHost(host), async ({ executable, args }) => {
+      const child = start(executable, args, sshProcessOptions());
       const stop = new AbortController();
       const cancel = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
       const timer = setTimeout(() => stop.abort(), idleMs);
@@ -204,7 +202,7 @@ async function chatStream<T>(host: string, request: WorkerRequest, options: Stre
         child.kill();
         throw error;
       } finally { clearTimeout(timer); }
-    });
+    }, start === spawn);
     return result.value;
   } catch (error) {
     if (error instanceof HostIssue) throw error;

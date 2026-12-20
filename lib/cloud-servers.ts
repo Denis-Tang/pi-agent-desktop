@@ -4,7 +4,7 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, parse } from "node:path";
 import { promisify } from "node:util";
-import { cachedHost, serverPath, snapshot, sshOptions, sshText, type Server } from "./cloud-hosts.ts";
+import { cachedHost, serverPath, snapshot, sshOptions, sshText, withUsbSsh, type Server } from "./cloud-hosts.ts";
 import type { CloudControllerIssue, CloudStatus } from "./cloud-status";
 import { readGlobalSettings, updateGlobalSettings } from "./global-settings-file";
 
@@ -117,6 +117,13 @@ export function parseProbe(stdout: string) {
 export async function probeServer(id: string, signal: AbortSignal): Promise<CloudStatus | undefined> {
   const server = (await readServers()).servers.find(s => s.id === id && s.enabled);
   if (!server) return;
+  if (server.transport === "usb") {
+    try {
+      await withUsbSsh(server.sshHost, server.usb, ":", signal,
+        ({ args, executable }) => sshText(args, "", 10000, signal, executable));
+      return { online: true, ...unavailable };
+    } catch { return { online: false, ...unavailable }; }
+  }
   if (server.sshHost === "honor-dev" && process.platform === "win32") {
     const offline = { online: false, ...unavailable };
     const controllerIssue = await honorControllerIssue();
