@@ -22,6 +22,7 @@ for development.
 
 Coverage:
 
+- `node e2e/add-project.mjs` runs the real app and faux model with a stubbed native folder dialog: cancel is a no-op, an empty project appears before its save finishes and survives reload, and the first prompt creates one real session in the same group.
 - `node e2e/terminal-settings.mjs` checks the General terminal picker with Windows
   and macOS lists, light/dark, English/Chinese, narrow layouts, keyboard navigation,
   persistence, unavailable shells and load/save errors. No PTY starts on selection.

@@ -1,4 +1,5 @@
 import { isTauriDesktop } from "@/lib/desktop-updater";
+import { detectUiPlatform } from "@/lib/ui-platform";
 import { normalizeInstalledFonts, type InstalledFont } from "@/lib/installed-fonts";
 import {
   DESKTOP_API_TOKEN_HEADER,
@@ -114,7 +115,10 @@ export async function selectDirectoryNative(defaultPath?: string): Promise<strin
   const selection = await open({
     directory: true,
     multiple: false,
-    defaultPath,
+    // Tauri probes defaultPath synchronously and Windows resolves it in the
+    // Shell again before showing the dialog. A stale network path can block
+    // both; let Windows choose the initial location instead.
+    defaultPath: detectUiPlatform(navigator) === "windows" ? undefined : defaultPath,
     title: "Select project folder",
   });
   return typeof selection === "string" ? selection : null;
