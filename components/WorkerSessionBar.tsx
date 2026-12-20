@@ -35,6 +35,11 @@ export function WorkerSessionBar({ worker, onOpen }: {
   useEffect(() => {
     if (done && !finished.has(id)) finish(id);
   }, [done, id, finish, finished]);
+  // Folder and scratch sessions have no repository or publish/finish action.
+  // The internal routing id is not a user-facing branch or project name.
+  if (/^pi-(?:workspace|scratch)\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(worker.repo)) {
+    return worker.offline ? <div className="worker-session-bar">{worker.serverName} · {t("worker.offline")}</div> : null;
+  }
   return <div className="worker-session-bar">
     <div><AtelierIcon kind="cloud" size={16} />
       <span>{[worker.serverName, worker.repo, worker.branch || worker.base,
@@ -197,13 +202,13 @@ export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref
         <AtelierIcon kind="close" size={12} />
       </button>)}
     </div>}
-    <div className="worker-editor">
+    <div className="worker-editor chat-composer">
       <input hidden type="file" multiple accept={SEND_IMAGE_TYPES.join(",")} ref={picker}
         onChange={e => { void addImages(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-      <button title={limits} aria-label={t("chat.attachImage")} onClick={() => picker.current?.click()}>
+      <button className="native-toolbar-button composer-attach-button" title={limits} aria-label={t("chat.attachImage")} onClick={() => picker.current?.click()}>
         <AtelierIcon kind="plus" size={16} />
       </button>
-      <textarea rows={2} ref={editor} value={value} placeholder={t("worker.prompt")} aria-label={t("worker.prompt")}
+      <textarea rows={1} ref={editor} value={value} placeholder={t("worker.prompt")} aria-label={t("worker.prompt")}
         onChange={e => update({ images, value: e.target.value })}
         onPaste={e => {
           if (!e.clipboardData.files.length) return;

@@ -63,6 +63,16 @@ test("empty removes a script, invalid text and oversized UTF-8 are rejected", ()
   for (const text of ["  ", "a\0b", "é".repeat(8193)]) assert.equal(validProjectEdit(text), false);
 });
 
+test("ordinary remote folders and scratch chats never offer repository or checkout deletion controls", () => {
+  for (const owner of ["pi-workspace", "pi-scratch"]) {
+    const repo = `${owner}/e7f2b330-0a11-4ce5-a34d-2c892f37176f`;
+    const bar = offline => render(WorkerSessionBar, { worker: { ...worker, repo, offline } });
+    assert.equal(bar(false), "");
+    assert.doesNotMatch(bar(true), /e7f2b330|Finish work|Changes and PR/);
+    assert.match(bar(true), /worker-session-bar/);
+  }
+});
+
 test("the bar separates version, preparation and finished states", () => {
   const bar = extra => render(WorkerSessionBar, { worker: { ...worker, ...extra } });
   assert.doesNotMatch(bar({ projectsCapable: false }), /Finish work/);
