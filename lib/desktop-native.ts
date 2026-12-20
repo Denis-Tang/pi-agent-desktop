@@ -1,3 +1,5 @@
+// First click must not queue a chunk request behind startup traffic.
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { isTauriDesktop } from "@/lib/desktop-updater";
 import { detectUiPlatform } from "@/lib/ui-platform";
 import { normalizeInstalledFonts, type InstalledFont } from "@/lib/installed-fonts";
@@ -111,8 +113,7 @@ export async function selectDirectoryNative(defaultPath?: string): Promise<strin
   if (!isTauriDesktop()) {
     throw new Error("Native directory selection is only available in the desktop app.");
   }
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selection = await open({
+  const selection = await openDialog({
     directory: true,
     multiple: false,
     // Tauri probes defaultPath synchronously and Windows resolves it in the
@@ -129,8 +130,7 @@ export async function selectFilesNative(options: SelectFilesOptions = {}): Promi
   if (!isTauriDesktop()) {
     throw new Error("Native file selection is only available in the desktop app.");
   }
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selection = await open({
+  const selection = await openDialog({
     directory: false,
     multiple: options.multiple ?? true,
     defaultPath: options.defaultPath,
@@ -145,8 +145,7 @@ export async function selectSavePathNative(options: SelectSavePathOptions = {}):
   if (!isTauriDesktop()) {
     throw new Error("Native save dialog is only available in the desktop app.");
   }
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  const selection = await save({
+  const selection = await saveDialog({
     defaultPath: options.defaultPath,
     title: options.title ?? "Save as",
     filters: options.filters,
