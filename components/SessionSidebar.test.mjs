@@ -46,8 +46,10 @@ test("streams running sessions and reconnects after visibility or network change
 
 test("re-adding an archived project restores it to the list", () => {
   assert.match(source, /const activateProject = useCallback\(\(cwd: string\) => \{\s*restoreProjectRoot\(projectRootFor\(cwd\) \?\? cwd\);/);
-  // The add-project dialog is the only picker left in the sidebar.
-  assert.match(source, /onSelectCwd=\{\(cwd\) => \{\s+activateProject\(cwd\);/);
+  // Native and web folder picks both restore the server's project root.
+  assert.match(source, /onSelectCwd=\{\(cwd, validated\) => \{\s+activateAddedProject\(cwd, validated\);/);
+  assert.match(source, /if \(validated\) activateAddedProject\(validated.cwd, validated\);/);
+  assert.match(source, /const \{ projectKey, projectRoot: root \} = validated;\s+restoreProjectRoot\(root\);/);
 });
 
 test("archived projects sit in a folded Archive group and need a restore before a new session", () => {
@@ -414,7 +416,7 @@ test("a project's sessions can be pinned to the top of it, kept by the server (S
 
 test("projects can be pinned above the others from both project menus (S2)", async () => {
   assert.match(source, /const pinnedProjects = uiFlags\.projects;/);
-  assert.match(source, /action: "pin-project", projectKey: key, root, pinned: !uiFlags\.projects\.has\(root\)/);
+  assert.match(source, /const pinned = uiFlags\.projects\.has\(root\);[\s\S]*?action: "pin-project", projectKey: key, root, pinned: !pinned/);
   assert.match(source, /const activeProjects = pinnedFirst\(\s*allProjects\.filter\(\(group\) => !archivedProjectRoots\.has\(group\.projectRoot\)\),\s*\(group\) => pinnedProjects\.has\(group\.projectRoot\),\s*\);/);
   const nativeMenu = source.slice(source.indexOf("const showNativeProjectMenu = useCallback"));
   assert.match(nativeMenu.slice(0, 4000), /sidebar\.unpinProject" : "sidebar\.pinProject"/);

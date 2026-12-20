@@ -14,7 +14,7 @@ interface ProjectPickerProps {
   selectedCwd: string | null;
   selectedProject: string | null;
   homeDir: string;
-  onSelectCwd: (cwd: string) => void;
+  onSelectCwd: (cwd: string, validated?: ValidatedProjectDirectory) => void;
   /** "block" fills its container (sidebar empty state); "inline" is a compact toolbar trigger. */
   variant?: "block" | "inline";
   disabled?: boolean;
@@ -58,21 +58,33 @@ export function shouldShowProjectFilter(recentProjects: string[]): boolean {
   return recentProjects.length > MAX_VISIBLE_PROJECTS;
 }
 
-/** Open the desktop folder dialog and return the server-validated project path. */
-export async function selectProjectDirectoryNative(selectedCwd: string | null, homeDir: string): Promise<string | null> {
-  const path = await selectDirectoryNative(selectedCwd ?? (homeDir || undefined));
-  if (path === null) return null;
+export interface ValidatedProjectDirectory {
+  cwd: string;
+  projectRoot?: string | null;
+  projectKey?: string | null;
+}
 
+async function validateProjectDirectory(path: string): Promise<ValidatedProjectDirectory> {
   const res = await fetch("/api/cwd/validate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ cwd: path }),
   });
-  const data = await res.json().catch(() => ({})) as { cwd?: string; error?: string };
+  const data = await res.json().catch(() => ({})) as Partial<ValidatedProjectDirectory> & { error?: string };
   if (!res.ok || data.error) {
     throw new Error(data.error ?? `HTTP ${res.status}`);
   }
-  return data.cwd ?? path;
+  return { cwd: data.cwd ?? path, projectRoot: data.projectRoot, projectKey: data.projectKey };
+}
+
+/** Open the native dialog and keep the validated identity alongside the selected cwd. */
+export async function selectValidatedProjectDirectoryNative(selectedCwd: string | null, homeDir: string): Promise<ValidatedProjectDirectory | null> {
+  const path = await selectDirectoryNative(selectedCwd ?? (homeDir || undefined));
+  return path === null ? null : validateProjectDirectory(path);
+}
+
+export async function selectProjectDirectoryNative(selectedCwd: string | null, homeDir: string): Promise<string | null> {
+  return (await selectValidatedProjectDirectoryNative(selectedCwd, homeDir))?.cwd ?? null;
 }
 
 export function ProjectPicker({ recentProjects, selectedCwd, selectedProject, homeDir, onSelectCwd, variant = "block", disabled }: ProjectPickerProps) {
@@ -110,17 +122,8 @@ export function ProjectPicker({ recentProjects, selectedCwd, selectedProject, ho
     setCustomPathValidating(true);
     setCustomPathError(null);
     try {
-      const res = await fetch("/api/cwd/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: path }),
-      });
-      const data = await res.json().catch(() => ({})) as { cwd?: string; error?: string };
-      if (!res.ok || data.error) {
-        setCustomPathError(data.error ?? `HTTP ${res.status}`);
-        return false;
-      }
-      onSelectCwd(data.cwd ?? path);
+      const validated = await validateProjectDirectory(path);
+      onSelectCwd(validated.cwd, validated);
       closeDropdown();
       return true;
     } catch (e) {
@@ -144,9 +147,9 @@ export function ProjectPicker({ recentProjects, selectedCwd, selectedProject, ho
     // path browser (users should retry the native picker or see the error).
     try {
       setCustomPathError(null);
-      const path = await selectProjectDirectoryNative(selectedCwd, homeDir);
-      if (path === null) return;
-      onSelectCwd(path);
+      const validated = await selectValidatedProjectDirectoryNative(selectedCwd, homeDir);
+      if (validated === null) return;
+      onSelectCwd(validated.cwd, validated);
       closeDropdown();
     } catch (e) {
       setCustomPathError(e instanceof Error ? e.message : String(e));

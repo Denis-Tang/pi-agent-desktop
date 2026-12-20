@@ -28,7 +28,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { formatCompactRelativeTime, formatRelativeTime } from "@/lib/i18n/format";
 import { createPortal } from "react-dom";
 import { agentMark, AtelierIcon } from "./AtelierIcon";
-import { ProjectPicker, selectProjectDirectoryNative } from "./ProjectPicker";
+import { ProjectPicker, selectValidatedProjectDirectoryNative, type ValidatedProjectDirectory } from "./ProjectPicker";
 import {
   ProjectContextMenu,
   currentCheckout,
@@ -354,7 +354,9 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
       if (entry.pinnedAt !== undefined) pinned.add(id);
       if (entry.archivedAt !== undefined) archived.add(id);
     }
-    for (const entry of Object.values(sessionUi.state.projects)) projects.add(entry.root);
+    for (const entry of Object.values(sessionUi.state.projects)) {
+      if (entry.pinnedAt !== undefined) projects.add(entry.root);
+    }
     for (const entry of Object.values(sessionUi.state.archivedProjects ?? {})) archivedProjects.add(entry.root);
     return { pinned, archived, projects, archivedProjects };
   }, [legacyUiFlags, sessionUi.state]);
@@ -695,9 +697,11 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     applySessionUiChange({ action: "set", ids: [id], archived: !uiFlags.archived.has(id) });
   }, [applySessionUiChange, uiFlags]);
   const toggleProjectPin = useCallback((root: string) => {
-    // A file written by pi-web may key the project by another projectKey than its root.
-    const key = Object.entries(sessionUi.state.projects).find(([, entry]) => entry.root === root)?.[0] ?? root;
-    applySessionUiChange({ action: "pin-project", projectKey: key, root, pinned: !uiFlags.projects.has(root) });
+    // A legacy pin can be keyed differently from the explicitly added project.
+    const pinned = uiFlags.projects.has(root);
+    const key = Object.entries(sessionUi.state.projects)
+      .find(([, entry]) => entry.root === root && (!pinned || entry.pinnedAt !== undefined))?.[0] ?? root;
+    applySessionUiChange({ action: "pin-project", projectKey: key, root, pinned: !pinned });
   }, [applySessionUiChange, sessionUi.state.projects, uiFlags]);
 
   // The project archive store (also read by AppShell) follows the server state.
@@ -1312,6 +1316,23 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     onNewSession?.(tempId, cwd, workspaceKind);
   }, [selectedCwd, newSessionDefaultCwd, archivedProjectRoots, onNewSession, projectRootFor, isChatCwd, isCloudWorkspaceHint, t]);
 
+  const activateAddedProject = useCallback((cwd: string, validated?: ValidatedProjectDirectory) => {
+    if (!validated?.projectRoot || !validated.projectKey) {
+      activateProject(cwd);
+      return;
+    }
+    const { projectKey, projectRoot: root } = validated;
+    restoreProjectRoot(root);
+    setSelectedCwd(cwd);
+    // A new project has no sessions to match an active filter.
+    setSessionQuery("");
+    setContentSearch(false);
+    writeProjectsSectionCollapsed(false);
+    if (sessionUi.state.projects[projectKey]?.addedAt === undefined) {
+      applySessionUiChange({ action: "add-project", projectKey, root });
+    }
+  }, [activateProject, applySessionUiChange, sessionUi.state.projects]);
+
   const handleAddProject = useCallback(async () => {
     if (!isTauriDesktop()) {
       setProjectPickerOpen(true);
@@ -1319,12 +1340,12 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     }
 
     try {
-      const cwd = await selectProjectDirectoryNative(selectedCwd, homeDir);
-      if (cwd) activateProject(cwd);
+      const validated = await selectValidatedProjectDirectoryNative(selectedCwd, homeDir);
+      if (validated) activateAddedProject(validated.cwd, validated);
     } catch (error) {
       console.error("Failed to select project folder:", error);
     }
-  }, [selectedCwd, homeDir, activateProject]);
+  }, [selectedCwd, homeDir, activateAddedProject]);
 
   const archiveProject = useCallback((projectRoot: string) => {
     archiveProjectRoot(projectRoot);
@@ -1558,7 +1579,11 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     : orderedChatFamilies.filter((family) => archivedChats.has(family.root.id));
   const sessionFamilies = listSessionFamilies(projectSessions);
   const sessionsById = useMemo(() => new Map(allSessions.map((session) => [session.id, session])), [allSessions]);
-  const allProjects = groupByProject(projectSessions, { runningIds: runningSessionIds, unreadIds: unreadSessionIds });
+  const allProjects = groupByProject(projectSessions, {
+    runningIds: runningSessionIds,
+    unreadIds: unreadSessionIds,
+    savedProjects: trimmedSessionQuery ? undefined : sessionUi.state.projects,
+  });
   const activeProjects = pinnedFirst(
     allProjects.filter((group) => !archivedProjectRoots.has(group.projectRoot)),
     (group) => pinnedProjects.has(group.projectRoot),
@@ -1892,6 +1917,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
 
   const renderTimeline = () => (
     <div className="sidebar-project-timeline">
+      {activeProjects.filter((group) => group.sessions.length === 0).map((group) => renderProjectGroup(group))}
       {timelineFamilies.map((family) => {
         const node = timelineRootNodes.get(family.root.id);
         if (!node) return null;
@@ -2489,8 +2515,8 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
               selectedCwd={selectedCwdProp && !isChatCwd(selectedCwdProp) ? selectedCwdProp : null}
               selectedProject={selectedProjectRoot}
               homeDir={homeDir}
-              onSelectCwd={(cwd) => {
-                activateProject(cwd);
+              onSelectCwd={(cwd, validated) => {
+                activateAddedProject(cwd, validated);
                 setProjectPickerOpen(false);
               }}
               variant="block"

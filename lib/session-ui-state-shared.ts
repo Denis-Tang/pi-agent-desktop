@@ -1,6 +1,6 @@
 // The sidebar's own UI state for sessions and projects: which session families
-// are pinned or archived, which projects are pinned, the order of the project
-// groups and the names the user gave projects. It is pi-web's state,
+// are pinned or archived, which projects are pinned or explicitly added, the
+// order of the project groups and the names the user gave projects. It is pi-web's state,
 // never written into a session's `.jsonl`, so the pi CLI does not see it. The
 // server keeps it in `pi-web-session-state.json` in the agent dir
 // (`lib/session-ui-state.ts`); this module holds the types and the pure rules
@@ -36,7 +36,7 @@ export const ARCHIVED_PROJECTS_MAX_BYTES = 512 * 1024;
 /** Epoch ms, keyed by the FAMILY ROOT session id. */
 export interface SessionUiFamilyState { pinnedAt?: number; archivedAt?: number }
 /** Keyed by projectKey (`workspaceKeyOf`). */
-export interface SessionUiProjectState { pinnedAt: number; root: string }
+export interface SessionUiProjectState { pinnedAt?: number; addedAt?: number; root: string }
 /** Fork: a project moved to the sidebar's Archive group, keyed by projectKey. */
 export interface SessionUiArchivedProjectState { archivedAt: number; root: string }
 export interface SessionUiState {
@@ -75,6 +75,8 @@ export type SessionUiStateRequest =
   /** Undo: writes back exact prior values (null = absent). */
   | { action: "restore"; entries: SessionUiFlagsSnapshot[] }
   | { action: "pin-project"; projectKey: string; root: string; pinned: boolean }
+  /** An explicit folder selection stays visible even without any session files. */
+  | { action: "add-project"; projectKey: string; root: string }
   /** New projects, top first: the ones `projectOrder` lacks go in front of it. Never pushes a key out. */
   | { action: "add-projects"; keys: string[] }
   /**
@@ -221,8 +223,11 @@ function normalizeArchivedProject(value: unknown): SessionUiArchivedProjectState
 }
 
 function normalizeProject(value: unknown): SessionUiProjectState | null {
-  if (!isPlainObject(value) || !isTimestamp(value.pinnedAt) || !isProjectString(value.root)) return null;
-  return { pinnedAt: value.pinnedAt, root: value.root };
+  if (!isPlainObject(value) || !isProjectString(value.root)) return null;
+  const project: SessionUiProjectState = { root: value.root };
+  if (isTimestamp(value.pinnedAt)) project.pinnedAt = value.pinnedAt;
+  if (isTimestamp(value.addedAt)) project.addedAt = value.addedAt;
+  return project.pinnedAt === undefined && project.addedAt === undefined ? null : project;
 }
 
 /** Tolerant: returns a clean state from unknown JSON, dropping malformed entries; null if the root shape is unusable. */
@@ -378,12 +383,16 @@ export function parseSessionUiStateRequest(body: unknown): ParseResult {
       }
       return { ok: true, request: { action: "restore", entries } };
     }
+    case "add-project":
     case "pin-project": {
       if (!isProjectString(body.projectKey)) {
         return { ok: false, error: `projectKey must be a non-empty string of at most ${MAX_PROJECT_STRING_LENGTH} characters` };
       }
       if (!isProjectString(body.root)) {
         return { ok: false, error: `root must be a non-empty string of at most ${MAX_PROJECT_STRING_LENGTH} characters` };
+      }
+      if (body.action === "add-project") {
+        return { ok: true, request: { action: "add-project", projectKey: body.projectKey, root: body.root } };
       }
       if (typeof body.pinned !== "boolean") return { ok: false, error: "pinned must be a boolean" };
       return { ok: true, request: { action: "pin-project", projectKey: body.projectKey, root: body.root, pinned: body.pinned } };
@@ -425,7 +434,7 @@ export function parseSessionUiStateRequest(body: unknown): ParseResult {
       return { ok: true, request: { action: "archive-project", projectKey: body.projectKey, root: body.root, archived: body.archived } };
     }
     default:
-      return { ok: false, error: "action must be \"set\", \"restore\", \"pin-project\", \"add-projects\", \"move-project\", \"rename-project\" or \"archive-project\"" };
+      return { ok: false, error: "action must be \"set\", \"restore\", \"pin-project\", \"add-project\", \"add-projects\", \"move-project\", \"rename-project\" or \"archive-project\"" };
   }
 }
 
@@ -571,19 +580,19 @@ function withProjectMoved(order: readonly string[], key: string, anchor: string,
 /**
  * Where a project goes when it changes band, next to the boundary: a pin at
  * the bottom of the pinned band (after the last pinned key), an unpin at the
- * top of the others (before the first key not pinned). `pinned` holds the
- * pinned projects after the change.
+ * top of the others (before the first key not pinned).
  */
-function withProjectRebanded(order: readonly string[], key: string, pinned: Record<string, SessionUiProjectState>, nowPinned: boolean): string[] {
+function withProjectRebanded(order: readonly string[], key: string, projects: Record<string, SessionUiProjectState>, nowPinned: boolean): string[] {
+  const isPinned = (item: string) => hasOwn(projects, item) && projects[item].pinnedAt !== undefined;
   const list = order.filter((item) => item !== key);
   let index: number;
   if (nowPinned) {
     index = 0;
     list.forEach((item, position) => {
-      if (hasOwn(pinned, item)) index = position + 1;
+      if (isPinned(item)) index = position + 1;
     });
   } else {
-    index = list.findIndex((item) => !hasOwn(pinned, item));
+    index = list.findIndex((item) => !isPinned(item));
     if (index < 0) index = list.length;
   }
   list.splice(index, 0, key);
@@ -640,22 +649,33 @@ export function applySessionUiStateRequest(
     case "pin-project": {
       const { projectKey, root } = request;
       const previous = hasOwn(next.projects, projectKey) ? next.projects[projectKey] : undefined;
+      const wasPinned = previous?.pinnedAt !== undefined;
       if (request.pinned) {
-        if (previous?.root !== root) {
-          next.projects[projectKey] = { pinnedAt: now, root };
+        if (!wasPinned || previous?.root !== root) {
+          next.projects[projectKey] = { ...previous, pinnedAt: now, root };
           changed = true;
         }
-      } else if (previous) {
-        delete next.projects[projectKey];
+      } else if (previous?.pinnedAt !== undefined) {
+        delete previous.pinnedAt;
+        if (previous.addedAt === undefined) delete next.projects[projectKey];
         changed = true;
       }
       // A project that changes band gets a saved place next to the boundary
       // (a new root for a pinned project is no change of band), never at the
       // cost of another key: a full list leaves a project it lacks unsaved.
-      const rebanded = request.pinned ? previous === undefined : previous !== undefined;
+      const rebanded = request.pinned !== wasPinned;
       if (rebanded && next.projectOrder) {
         const order = withProjectRebanded(next.projectOrder, projectKey, next.projects, request.pinned);
         if (orderFits(order.length, orderBytes(order)) && writeProjectOrder(next, order)) changed = true;
+      }
+      break;
+    }
+    case "add-project": {
+      const { projectKey, root } = request;
+      const previous = hasOwn(next.projects, projectKey) ? next.projects[projectKey] : undefined;
+      if (previous?.addedAt === undefined) {
+        next.projects[projectKey] = { ...previous, root, addedAt: now };
+        changed = true;
       }
       break;
     }

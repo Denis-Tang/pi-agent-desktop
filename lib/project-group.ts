@@ -1,3 +1,4 @@
+import type { SessionUiProjectState } from "./session-ui-state-shared";
 import type { SessionInfo } from "./types";
 
 /**
@@ -30,6 +31,18 @@ function basenameOf(path: string): string {
   return idx === -1 ? trimmed : trimmed.slice(idx + 1);
 }
 
+function createGroup(root: string): ProjectGroup {
+  return {
+    projectRoot: root,
+    displayName: basenameOf(root),
+    sessions: [],
+    latestModified: "",
+    unreadIds: new Set<string>(),
+    runningIds: new Set<string>(),
+    branches: [],
+  };
+}
+
 /**
  * Group sessions by project root. Sessions without `projectRoot` (older records
  * built before the server started filling it) fall back to their cwd and are
@@ -45,26 +58,20 @@ function basenameOf(path: string): string {
  */
 export function groupByProject(
   sessions: SessionInfo[],
-  options: { runningIds?: Set<string>; unreadIds?: Set<string> } = {},
+  options: { runningIds?: Set<string>; unreadIds?: Set<string>; savedProjects?: Record<string, SessionUiProjectState> } = {},
 ): ProjectGroup[] {
-  const { runningIds, unreadIds } = options;
+  const { runningIds, unreadIds, savedProjects } = options;
   const groups = new Map<string, ProjectGroup>();
+  const sessionProjectKeys = new Set<string>();
 
   for (const session of sessions) {
     if (session.workspaceKind === "chat") continue;
-    const key = session.projectRoot || session.cwd;
-    let group = groups.get(key);
+    const root = session.projectRoot || session.cwd;
+    if (session.projectKey) sessionProjectKeys.add(session.projectKey);
+    let group = groups.get(root);
     if (!group) {
-      group = {
-        projectRoot: key,
-        displayName: basenameOf(key),
-        sessions: [],
-        latestModified: session.modified,
-        unreadIds: new Set<string>(),
-        runningIds: new Set<string>(),
-        branches: [],
-      };
-      groups.set(key, group);
+      group = createGroup(root);
+      groups.set(root, group);
     }
     group.sessions.push(session);
     if (session.modified > group.latestModified) {
@@ -82,5 +89,15 @@ export function groupByProject(
     group.branches = [...branchSet].sort();
   }
 
-  return [...groups.values()].sort((a, b) => b.latestModified.localeCompare(a.latestModified));
+  // Add only empty groups. A real session with the same server key takes over
+  // even when its recorded path differs in spelling or case.
+  const emptyGroups: ProjectGroup[] = [];
+  const occupiedRoots = new Set(groups.keys());
+  const saved = Object.entries(savedProjects ?? {}).sort(([, a], [, b]) => (b.addedAt ?? 0) - (a.addedAt ?? 0));
+  for (const [key, { root, addedAt }] of saved) {
+    if (addedAt === undefined || occupiedRoots.has(root) || sessionProjectKeys.has(key)) continue;
+    occupiedRoots.add(root);
+    emptyGroups.push(createGroup(root));
+  }
+  return [...emptyGroups, ...[...groups.values()].sort((a, b) => b.latestModified.localeCompare(a.latestModified))];
 }
