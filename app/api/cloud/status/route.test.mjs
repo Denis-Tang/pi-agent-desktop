@@ -26,6 +26,7 @@ function request(body, extra = {}, path = "servers") {
 test("settings, reads and probes require deliberate local requests", async () => {
   for (const h of [{ "x-pi-cloud": "" }, { "x-forwarded-for": "10.0.0.1" }, { origin: "https://example.org" }]) {
     assert.equal((await servers.GET(request(null, h))).status, 403);
+    assert.equal((await servers.GET(request(null, h, "servers?usb=devices"))).status, 403);
     assert.equal((await servers.PUT(request({ revision: "0", servers: [] }, h))).status, 403);
     assert.equal((await status.GET(request(null, h, "status"))).status, 403);
   }
@@ -51,8 +52,11 @@ test("native registry without MCP: atomic edit, stale revision, disabled/removed
   assert.deepEqual(saved.servers, [row]);
   const probe = () => status.GET(request(null, {}, `status?server=${row.id}`));
   assert.equal((await probe()).status, 503);
-  const changed = await servers.PUT(request({ ...saved, servers: [{ ...row, name: "Updated" }] }));
+  const usb = { ...row, transport: "usb", usb: { device: "a".repeat(64), port: 18022 } };
+  const network = { ...row, id: randomUUID(), name: "Network", sshHost: "second-device" };
+  const changed = await servers.PUT(request({ ...saved, servers: [usb, network] }));
   assert.equal(changed.status, 200);
+  assert.deepEqual((await (await servers.GET(request())).json()).servers, [usb, network]);
   assert.equal((await servers.PUT(request({ ...await changed.json(), servers: [] }))).status, 200);
   assert.equal((await probe()).status, 503);
   const path = join(dir, "pi-web", "cloud-servers.json");

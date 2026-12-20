@@ -38,7 +38,7 @@ const emit = (channel, frame) => streams.get(channel)?.write(`data: ${JSON.strin
 const serverId = "10000000-0000-4000-8000-000000000001";
 const taskId = "20000000-0000-4000-8000-000000000002";
 const id = `worker.${serverId}.${taskId}`;
-let running, offline, outdated;
+let running, offline, outdated, mirrorOffline = false;
 const runningFrame = () => ({ type: "running", runningSessionIds: running ? [id] : [], sessionListVersion: running ? 1 : 2 });
 const title = "检查图片导出";
 const assistant = { role: "assistant", provider: "demo", model: "vision", timestamp: Date.now() - 40000, stopReason: "stop" };
@@ -101,7 +101,9 @@ try {
       if (pathname === `/api/sessions/${id}`) {
         if (readConflict) return route.fulfill({ status: 409, json: { code: readConflict, error: "Unsupported" } });
         const history = persisted ? [...messages, live] : messages;
-        return reply({ sessionId: id, info, worker, offline, tree: [], leafId: null, totalActiveMs: 0,
+        // The transcript may still describe the previous running state after
+        // the live channel and sidebar report completion. Stop must still unlock.
+        return reply({ sessionId: id, info, worker: { ...worker, state: "running" }, offline: offline || mirrorOffline, tree: [], leafId: null, totalActiveMs: 0,
           context: { messages: history, entryIds: history.map((_, i) => String(i)), hasMore: false, oldestEntryId: null, model: null } });
       }
       const state = { isStreaming: running, isRunning: running, isPromptRunning: running };
@@ -183,7 +185,8 @@ try {
       await chat.getByText("改动与 PR").click();
       await page.locator(".worker-session-detail .worker-task-review").waitFor();
       await shot("detail");
-      assert.ok(!actions.includes("status"));
+      // One checkout metadata read on opening Changes, not a second run poller.
+      assert.equal(actions.filter(action => action === "status").length, 1);
       await page.locator(".right-panel-tab-strip button").last().click();
       reject = "worker_session";
       await chat.locator("[data-action=send]").click();
@@ -212,6 +215,13 @@ try {
         chat.locator("[data-action=send]").click(),
       ]);
       assert.equal(commands.filter(c => c.type === "prompt").at(-1).images[0].mimeType, "image/png");
+      if (width > 400 && theme === "light") {
+        mirrorOffline = true;
+        await page.reload();
+        await chat.getByText(/已切换为离线查看/).waitFor();
+        mirrorOffline = false;
+        await input.waitFor({ timeout: 12000 });
+      }
       offline = true;
       await page.reload();
       await chat.getByText(/已切换为离线查看/).waitFor();
@@ -245,7 +255,7 @@ try {
         reject = false;
         await page.goto(base + "/?cwd=D%3A%2Fproject");
         const bar = page.locator(".composer-location-bar");
-        const local = page.locator(".composer-workspace-shell textarea");
+        const local = page.locator(".chat-composer textarea");
         const projectMenu = page.getByRole("menu", { name: "项目", exact: true });
         await local.fill("项目草稿");
         await bar.getByRole("button", { name: "项目: project" }).click();
@@ -261,11 +271,12 @@ try {
         assert.equal(await local.inputValue(), "项目草稿");
         await bar.getByRole("button", { name: "工作位置: 本机" }).click();
         const menu = page.getByRole("menu", { name: "工作位置" });
-        const remote = menu.getByRole("menuitemradio", { name: /^远程/ });
+        const remote = menu.locator('[role="menuitemradio"][title="工作室"]');
         await remote.click({ trial: true });
-        assert.deepEqual(await menu.locator("button").allTextContents(), ["本机在这台电脑上运行", "远程在服务器上运行"]);
+        assert.equal(await menu.getByRole("menuitemradio").count(), 2);
+        assert.match(await remote.innerText(), /网络服务器/);
         await remote.click();
-        await bar.getByRole("button", { name: "项目: 选择仓库" }).click();
+        await bar.getByRole("button", { name: "项目: 不选项目" }).click();
         await page.getByRole("menuitem", { name: "GitHub 仓库" }).click();
         await page.getByRole("searchbox", { name: /搜索 GitHub/ }).fill("studio/new");
         await page.getByRole("menuitemradio", { name: "studio/new" }).click();

@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { checkout, github } from './git.mjs';
-import { taskLock } from './projects.mjs';
+import { checkout, checkoutStart, finishBlocker, github } from './git.mjs';
+import { finishTask, taskLock } from './projects.mjs';
 import { readTaskFile, tasks, writeTaskFile } from './tasks.mjs';
 
 const repo = 'test-owner/test-repo';
@@ -184,6 +184,82 @@ test('checkout reserves a new directory, defaults to the given branch, and rejec
   await assert.rejects(checkout(join(root, 'inject'), { repo, base: '--upload-pack=bad' }), failure('invalid_request'));
   await assert.rejects(checkout(join(root, 'main'), { ...fromFeature, branch: 'main' }), failure('branch_conflict'));
   assert.equal(remote.gitCalls.length, count);
+});
+
+test('manual mode starts detached at the latest base, then publishes only the checked-out topic', async t => {
+  const { dir, root, seed, origin, calls, remote, current } = await fixture(t);
+  remote.base = 'existing';
+  fixtureGit(seed, 'switch', remote.base);
+  fixtureGit(seed, 'commit', '--allow-empty', '-m', 'Latest source');
+  fixtureGit(origin, 'fetch', seed, `+${headRef(remote.base)}:${headRef(remote.base)}`);
+  const task = await checkout(dir, { repo, base: remote.base, manualBranch: true });
+  assert.deepEqual(task, { repo, base: remote.base, branch: remote.base, manualBranch: true });
+  assert.equal(fixtureGit(dir, 'branch', '--show-current'), '');
+  assert.equal(fixtureGit(dir, 'rev-parse', 'HEAD'), current(remote.base));
+  assert.equal(fixtureGit(dir, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'), remote.base);
+  await writeFile(join(dir, 'tracked'), 'manual edit\n');
+  const agentPublish = () => github(dir, { action: 'pr', title: 'Manual changes', body: '' }, task, { agent: true });
+  await assert.rejects(agentPublish(), failure('branch_required'));
+  await assert.rejects(github(dir, { action: 'pr' }, { ...task, workspaceKind: 'folder' }), failure('invalid_request'));
+  await assert.rejects(checkout(join(root, 'non-git'), { repo: `PI-SCRATCH/${randomUUID()}`, manualBranch: true }), failure('invalid_request'));
+  assert.equal(calls.length, 0);
+  const detached = await diff(dir, task);
+  assert.equal(detached.currentBranch, null);
+  fixtureGit(dir, 'switch', '-c', 'topic/chosen');
+  assert.equal((await diff(dir, task)).currentBranch, 'topic/chosen');
+  await assert.rejects(publish(dir, task, detached), failure('stale_review'));
+  fixtureGit(dir, 'add', 'tracked');
+  fixtureGit(dir, 'commit', '-m', 'Agent makes a local commit');
+  await assert.rejects(publish(dir, task, await diff(dir, task), { branch: 'topic/not-checked-out' }), failure('branch_conflict'));
+  const pr = await agentPublish();
+  assert.equal(pr.head, current('topic/chosen'));
+  assert.equal(calls.find(call => call.method === 'POST').body.head, 'topic/chosen');
+  assert.equal(calls.find(call => call.method === 'POST').body.base, remote.base);
+  assert.deepEqual(await status(dir, task), pr);
+  const merged = await github(dir, { action: 'merge' }, task, { agent: true });
+  assert.equal(merged.state, 'merged');
+  assert.equal(fixtureGit(dir, 'branch', '--show-current'), 'topic/chosen');
+});
+
+test('manual finish checks HEAD and all branch histories, then resumes from the confirmed published branch', async t => {
+  const { root, current } = await fixture(t);
+  const id = randomUUID(), key = randomUUID();
+  const folder = join(root, 'tasks', id), dir = join(folder, 'repo');
+  const run = join(folder, 'runs', key);
+  await mkdir(run, { recursive: true });
+  const task = { ...await checkout(dir, { ...fromMain, manualBranch: true }), id, run: { key }, model: 'fixture/model' };
+  const { head: startHead, tree: startTree } = await checkoutStart(dir);
+  const start = { startHead, startTree };
+  writeTaskFile(join(folder, 'task.json'), task);
+  writeTaskFile(join(folder, 'checkout.json'), start);
+  writeTaskFile(join(run, 'progress.json'), { state: 'completed' });
+  const taskStatus = () => tasks(root, { action: 'status', id });
+  assert.equal((await taskStatus()).currentBranch, null);
+  fixtureGit(dir, 'commit', '--allow-empty', '-m', 'Unpublished detached history');
+  assert.equal(await finishBlocker(dir, task, start), 'unpushed');
+  fixtureGit(dir, 'switch', '-c', 'topic/unpublished');
+  await writeFile(join(dir, 'tracked'), 'Unpublished branch changes\n');
+  fixtureGit(dir, 'add', 'tracked');
+  const unpublished = fixtureGit(dir, 'commit', '-m', 'Unpublished topic');
+  fixtureGit(dir, 'switch', 'main');
+  assert.equal((await taskStatus()).currentBranch, 'main');
+  assert.deepEqual(await finishTask(folder, id), { id, blocked: 'unpushed' });
+  assert.ok(unpublished && fixtureGit(dir, 'show', '--format=', 'topic/unpublished').includes('Unpublished branch changes'));
+  // Explicitly discard the fixture's unpublished branch before testing success.
+  fixtureGit(dir, 'branch', '-D', 'topic/unpublished');
+  fixtureGit(dir, 'switch', '-c', 'topic/published');
+  assert.equal((await taskStatus()).currentBranch, 'topic/published');
+  await writeFile(join(dir, 'tracked'), 'Published changes\n');
+  await publish(dir, task, await diff(dir, task));
+  fixtureGit(dir, 'restore', 'tracked');
+  fixtureGit(dir, 'switch', 'main');
+  assert.deepEqual(await finishTask(folder, id), { id, finished: true, branch: 'topic/published' });
+  assert.equal((await taskStatus()).branch, 'topic/published');
+  assert.equal((await tasks(root, { action: 'list' })).tasks[0].branch, 'topic/published');
+  const resumed = join(root, 'resumed');
+  assert.equal((await checkout(resumed, { repo, base: (await taskStatus()).branch })).base, 'topic/published');
+  assert.equal(fixtureGit(resumed, 'rev-parse', 'HEAD'), current('topic/published'));
+  assert.equal(await readFile(join(resumed, 'tracked'), 'utf8'), 'Published changes\n');
 });
 
 test('abort interrupts a running clone subprocess', async t => {

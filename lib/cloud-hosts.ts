@@ -2,40 +2,43 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createConnection, isIPv4 } from "node:net";
 import { homedir, networkInterfaces } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
 
-export interface Server {
-  id: string;
-  name: string;
-  sshHost: string;
-  enabled: boolean;
-}
+import { UsbIssue, supportsUsb, validUsbBinding, withUsbTunnel, type UsbBinding } from "./cloud-usb.ts";
+
+type ServerFields = { id: string; name: string; sshHost: string; enabled: boolean };
+export type Server = ServerFields & ({ transport?: "ssh"; usb?: never } | { transport: "usb"; usb: UsbBinding });
 
 export const serverPath = () => join(getAgentDir(), "pi-web", "cloud-servers.json");
 const aliasPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 
-// Only an OpenSSH target name is stored. Keys, user, port and host-key aliases
-// belong to the user's SSH configuration, never the browser or a project file.
+// The USB transport stores a device fingerprint and a phone loopback port.
+// SSH keys, user and host-key alias still belong to the user's SSH config.
 export function parseServers(value: unknown): Server[] | null {
   if (!Array.isArray(value) || value.length > 100) return null;
   const ids = new Set<string>(), names = new Set<string>(), hosts = new Set<string>();
   const servers: Server[] = [];
   for (const row of value) {
-    if (!row || typeof row !== "object" || Object.keys(row).length !== 4) return null;
-    const { id, name, sshHost, enabled } = row;
+    if (!row || typeof row !== "object" || Array.isArray(row)
+      || Object.keys(row).some(key => !["id", "name", "sshHost", "enabled", "transport", "usb"].includes(key))) return null;
+    const { id, name, sshHost, enabled, transport, usb } = row;
+    if (transport === "usb" ? !validUsbBinding(usb)
+      : (transport !== undefined && transport !== "ssh") || Object.hasOwn(row, "usb")) return null;
     if (typeof id !== "string" || !uuid.test(id) || ids.has(id)
         || typeof name !== "string" || !name.trim() || name.length > 48 || /[\p{Cc}\p{Cf}]/u.test(name)
-        || typeof sshHost !== "string" || !aliasPattern.test(sshHost)
+        || typeof sshHost !== "string" || aliasPattern.exec(sshHost)?.[0] !== sshHost
         || typeof enabled !== "boolean") return null;
     const label = name.trim().toLowerCase(), host = sshHost.toLowerCase();
     if (names.has(label) || hosts.has(host)) return null;
     ids.add(id);
     names.add(label);
     hosts.add(host);
-    servers.push({ id, name: name.trim(), sshHost, enabled });
+    const fields = { id, name: name.trim(), sshHost, enabled };
+    servers.push(transport === "usb" ? { ...fields, transport, usb }
+      : transport === "ssh" ? { ...fields, transport } : fields);
   }
   return servers;
 }
@@ -49,13 +52,23 @@ export function snapshot(file: Record<string, unknown>) {
   return { servers, revision: file.revision };
 }
 
-// Delivery calls carry only the alias. Resolve it against the same saved
-// snapshot as the API. Never take an address or port from request JSON.
-export function savedServerId(host: string) {
+export class ServerEndpointChanged extends Error {
+  constructor() { super("Development server settings changed; retry with the confirmed server"); }
+}
+
+// An alias is not a server identity. Re-read by ID to check the caller's
+// snapshot, never to select a replacement transport or device for this RPC.
+export function assertServerEndpoint(expected: Server) {
+  let current: Server | undefined;
   try {
     const file = JSON.parse(readFileSync(serverPath(), "utf8"));
-    return snapshot(file).servers.find(s => s.enabled && s.sshHost === host)?.id;
-  } catch { return undefined; }
+    current = snapshot(file).servers.find(row => row.id === expected.id);
+  } catch { throw new ServerEndpointChanged(); }
+  if (!expected.enabled || !current?.enabled || current.sshHost !== expected.sshHost
+    || (current.transport ?? "ssh") !== (expected.transport ?? "ssh")
+    || current.usb?.device !== expected.usb?.device || current.usb?.port !== expected.usb?.port) {
+    throw new ServerEndpointChanged();
+  }
 }
 
 type Entry = { address: string; port: number; verifiedAt: string };
@@ -88,9 +101,11 @@ function remember(id: string, entry?: Entry) {
 }
 
 export class HostIssue extends Error {
-  readonly issue: "host-key" | "missing-alias";
+  readonly issue: "host-key" | "missing-alias" | "usb-host-key-alias" | UsbIssue["issue"];
   constructor(issue: HostIssue["issue"]) {
-    super(issue === "host-key" ? "SSH host key verification failed" : "LAN rediscovery requires HostKeyAlias");
+    super(issue === "host-key" ? "SSH host key verification failed"
+      : issue === "missing-alias" ? "LAN rediscovery requires HostKeyAlias"
+      : issue === "usb-host-key-alias" ? "USB SSH requires HostKeyAlias" : new UsbIssue(issue).message);
     this.issue = issue;
   }
 }
@@ -124,7 +139,7 @@ export const sshProcessOptions = () => ({
 });
 
 export function sshOptions(host: string, command: string, address?: string, saved = true) {
-  if (!aliasPattern.test(host)) throw Error("Invalid worker request");
+  if (aliasPattern.exec(host)?.[0] !== host) throw Error("Invalid worker request");
   if (address !== undefined && !isIPv4(address)) throw Error("Invalid SSH address");
   const args = ["-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8",
     "-oForwardAgent=no", "-oForwardX11=no", "-oClearAllForwardings=yes", "-oPermitLocalCommand=no",
@@ -136,13 +151,65 @@ export function sshOptions(host: string, command: string, address?: string, save
   return [...args, host, command];
 }
 
-export function sshText(args: string[], input: string, timeout: number, signal?: AbortSignal) {
+export function sshText(args: string[], input: string, timeout: number, signal?: AbortSignal, executable = "ssh") {
   return new Promise<string>((resolve, reject) => {
-    const child = execFile("ssh", args, {
+    const child = execFile(executable, args, {
       ...sshProcessOptions(), timeout, maxBuffer: 4194304, signal,
     }, (error, stdout, stderr) => error ? reject(sshFailure(error.code, stderr, !!stdout)) : resolve(stdout));
     child.stdin?.on("error", () => { /* execFile reports early exit */ });
     child.stdin?.end(input);
+  });
+}
+
+type SshInvocation = { executable: string; args: string[] };
+
+export async function withUsbSsh<T>(host: string, usb: UsbBinding, command: string, signal: AbortSignal | undefined,
+  run: (invocation: SshInvocation) => Promise<T>) {
+  try {
+    if (!supportsUsb()) throw new UsbIssue("usb-setup");
+    const windows = process.env.SystemRoot ?? process.env.WINDIR;
+    if (!windows || !isAbsolute(windows)) throw new UsbIssue("usb-setup");
+    const executable = join(windows, "System32", "OpenSSH", "ssh.exe");
+    const base = sshOptions(host, command, "127.0.0.1").slice(0, -2);
+    // CLI options win over the alias's ProxyCommand/ProxyJump and HostName.
+    // The only TCP destination OpenSSH receives is the local one-shot tunnel.
+    base.push("-oProxyCommand=none", "-oCanonicalizeHostname=no", "-oControlPersist=no");
+    const config = await sshText(["-G", ...base, host], "", 3000, signal, executable);
+    const alias = /^hostkeyalias\s+([^\r\n]+)\r?$/im.exec(config)?.[1];
+    if (!alias || !/^[a-zA-Z0-9_.:[\]-]+$/.test(alias) || alias.toLowerCase() === "none") {
+      throw new HostIssue("usb-host-key-alias");
+    }
+    return await withUsbTunnel(usb, signal, port => run({ executable,
+      args: [...base, `-oHostKeyAlias=${alias}`, "-p", String(port), host, command],
+    }));
+  } catch (error) {
+    if (error instanceof UsbIssue) throw new HostIssue(error.issue);
+    throw error;
+  }
+}
+
+export async function withWorkerTransport<T>(server: Server, command: string,
+  signal: AbortSignal | undefined, verify: Verify, run: (invocation: SshInvocation) => Promise<T>) {
+  const { sshHost: host, id } = server ?? {};
+  if (typeof host !== "string" || aliasPattern.exec(host)?.[0] !== host || typeof id !== "string" || !uuid.test(id)) {
+    throw Error("Invalid worker request");
+  }
+  function check(activeSignal?: AbortSignal) { activeSignal?.throwIfAborted(); assertServerEndpoint(server); }
+  check(signal);
+  if (server.transport === "usb") {
+    return { value: await withUsbSsh(host, server.usb, command, signal, invocation => {
+      check(signal); // USB enumeration and the tunnel handshake can take time.
+      return run(invocation);
+    }), address: undefined };
+  }
+  return withCloudHost(host, id, signal, (address, probeSignal) => {
+    // Discovery is shared; the first caller may have been cancelled while
+    // another still needs this read-only candidate probe.
+    check(probeSignal);
+    return verify(address, probeSignal);
+  }, address => {
+    check(signal); // A cache lookup/rediscovery may have happened in the interim.
+    return run({ executable: "ssh", args: sshOptions(host, command, address) });
   });
 }
 

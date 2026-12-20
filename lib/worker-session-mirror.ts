@@ -4,6 +4,7 @@ import { lstat, open, readFile, rename, truncate, unlink } from "node:fs/promise
 import { pipeline } from "node:stream/promises";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
 import { cachedTasks, enabledServer } from "./cloud-delivery-sync.ts";
+import type { Server } from "./cloud-hosts.ts";
 import { workerMirrorStatePath, workerSessionMirrorPath } from "./worker-chat-paths.ts";
 import { HISTORY_TAIL_CHECK_BYTES, type WorkerSessionRef } from "./worker-chat.ts";
 import { workerHistoryRead } from "./worker-ssh.ts";
@@ -48,7 +49,8 @@ async function tail(path: string, size: number) {
   } finally { await f.close(); }
 }
 
-async function download(ref: WorkerSessionRef, path: string, state: string, signal: AbortSignal, minBytes?: number) {
+async function download(ref: WorkerSessionRef, path: string, state: string, signal: AbortSignal,
+  endpoint: Promise<Server | null | undefined>, minBytes?: number) {
   const task = (await cachedTasks(ref.serverId)).find(t => t.id === ref.taskId);
   if (!task) throw Error("Unknown task");
   const current = await local(path, state, false);
@@ -57,8 +59,8 @@ async function download(ref: WorkerSessionRef, path: string, state: string, sign
   const st = await regular(path);
   if (st && st.size > size) await truncate(path, size);
   if (minBytes === undefined && task.sessionBytes === size) return current;
-  const server = await enabledServer(ref.serverId);
-  if (!server) throw Error("Worker unavailable");
+  const server = await endpoint;
+  if (!server || server.id !== ref.serverId) throw Error("Worker unavailable");
   const temp = path + "." + randomUUID() + ".tmp";
   const partial = path + ".part";
   let offset = size, staged = 0, published = 0, complete = 0, reset = false;
@@ -79,7 +81,7 @@ async function download(ref: WorkerSessionRef, path: string, state: string, sign
       signal.throwIfAborted();
       const req = { id: ref.taskId, offset, ...(offset ? { tailSha256: createHash("sha256").update(suffix).digest("hex") } : {}) };
       const sink = createWriteStream(temp, { flags: staged ? "a" : "w", mode: 0o600 });
-      const reply = await workerHistoryRead(server.sshHost, req, sink, { signal });
+      const reply = await workerHistoryRead(server, req, sink, { signal });
       if ("reset" in reply) {
         if (reset || !offset) throw Error("Unstable history");
         reset = true;
@@ -139,18 +141,20 @@ async function download(ref: WorkerSessionRef, path: string, state: string, sign
 /** Bring the mirror up to date (at least `minBytes` when given); see the design doc, section 3. */
 export async function syncWorkerSessionMirror(
   ref: WorkerSessionRef,
-  options?: { signal?: AbortSignal; waitMs?: number; minBytes?: number },
+  options?: { signal?: AbortSignal; waitMs?: number; minBytes?: number; server?: Server | null },
 ): Promise<MirrorResult> {
   const path = workerSessionMirrorPath(ref.serverId, ref.taskId);
   const state = workerMirrorStatePath(ref.serverId, ref.taskId);
   const fallback = () => local(path, state).catch(() => ({ path: null, size: 0, offline: true }));
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  const { signal, waitMs, minBytes } = options ?? {};
+  const { signal, waitMs, minBytes, server } = options ?? {};
   if (signal?.aborted) return fallback();
+  // Capture before queueing, not after the previous transfer has finished.
+  const endpoint = server === undefined ? enabledServer(ref.serverId).catch(() => null) : Promise.resolve(server);
   signal?.addEventListener("abort", cancel, { once: true });
   const next = (pending.get(path) ?? Promise.resolve())
-    .then(() => download(ref, path, state, controller.signal, minBytes))
+    .then(() => download(ref, path, state, controller.signal, endpoint, minBytes))
     .catch(fallback).finally(() => {
       if (pending.get(path) === next) pending.delete(path);
     });

@@ -1,21 +1,41 @@
 // Wire contract for the independent SSH Worker, not the Debian session API.
 import {
-  FINISH_BLOCKERS, SETUP_LOG_TAIL_BYTES, projectKey, validSetupScript, validSetupState,
-  type WorkerFinishReply, type WorkerProjectSummary, type WorkerSetupState,
+  FINISH_BLOCKERS, SETUP_LOG_TAIL_BYTES, projectKey, reservedWorkspaceRepo, supportsWorkerWorkspaces, validSetupScript, validSetupState, workerWorkspaceKind,
+  type WorkerFinishReply, type WorkerProjectSummary, type WorkerSetupState, type WorkerWorkspaceKind,
 } from "../lib/worker-projects";
 
 const taskStates = ["starting", "running", "completed", "failed", "stopped"] as const;
 export type WorkerTask = {
   id: string; repo: string; base: string; branch: string; state: (typeof taskStates)[number];
   output: string; error?: string; model: string; finished?: boolean; setup?: WorkerSetupState;
+  manualBranch?: true; currentBranch?: string | null;
 };
 export type WorkerProbe = { installed: boolean; version?: string; github: boolean; authorized: boolean; models: string[] };
-export type WorkerReview = { diff: string; head: string; reviewId: string };
+export type WorkerReview = { diff: string; head: string; reviewId: string; currentBranch?: string | null };
 export type WorkerPR = { number: number; url: string; head: string; state: string };
 export type WorkerStart = {
   repo: string; base: string; branch?: string; prompt: string; model: string;
+  workspaceKind?: WorkerWorkspaceKind;
+  manualBranch?: true;
   images?: { type: "image"; data: string; mimeType: string }[];
 };
+
+/** Return null when sending would pass a non-GitHub workspace to an older Worker. */
+export function workerStartMode(repo: string, version?: string): Pick<WorkerStart, "workspaceKind" | "manualBranch"> | null {
+  const kind = workerWorkspaceKind(repo);
+  if (!kind && (!projectKey(repo) || reservedWorkspaceRepo(repo))) return null;
+  if (!supportsWorkerWorkspaces(version)) return kind ? null : {};
+  return kind ? { workspaceKind: kind } : { manualBranch: true };
+}
+
+export function workerPRBranch(task: WorkerTask, review?: WorkerReview) {
+  // A review is more recent than status and binds the branch on the Worker.
+  const current = review?.currentBranch !== undefined ? review.currentBranch : task.currentBranch;
+  const manual = task.manualBranch === true || current !== undefined;
+  return { manual, working: manual && !task.finished ? current : task.branch || task.base,
+    needsPRBranch: !manual && task.branch === "main",
+    manualTopic: !!current && !["main", task.base.toLowerCase()].includes(current.toLowerCase()) };
+}
 
 type Actions = {
   projects: [Record<string, never>, { projects: WorkerProjectSummary[] }];
@@ -44,6 +64,8 @@ const isTask = (data: unknown): data is WorkerTask => record(data) && text(data.
   && typeof data.branch === "string" && taskStates.some((state) => state === data.state)
   && (data.finished === undefined || typeof data.finished === "boolean")
   && (data.setup === undefined || validSetupState(data.setup))
+  && (data.manualBranch === undefined || data.manualBranch === true)
+  && (data.currentBranch === undefined || data.currentBranch === null || text(data.currentBranch))
   && typeof data.output === "string" && (data.error === undefined || typeof data.error === "string") && isWorkerModel(data.model);
 const isPR = (data: Record<string, unknown>) => Number.isSafeInteger(data.number) && Number(data.number) > 0
   && text(data.url) && text(data.head) && text(data.state) && data.state !== "none";
@@ -66,13 +88,15 @@ function validResult(action: keyof Actions, data: unknown, fields: Actions[keyof
     case "clearCache":
     case "deleteProject": return data.ok === true;
     case "finish": return "id" in fields && data.id === fields.id && (data.finished === true
-      ? data.blocked === undefined : data.finished === undefined && FINISH_BLOCKERS.some(reason => reason === data.blocked));
+      ? data.blocked === undefined && (data.branch === undefined || text(data.branch))
+      : data.finished === undefined && FINISH_BLOCKERS.some(reason => reason === data.blocked));
     case "setupLog": return typeof data.log === "string" && new TextEncoder().encode(data.log).length <= SETUP_LOG_TAIL_BYTES;
     case "probe": return typeof data.installed === "boolean" && (data.version === undefined || text(data.version))
       && typeof data.github === "boolean" && typeof data.authorized === "boolean"
       && Array.isArray(data.models) && data.models.every((model) => typeof model === "string");
     case "list": return Array.isArray(data.tasks) && data.tasks.every(isTask);
-    case "diff": return typeof data.diff === "string" && text(data.head) && text(data.reviewId);
+    case "diff": return typeof data.diff === "string" && text(data.head) && text(data.reviewId)
+      && (data.currentBranch === undefined || data.currentBranch === null || text(data.currentBranch));
     case "prStatus": return data.state === "none" || isPR(data);
     case "pr": return isPR(data);
     case "merge": return isPR(data) && "number" in fields && data.number === fields.number;

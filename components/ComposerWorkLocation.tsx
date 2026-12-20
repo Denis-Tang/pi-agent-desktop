@@ -1,20 +1,24 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 import { isImeComposing } from "@/lib/ime";
 import { getProjectDisplayName } from "@/lib/project-display";
+import { workerWorkspaceKind } from "@/lib/worker-projects";
 import { AtelierIcon } from "./AtelierIcon";
 import { LocalBranchChoices, RemoteBranchChoices, WorkLocationChoices, WorkProjectChoices } from "./ComposerWorkLocationChoices";
+import { useWorkLocationText } from "./ComposerWorkLocationText";
 import { getCloudJSON, rememberRemoteProject } from "./composer-cloud-projects";
+import { useRemoteWorkspaces } from "./remote-workspaces";
 
 export interface CloudServer {
   id: string;
   name: string;
   sshHost: string;
   enabled: boolean;
+  transport?: "usb" | "ssh";
 }
 
 interface CloudServerCatalog {
@@ -29,7 +33,8 @@ function isCloudServerCatalog(value: unknown): value is CloudServerCatalog {
     && value.servers.every((server) => server && typeof server === "object"
       && typeof server.id === "string" && server.id.trim()
       && typeof server.name === "string" && server.name.trim()
-      && typeof server.sshHost === "string" && typeof server.enabled === "boolean");
+      && typeof server.sshHost === "string" && typeof server.enabled === "boolean"
+      && (server.transport === undefined || server.transport === "usb" || server.transport === "ssh"));
 }
 
 export function useCloudServerCatalog() {
@@ -62,11 +67,11 @@ export function useCloudServerCatalog() {
   return { catalog, openCatalog: () => { if (!catalog && !pending.current) reload(); } };
 }
 
-function ComposerLocationMenu({ label, value, title, icon, disabled, onOpen, children }: {
+export function ComposerLocationMenu({ label, value, title, icon, disabled, onOpen, children }: {
   label: string;
   value: string;
   title?: string;
-  icon: "local" | "cloud" | "branch" | "folder";
+  icon: "local" | "cloud" | "server" | "branch" | "folder";
   disabled?: boolean;
   onOpen?: () => void;
   children: (close: () => void) => ReactNode;
@@ -77,9 +82,18 @@ function ComposerLocationMenu({ label, value, title, icon, disabled, onOpen, chi
   const menuId = useId();
   if (disabled && anchor) setAnchor(null);
   const close = useCallback(() => setAnchor(null), []);
-  useMenuNavigation(anchor !== null, menuRef, close);
+  const open = anchor !== null;
+  useMenuNavigation(open, menuRef, close);
+  // A loading/upgrade notice can move the composer while the popup is open.
+  useLayoutEffect(() => {
+    if (!anchor || !triggerRef.current) return;
+    const { left, top, bottom } = triggerRef.current.getBoundingClientRect();
+    if (left !== anchor.left || top !== anchor.top || bottom !== anchor.bottom) {
+      setAnchor({ left, top, bottom, viewport: window.innerHeight });
+    }
+  }, [anchor, children]);
   useEffect(() => {
-    if (!anchor) return;
+    if (!open) return;
     const search = menuRef.current?.querySelector<HTMLInputElement>(".workspace-search input");
     if (search) search.focus({ preventScroll: true });
     else if (!menuRef.current?.contains(document.activeElement)) menuRef.current?.focus({ preventScroll: true });
@@ -95,7 +109,7 @@ function ComposerLocationMenu({ label, value, title, icon, disabled, onOpen, chi
       document.removeEventListener("pointerdown", onOutside);
       window.removeEventListener("resize", close);
     };
-  }, [anchor, close, menuId]);
+  }, [open, close, menuId]);
   const toggle = (button: HTMLButtonElement) => {
     if (anchor) return close();
     button.focus({ preventScroll: true });
@@ -103,7 +117,8 @@ function ComposerLocationMenu({ label, value, title, icon, disabled, onOpen, chi
     onOpen?.();
     setAnchor({ left, top, bottom, viewport: window.innerHeight });
   };
-  const above = anchor && (anchor.top >= 292 || anchor.top >= anchor.viewport - anchor.bottom);
+  // Use the space above the editor when it can show several rows. Tall menus scroll in that space.
+  const above = anchor && (anchor.top >= 200 || anchor.top >= anchor.viewport - anchor.bottom);
   return <>
     <button ref={triggerRef} disabled={disabled} type="button" className="chat-project-context composer-location-chip"
       aria-label={`${label}: ${value}`} title={title ?? value} aria-haspopup="menu" aria-expanded={anchor !== null} aria-controls={anchor ? menuId : undefined}
@@ -136,7 +151,7 @@ function ComposerLocationMenu({ label, value, title, icon, disabled, onOpen, chi
   </>;
 }
 
-/** An empty repo is an unready remote draft; an empty branch uses the repository default. */
+/** The repo identifies a GitHub repository, named folder or scratch workspace. An empty branch uses the repository default. */
 export interface RemoteTarget { server: CloudServer; repo: string; branch: string }
 
 export interface ComposerGitPage {
@@ -164,23 +179,29 @@ export interface CloudLocationPicker {
 
 export function ComposerWorkLocation({ selected, disabled, ...picker }: CloudLocationPicker & { selected: RemoteTarget | null; disabled?: boolean }) {
   const { t } = useI18n();
+  const tr = useWorkLocationText();
+  const workspaces = useRemoteWorkspaces();
   const available = picker.catalog?.servers.some((item) => item.id === selected?.server.id && item.enabled);
-  const project = selected ? selected.repo || t("chat.cloudRepoChoose")
+  const usb = selected?.server.transport === "usb";
+  const kind = workerWorkspaceKind(selected?.repo);
+  const project = selected ? kind === "folder"
+    ? workspaces.find((item) => item.serverId === selected.server.id && item.repo === selected.repo)?.name ?? tr("remoteFolder")
+    : kind === "scratch" ? t("chat.locationNoProject") : selected.repo || t("chat.cloudRepoChoose")
     : picker.noProject ? t("chat.locationNoProject") : getProjectDisplayName(picker.cwd, picker.projects);
   return <>
-    <ComposerLocationMenu label={t("chat.workLocation")} value={t(selected ? "chat.locationRemote" : "chat.locationLocal")}
-      title={selected?.server.name} icon={selected ? "cloud" : "local"} disabled={disabled} onOpen={picker.openCatalog}>
+    <ComposerLocationMenu label={t("chat.workLocation")} value={selected ? tr(usb ? "usb" : "network") : t("chat.locationLocal")}
+      title={selected?.server.name} icon={selected ? usb ? "cloud" : "server" : "local"} disabled={disabled} onOpen={picker.openCatalog}>
       {(close) => <WorkLocationChoices picker={picker} selected={selected} close={close} />}
     </ComposerLocationMenu>
-    <ComposerLocationMenu label={t("workspace.project")} icon={selected ? "cloud" : "folder"}
+    <ComposerLocationMenu label={t("workspace.project")} icon={selected && !kind ? "cloud" : "folder"}
       value={project} disabled={disabled}>
-      {(close) => <WorkProjectChoices picker={picker} selected={selected} close={close} />}
+      {(close) => <WorkProjectChoices picker={picker} selected={selected} workspaces={workspaces} close={close} />}
     </ComposerLocationMenu>
-    {(selected ? Boolean(selected.repo) : !picker.noProject) && <ComposerLocationMenu label={t("chat.workLocationBranch")} icon="branch"
+    {(selected ? Boolean(selected.repo && !kind) : !picker.noProject) && <ComposerLocationMenu label={t("chat.workLocationBranch")} icon="branch"
       value={selected ? selected.branch || t("chat.locationRepoDefault") : picker.branch || t("chat.workLocationBranch")}
       disabled={disabled || (selected ? !available : !picker.openBranches)}>
       {(close) => selected ? <RemoteBranchChoices target={selected} select={(branch) => {
-        rememberRemoteProject(selected.repo, branch);
+        rememberRemoteProject(selected.server.id, selected.repo, branch);
         close(); picker.choose({ ...selected, branch });
       }} /> : <LocalBranchChoices picker={picker} close={close} />}
     </ComposerLocationMenu>}

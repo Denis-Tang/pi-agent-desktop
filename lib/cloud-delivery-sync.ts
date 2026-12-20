@@ -11,9 +11,10 @@ import {
 import { validSetupState, type WorkerSetupState } from "./worker-projects.ts";
 import type { WorkerTask } from "../components/worker-task-client";
 import type { readServers } from "./cloud-servers";
+import type { Server } from "./cloud-hosts.ts";
 import { WorkerFrameMismatch, workerReadStream, workerSSH } from "./worker-ssh.ts";
 
-type Deps = Partial<{ readServers: typeof readServers; workerSSH: typeof workerSSH; workerReadStream: typeof workerReadStream }>;
+type Options = Partial<{ server: Server; readServers: typeof readServers; workerSSH: typeof workerSSH; workerReadStream: typeof workerReadStream }>;
 type Session = {
   sync?: Promise<void>; listed?: boolean; again?: boolean; pending: number;
   offline: boolean; workerOutdated?: boolean; lastSyncedAt?: string;
@@ -290,8 +291,9 @@ type Copies = Map<string, { dir: string; path: string }>;
 
 // A single writer owns this server. Only a verified complete part becomes
 // visible under files/. Preserve interrupted transfers for the next request.
-async function transfer(serverId: string, host: string, view: DeliveryView, item: DeliveryItem,
+async function transfer(server: Server, view: DeliveryView, item: DeliveryItem,
   copies: Copies, read: typeof workerReadStream, lastSyncedAt?: string) {
+  const serverId = server.id;
   const { id, taskId } = view.manifest;
   const dir = deliveryDir(serverId, taskId, id);
   const part = partial(serverId, taskId, item);
@@ -325,7 +327,7 @@ async function transfer(serverId: string, host: string, view: DeliveryView, item
         const sink = createWriteStream(part, { flags: existing ? "a" : "wx", mode: 0o600 });
         const closed = finished(sink);
         try {
-          await Promise.all([closed, read(host, { action: "deliveryRead", id: taskId, deliveryId: id,
+          await Promise.all([closed, read(server, { action: "deliveryRead", id: taskId, deliveryId: id,
             path: item.path, offset }, sink, { size: item.size, sha256: item.sha256 })]);
         } finally {
           sink.destroy();
@@ -354,8 +356,9 @@ async function transfer(serverId: string, host: string, view: DeliveryView, item
   await save(dir, view, lastSyncedAt);
 }
 
-async function download(serverId: string, taskId: string, host: string, deps: Deps,
+async function download(server: Server, taskId: string, deps: Options,
   selection: DeliveryManifest[] | { id: string; path: string }) {
+  const serverId = server.id;
   const cached = await readDeliveries(serverId, taskId);
   const views = new Map(cached.deliveries.map(view => [view.manifest.id, view]));
   const copies: Copies = new Map();
@@ -372,7 +375,7 @@ async function download(serverId: string, taskId: string, host: string, deps: De
     const view = views.get(selection.id);
     const item = view?.manifest.items.find(i => i.path === selection.path && !i.auto);
     if (!view || !item) throw Error("Unknown manual file");
-    return transfer(serverId, host, view, item, copies, read, cached.lastSyncedAt);
+    return transfer(server, view, item, copies, read, cached.lastSyncedAt);
   }
   const work: DeliveryView[] = [];
   for (const manifest of selection) {
@@ -392,25 +395,23 @@ async function download(serverId: string, taskId: string, host: string, deps: De
   for (const view of work) {
     for (const item of view.manifest.items) {
       if (!item.auto) continue;
-      await transfer(serverId, host, view, item, copies, read, cached.lastSyncedAt);
+      await transfer(server, view, item, copies, read, cached.lastSyncedAt);
     }
   }
 }
 
-export function syncDeliveries(serverId: string, taskId: string, deps: Deps = {}) {
+export function syncDeliveries(serverId: string, taskId: string, deps: Options = {}) {
   const row = session(serverId, taskId);
   if (row.sync) {
     if (row.listed) row.again = true;
     return row.sync;
   }
-  async function sync() {
-    const server = await enabledServer(serverId, deps.readServers);
-    if (!server) throw Error("Server not enabled");
+  async function sync(server: Server) {
     const manifests: DeliveryManifest[] = [];
     let cursor: string | undefined;
     let count = 0;
     do {
-      const result = await (deps.workerSSH ?? workerSSH)(server.sshHost, { action: "deliveries", id: taskId, ...(cursor && { cursor }) })
+      const result = await (deps.workerSSH ?? workerSSH)(server, { action: "deliveries", id: taskId, ...(cursor && { cursor }) })
         .catch(() => undefined);
       row.listed = true;
       row.offline = !result;
@@ -423,13 +424,15 @@ export function syncDeliveries(serverId: string, taskId: string, deps: Deps = {}
       cursor = result.next;
     } while (cursor && count < MAX_LISTED_DELIVERIES);
     if (manifests.length === count) row.lastSyncedAt = new Date().toISOString();
-    await enqueue(serverId, row, () => download(serverId, taskId, server.sshHost, deps, manifests));
+    await enqueue(serverId, row, () => download(server, taskId, deps, manifests));
   }
   row.sync = (async () => {
     try {
+      const server = deps.server ?? await enabledServer(serverId, deps.readServers);
+      if (!server || server.id !== serverId) throw Error("Server not enabled");
       do {
         row.again = row.listed = false;
-        await sync();
+        await sync(server);
       } while (row.again);
     } finally {
       row.sync = undefined;
@@ -438,11 +441,12 @@ export function syncDeliveries(serverId: string, taskId: string, deps: Deps = {}
   return row.sync;
 }
 
-export function downloadItem(serverId: string, taskId: string, deliveryId: string, path: string, deps: Deps = {}) {
+export function downloadItem(serverId: string, taskId: string, deliveryId: string, path: string, deps: Options = {}) {
   const row = session(serverId, taskId);
+  const endpoint = deps.server ?? enabledServer(serverId, deps.readServers).catch(() => undefined);
   return enqueue(serverId, row, async () => {
-    const server = await enabledServer(serverId, deps.readServers);
-    if (!server || !isUuid(deliveryId) || !relativeDeliveryPath(path)) throw Error("Invalid file request");
-    await download(serverId, taskId, server.sshHost, deps, { id: deliveryId, path });
+    const server = await endpoint;
+    if (!server || server.id !== serverId || !isUuid(deliveryId) || !relativeDeliveryPath(path)) throw Error("Invalid file request");
+    await download(server, taskId, deps, { id: deliveryId, path });
   });
 }

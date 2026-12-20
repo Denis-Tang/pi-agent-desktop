@@ -2381,7 +2381,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
 
 
-  const workspace = !compact && Boolean(workLocationControl);
   const projectChip = projectLabel && (
     <ComposerProjectChip
       menuRef={projectDropdownRef}
@@ -2655,7 +2654,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         )}
 
         {/* Main input */}
-        <div className={workspace ? "composer-workspace-shell" : undefined} style={{ position: "relative", minWidth: 0 }}>
+        <div style={{ position: "relative", minWidth: 0 }}>
           {historyMenuOpen && !extensionUiOpen && inputHistory.length > 0 && (
             <div
               ref={historyMenuRef}
@@ -3100,8 +3099,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
           {/* The / @ # triggers, kept out of the placeholder: shown faintly
               beside Send only while the card is focused and empty. */}
-          {workspace && renderControls()}
-          {!workspace && !compact && !remoteTask && !remoteStart && !isNarrow && !isStreaming && value.length === 0 && (
+          {!compact && !remoteTask && !remoteStart && !isNarrow && !isStreaming && value.length === 0 && (
             <span className="composer-trigger-hint" aria-hidden="true">
               {t(chatOnly ? "chat.composerHintChatOnly" : "chat.composerHint")}
             </span>
@@ -3154,16 +3152,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
 
-        {!workspace && renderControls()}
+        {renderControls()}
         </div>
       </div>
     </fieldset>
   );
 
-  // A new session puts the controls between Attach and Send. Existing chats
-  // keep their separate controls row below the editor.
+  // Keep session controls below the editor for both new and existing chats.
   function renderControls() {
-    if (remoteStart) return <div className="composer-remote-controls">{remoteStart.controls}</div>;
+    if (remoteStart) return <div className="chat-composer-controls composer-remote-controls" style={{ marginTop: 6 }}>{remoteStart.controls}</div>;
     if (compact) return null;
     return <div className="chat-composer-controls" style={{
           marginTop: 6,

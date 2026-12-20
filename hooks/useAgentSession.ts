@@ -16,7 +16,7 @@ import { readAgentRunActivity, readConnectedRunActivity } from "@/lib/agent-run-
 import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
 import { normalizeToolCalls } from "@/lib/normalize";
 import { attachmentAwareTitle, splitAttachedFiles } from "@/lib/chat-attachments";
-import { parseWorkerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
+import { LIST_REFRESH_MS, parseWorkerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
 import { AgentCommandError, isPromptRejectedError, sendAgentCommand } from "@/lib/agent-client";
 import { mergeComposerQueueSnapshot, type ComposerQueueActionResult, type PendingComposerMessage } from "@/lib/composer-queue-types";
 import { fetchWithRetry } from "@/lib/fetch-timeout";
@@ -988,6 +988,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return await flight;
   }, [chatWorkspace, seedStreamingSnapshot, setToolPresetState, syncLiveModel]);
 
+  // A timed-out mirror read can outlive a brief disconnect. Once the server
+  // list is online, re-read before enabling input; never send on a stale mirror.
+  const retryWorkerRead = session?.worker && session.worker.offline === false
+    && data?.sessionId === session.id && data.offline ? session.id : null;
+  useEffect(() => {
+    if (!retryWorkerRead) return;
+    const timer = window.setTimeout(() => { void loadSession(retryWorkerRead); }, LIST_REFRESH_MS);
+    return () => window.clearTimeout(timer);
+  }, [retryWorkerRead, loadSession, data]);
+
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
     const requestId = ++contextLoadIdRef.current;
     const isCurrent = () => (
@@ -1892,6 +1902,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const runId = promptRunIdRef.current;
           if (!sid) break;
           loadSession(sid);
+          // Worker state is carried by follow, not the local model/extension endpoint.
+          if (parseWorkerSessionId(sid)) break;
           fetch(`/api/agent/${encodeURIComponent(sid)}`)
             .then((r) => r.json())
             .then((d: { state?: AgentStateResponse }) => {

@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validSendImages } from './chat.mjs';
+import { openWorkerFile, readBytes } from './history.mjs';
 
 export const finishedMessage = 'This work has finished. Start a new session on the same branch to continue.';
 
@@ -29,6 +30,44 @@ export function branchName(value) {
 
 export function newWorkerBranch() {
   return `pi/${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 4)}`;
+}
+
+export function workerWorkspaceKind(repo) {
+  if (typeof repo !== 'string') return;
+  const [owner, key, extra] = repo.split('/');
+  if (extra !== undefined || key?.length !== 36 || !uuid.test(key)) return;
+  return owner === 'pi-workspace' ? 'folder' : owner === 'pi-scratch' ? 'scratch' : undefined;
+}
+
+export function reservedWorkspaceRepo(repo) {
+  return typeof repo === 'string' && workerWorkspaceKind(repo.toLowerCase()) !== undefined;
+}
+
+export function validWorkerWorkspaceStart({ repo, workspaceKind, manualBranch, base, branch }) {
+  const empty = value => value === undefined || value === '';
+  if (workspaceKind !== undefined) {
+    return (workspaceKind === 'folder' || workspaceKind === 'scratch') && workspaceKind === workerWorkspaceKind(repo)
+      && manualBranch === undefined && empty(base) && empty(branch);
+  }
+  return !reservedWorkspaceRepo(repo) && (manualBranch === undefined || manualBranch === false
+    || (manualBranch === true && empty(branch)));
+}
+
+// Validate every path component before use. Folder contents never live under
+// a task or GitHub project directory; scratch also has no publishable repo/.
+export function taskWorkspace(root, dir, task, create = false) {
+  if (task.workspaceKind === undefined) return join(dir, 'repo');
+  if (workerWorkspaceKind(task.repo) !== task.workspaceKind) throw new TaskError('Invalid task workspace');
+  let path = dir;
+  if (task.workspaceKind === 'folder') {
+    const parent = join(root, 'workspaces');
+    if (!directory(parent, create)) throw new TaskError('Task workspace is missing');
+    path = join(parent, task.repo.split('/')[1]);
+  } else {
+    path = join(dir, 'scratch');
+  }
+  if (!directory(path, create)) throw new TaskError('Task workspace is missing');
+  return path;
 }
 
 function prompt(value = '', images) {
@@ -123,10 +162,22 @@ export function markFinished(dir, task) {
   writeTaskFile(join(dir, 'task.json'), task);
 }
 
-export function snapshot(dir, task) {
+function currentWorkBranch(dir) {
+  try {
+    const head = openWorkerFile(dir, 'repo', '.git', 'HEAD');
+    if (!head) return null;
+    try {
+      if (head.size > 272) return null;
+      const match = /^ref: refs\/heads\/(.+)\r?\n$/.exec(readBytes(head.fd, 0, head.size).toString('utf8'));
+      return branchName(match?.[1]) ? match[1] : null;
+    } finally { closeSync(head.fd); }
+  } catch { return null; }
+}
+
+export function snapshot(dir, task, includeCurrentBranch = false) {
   const { id, repo, base = 'main', branch, model, run } = task;
-  if (task.finishing && !lstatSync(join(dir, 'repo'), { throwIfNoEntry: false })) markFinished(dir, task);
-  const setup = setupState(dir);
+  if (task.workspaceKind === undefined && task.finishing && !lstatSync(join(dir, 'repo'), { throwIfNoEntry: false })) markFinished(dir, task);
+  const setup = task.workspaceKind === undefined ? setupState(dir) : undefined;
   const runDir = join(dir, 'runs', run.key);
   directory(runDir);
   let progress = readTaskFile(join(runDir, 'progress.json')) ?? starting;
@@ -142,8 +193,12 @@ export function snapshot(dir, task) {
       progress = { state: progress.state, output: 'Stopping…' };
     }
   }
-  return { id, repo, base, branch, model, runKey: run.key, state: progress.state, output: progress.output,
+  return { id, repo, base, branch: task.finished && branchName(task.finishedBranch) ? task.finishedBranch : branch,
+    model, runKey: run.key, state: progress.state, output: progress.output,
     ...(task.finished ? { finished: true } : {}), ...(setup ? { setup } : {}),
+    ...(task.workspaceKind === undefined ? {} : { workspaceKind: task.workspaceKind }),
+    ...(task.manualBranch === true ? { manualBranch: true,
+      ...(includeCurrentBranch && !task.finished ? { currentBranch: currentWorkBranch(dir) } : {}) } : {}),
     ...(progress.error ? { error: progress.error } : {}) };
 }
 
@@ -242,36 +297,45 @@ export async function tasks(root, req) {
     if (!directory(root) || !directory(store, req.action === 'start')) throw new TaskError('Unknown task');
     const dir = join(store, taskId);
     if (req.action === 'start') {
-      const { repo, model } = req;
+      const { repo, model, workspaceKind, manualBranch } = req;
       let { base = '' } = req;
-      const selected = req.branch === undefined || req.branch === '' ? newWorkerBranch() : req.branch;
-      if (typeof repo !== 'string' || !repoName.test(repo) || /\.git$/i.test(repo) || /\s/.test(repo)) {
-        throw new TaskError('Invalid repository');
-      }
-      if ((base !== '' && !branchName(base)) || !branchName(selected)) throw new TaskError('Invalid branch');
+      if (typeof repo !== 'string' || !repoName.test(repo) || /\.git$/i.test(repo) || /\s/.test(repo)
+        || !validWorkerWorkspaceStart(req)) throw new TaskError('Invalid repository or workspace');
+      const selected = workspaceKind !== undefined || manualBranch === true ? undefined
+        : req.branch === undefined || req.branch === '' ? newWorkerBranch() : req.branch;
+      if ((base !== '' && !branchName(base)) || (selected !== undefined && !branchName(selected))) throw new TaskError('Invalid branch');
       if (typeof model !== 'string' || model.length > 256 || !modelName.test(model) || /\s/.test(model)) {
         throw new TaskError('Invalid model');
       }
       const text = prompt(req.prompt, req.images);
       directory(dir, true);
       const existing = readTaskFile(join(dir, 'task.json'));
-      if (existing) return snapshot(dir, existing);
+      if (existing) {
+        if (existing.workspaceKind !== workspaceKind || !!existing.manualBranch !== (manualBranch === true)
+          || (workspaceKind !== undefined && existing.repo !== repo)) throw new TaskError('Task workspace does not match');
+        return snapshot(dir, existing);
+      }
+      if (workspaceKind !== undefined) {
+        return launch(root, dir, { id: taskId, repo, base: 'workspace', branch: 'workspace', model, workspaceKind,
+          requests: [] }, text, req.images);
+      }
       if (!base) {
         const { defaultBranch } = await import('./git.mjs');
         try { base = await defaultBranch(repo); }
         catch { throw new TaskError('Could not resolve the GitHub default branch. Check access or specify a base branch.'); }
       }
-      if (selected.toLowerCase() === base.toLowerCase() || selected.toLowerCase() === 'main') {
+      if (selected && (selected.toLowerCase() === base.toLowerCase() || selected.toLowerCase() === 'main')) {
         throw new TaskError('Choose a separate working branch.');
       }
       const { launchInProject } = await import('./projects.mjs');
       return await launchInProject(root, repo, taskId, () =>
-        launch(root, dir, { id: taskId, repo, base, branch: selected, model, requests: [] }, text, req.images));
+        launch(root, dir, { id: taskId, repo, base, branch: selected ?? base, model, requests: [],
+          ...(manualBranch === true ? { manualBranch: true } : {}) }, text, req.images));
     }
 
     const task = directory(dir) && readTaskFile(join(dir, 'task.json'));
     if (!task) throw new TaskError('Unknown task');
-    const current = snapshot(dir, task);
+    const current = snapshot(dir, task, req.action === 'status');
     if (req.action === 'status') return current;
     if (req.action === 'stop') {
       if (!active(current.state)) return current;
@@ -285,7 +349,7 @@ export async function tasks(root, req) {
     if (task.requests.includes(requestId)) return current;
     const text = prompt(req.prompt, req.images);
     if (active(current.state)) throw new TaskError('Task is still active');
-    if (!readTaskFile(join(dir, 'checkout.json')) || !directory(join(dir, 'repo'))) {
+    if (!readTaskFile(join(dir, 'checkout.json')) || !directory(taskWorkspace(root, dir, task))) {
       throw new TaskError('Task checkout is not ready');
     }
     return launch(root, dir, task, text, req.images, requestId);

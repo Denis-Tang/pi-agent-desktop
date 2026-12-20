@@ -7,20 +7,18 @@ import { cloudControllerIssueLabel, cloudStatusChecks, isCloudStatus, type Cloud
 import { ChatConfirmDialog } from "./ChatConfirmDialog";
 import { connectionInfo, ConnectionNote, ServerWorkerControls, type ConnectionInfo } from "./ServerWorkerControls";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
-
-interface ServerConfig {
-  id: string;
-  name: string;
-  sshHost: string;
-  enabled: boolean;
-}
+import { AppSelect } from "./AppSelect";
+import { ServerUsbFields, useServerUsbLabels } from "./ServerUsbFields";
+import type { Server as ServerConfig } from "@/lib/cloud-hosts";
 
 interface ServerList {
   servers: ServerConfig[];
   revision: string;
 }
 
-type Draft = Pick<ServerConfig, "name" | "sshHost"> & { id?: string };
+type Draft = Pick<ServerConfig, "name" | "sshHost"> & {
+  id?: string; transport: "ssh" | "usb"; usbDevice: string; usbPort: string;
+};
 type FieldErrors = Partial<Record<"name" | "sshHost", string>>;
 
 const serversUrl = "/api/cloud/servers";
@@ -31,7 +29,9 @@ async function readServerList(response: Response): Promise<ServerList> {
   if (!response.ok) throw new Error("Server list unavailable");
   const data = await response.json() as ServerList | null;
   if (typeof data?.revision !== "string" || !Array.isArray(data.servers) || !data.servers.every(row =>
-    typeof row?.id === "string" && typeof row.name === "string" && typeof row.sshHost === "string" && typeof row.enabled === "boolean",
+    typeof row?.id === "string" && typeof row.name === "string" && typeof row.sshHost === "string" && typeof row.enabled === "boolean"
+      && (row.transport === undefined || row.transport === "ssh" || (row.transport === "usb"
+        && /^[a-f0-9]{64}$/.test(row.usb?.device) && Number.isInteger(row.usb?.port))),
   )) throw new Error("Invalid server list");
   return data;
 }
@@ -63,15 +63,21 @@ function ServerConnectionTest({ server, children }: { server: ServerConfig; chil
     setConnection(null);
     try {
       // Worker SSH is independent of the legacy controller's readiness checks.
-      const probe = await fetch("/api/cloud/worker", {
+      const probeReply = await fetch("/api/cloud/worker", {
         method: "POST", cache: "no-store", signal: controller.signal,
         headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({ action: "probe", serverId: server.id }),
-      }).then(response => response.json()).then(connectionInfo).catch(() => null);
+      }).then(async response => ({ ok: response.ok, info: connectionInfo(await response.json()) })).catch(() => null);
       if (controller.signal.aborted) return;
+      const probe = probeReply?.info ?? null;
       setConnection(probe);
       if (probe?.sshIssue) {
         setResult(null);
+        return;
+      }
+      if (server.transport === "usb") {
+        // Legacy Debian/VPN checks use a separate controller, not USB.
+        setResult(probeReply?.ok ? { online: true, worker: false, vpn: false, debian: false, docker: false } : "error");
         return;
       }
       const response = await fetch(`/api/cloud/status?server=${encodeURIComponent(server.id)}`, {
@@ -106,7 +112,7 @@ function ServerConnectionTest({ server, children }: { server: ServerConfig; chil
         {controllerIssue && <p className="settings-general-error">{t(controllerIssue)}</p>}
         {status && !controllerIssue && (
           <dl className="servers-settings-checks">
-            {cloudStatusChecks.map(check => (
+            {cloudStatusChecks.filter(check => server.transport !== "usb" || check === "online").map(check => (
               <div key={check}>
                 <dt>{t(`servers.status.${check}`)}</dt>
                 <dd data-available={status[check]}>{t(check === "online"
@@ -124,6 +130,7 @@ function ServerConnectionTest({ server, children }: { server: ServerConfig; chil
 
 export function ServersSettings({ active }: { active: boolean }) {
   const { t } = useI18n();
+  const usbText = useServerUsbLabels();
   const id = useId();
   const [list, setList] = useState<ServerList | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -132,6 +139,7 @@ export function ServersSettings({ active }: { active: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [usbErrors, setUsbErrors] = useState({ device: false, port: false });
   const [remove, setRemove] = useState<ServerConfig | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const hostInput = useRef<HTMLInputElement>(null);
@@ -162,7 +170,9 @@ export function ServersSettings({ active }: { active: boolean }) {
     editorOpener.current = opener;
     setError(null);
     setFieldErrors({});
-    setDraft(server ? { id: server.id, name: server.name, sshHost: server.sshHost } : { name: "", sshHost: "" });
+    setUsbErrors({ device: false, port: false });
+    setDraft({ id: server?.id, name: server?.name ?? "", sshHost: server?.sshHost ?? "",
+      transport: server?.transport ?? "ssh", usbDevice: server?.usb?.device ?? "", usbPort: String(server?.usb?.port ?? 18022) });
   }
 
   function closeEditor() {
@@ -211,12 +221,22 @@ export function ServersSettings({ active }: { active: boolean }) {
       (errors.name ? nameInput : hostInput).current?.focus();
       return;
     }
-    const fields = { name: draft.name.trim(), sshHost: draft.sshHost };
+    const port = Number(draft.usbPort);
+    if (draft.transport === "usb") {
+      const usbErrors = { device: !draft.usbDevice, port: !/^\d{1,5}$/.test(draft.usbPort) || port < 1 || port > 65535 };
+      setUsbErrors(usbErrors);
+      if (usbErrors.device || usbErrors.port) return;
+    }
+    const { name, sshHost, transport, usbDevice } = draft;
+    function fields(id: string, enabled: boolean): ServerConfig {
+      const base = { name: name.trim(), sshHost, id, enabled };
+      return transport === "usb" ? { ...base, transport, usb: { device: usbDevice, port } } : base;
+    }
     if (draft.id) {
-      void saveServers(list.servers.map(server => server.id === draft.id ? { ...server, ...fields } : server), closeEditor);
+      void saveServers(list.servers.map(server => server.id === draft.id ? fields(server.id, server.enabled) : server), closeEditor);
     } else {
       try {
-        void saveServers([...list.servers, { ...fields, id: crypto.randomUUID(), enabled: true }], closeEditor);
+        void saveServers([...list.servers, fields(crypto.randomUUID(), true)], closeEditor);
       } catch {
         setError("servers.saveError");
       }
@@ -262,6 +282,14 @@ export function ServersSettings({ active }: { active: boolean }) {
             </label>
             <p id={`${id}-host-hint`} className="settings-option-hint">{t("servers.hostHint")}</p>
             {fieldErrors.sshHost && <p id={`${id}-host-error`} role="alert" className="settings-general-error">{t(fieldErrors.sshHost)}</p>}
+            <label htmlFor={`${id}-transport`}>{usbText.transport}</label>
+            <AppSelect id={`${id}-transport`} aria-label={usbText.transport} value={draft.transport} disabled={saving}
+              options={[{ value: "ssh", label: usbText.ssh }, { value: "usb", label: usbText.usb }]}
+              onValueChange={value => { setDraft({ ...draft, transport: value === "usb" ? "usb" : "ssh" }); setError(null); }} />
+            {draft.transport === "usb" && <ServerUsbFields id={id} device={draft.usbDevice} port={draft.usbPort} disabled={saving}
+              choiceError={usbErrors.device} portError={usbErrors.port}
+              onDevice={usbDevice => { setDraft({ ...draft, usbDevice }); setUsbErrors({ ...usbErrors, device: false }); setError(null); }}
+              onPort={usbPort => { setDraft({ ...draft, usbPort }); setUsbErrors({ ...usbErrors, port: false }); setError(null); }} />}
             {errorMessage && <p role="alert" className="settings-general-error">{errorMessage}</p>}
             <div className="settings-action-group">
               <ConfigButton variant="primary" type="submit" disabled={saving}>{t(saving ? "servers.saving" : "servers.save")}</ConfigButton>
@@ -278,6 +306,7 @@ export function ServersSettings({ active }: { active: boolean }) {
                   <div className="settings-option-text">
                     <h4 className="settings-option-title">{server.name}</h4>
                     <code className="settings-option-hint">{server.sshHost}</code>
+                    {server.transport === "usb" && <span className="settings-option-hint"> · {usbText.usb}</span>}
                   </div>
                   <div className="servers-settings-switch">
                     <span className="settings-option-hint">{t(server.enabled ? "servers.enabled" : "servers.disabled")}</span>
@@ -286,11 +315,12 @@ export function ServersSettings({ active }: { active: boolean }) {
                       onChange={enabled => void saveServers(list.servers.map(item => item.id === server.id ? { ...item, enabled } : item))} />
                   </div>
                 </div>
-                <ServerConnectionTest key={`${server.sshHost}/${server.enabled}`} server={server}>
+                <ServerConnectionTest key={`${server.sshHost}/${server.enabled}/${server.usb?.device}/${server.usb?.port}`} server={server}>
                   <ConfigButton size="small" disabled={saving || editing} onClick={event => openEditor(event.currentTarget, server)}>{t("servers.edit")}</ConfigButton>
                   <ConfigButton variant="ghost" size="small" disabled={saving || editing} onClick={() => { setError(null); setRemove(server); }}>{t("servers.remove")}</ConfigButton>
                 </ServerConnectionTest>
-                {server.enabled && <ServerWorkerControls key={server.sshHost} serverId={server.id} disabled={saving || editing || remove !== null} />}
+                {server.enabled && <ServerWorkerControls key={`${server.sshHost}/${server.usb?.device}/${server.usb?.port}`}
+                  serverId={server.id} disabled={saving || editing || remove !== null} />}
               </li>
             ))}
           </ul>)}

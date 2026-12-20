@@ -19,19 +19,21 @@ const worker = {
   state: "running", offline: false,
 };
 
-test("the location menu has exactly two choices; only multiple enabled servers need a submenu", () => {
-  const servers = [{ id: "a", name: "A", enabled: true }, { id: "b", name: "B", enabled: false }];
+test("the location menu renders local and the enabled devices, distinguished by transport", () => {
+  const servers = [{ id: "a", name: "USB fixture", enabled: true, transport: "usb" },
+    { id: "b", name: "Network fixture", enabled: false }];
   const menu = () => render(WorkLocationChoices, { picker: { catalog: { servers } }, selected: null });
   const single = menu();
   assert.equal(single.match(/<button /g)?.length, 2);
   assert.equal(single.match(/<small>/g)?.length, 2);
-  assert.match(single, /Local|本机|本機/);
-  assert.match(single, /Remote|远程|遠端/);
-  assert.doesNotMatch(single, /Worker|Debian|remote folder|远程文件夹|遠端資料夾|aria-haspopup/);
+  assert.match(single, /Local/);
+  assert.match(single, /Remote USB[\s\S]*USB fixture/);
+  assert.doesNotMatch(single, /Network fixture|Worker|Debian|remote folder|aria-haspopup/);
   servers[1].enabled = true;
   const multi = menu();
-  assert.equal(multi.match(/<button /g)?.length, 2);
-  assert.equal(multi.match(/aria-haspopup="menu"/g)?.length, 1);
+  assert.equal(multi.match(/<button /g)?.length, 3);
+  assert.match(multi, /Network server[\s\S]*Network fixture/);
+  assert.doesNotMatch(multi, /aria-haspopup/);
 });
 
 test("a started Worker task supplies the chat with a desktop id and a project placeholder", () => {

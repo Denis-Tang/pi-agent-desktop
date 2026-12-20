@@ -18,7 +18,7 @@ function renderRow(identity, status = {}) {
     worker: { repo: "owner/repo", serverName: "Lab", ...status },
   };
   return renderToStaticMarkup(h(I18nProvider, null, h(SessionSidebar, {
-    selectedSessionId: session.id, transientWorker: session,
+    selectedSessionId: session.id, transientWorker: session, onNewRemoteSession: () => {},
   })));
 }
 

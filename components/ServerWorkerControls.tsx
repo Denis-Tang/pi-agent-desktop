@@ -4,13 +4,16 @@ import { compareVersions } from "@/lib/worker-chat";
 import { MIN_PROJECT_WORKER_VERSION } from "@/lib/worker-projects";
 import { WorkerProjects } from "./WorkerProjects";
 import { ConfigButton } from "./SettingsUi";
+import { useServerUsbLabels } from "./ServerUsbFields";
+import type { HostIssue } from "@/lib/cloud-hosts";
 
-export type ConnectionInfo = { sshIssue?: "host-key" | "missing-alias"; rediscoveredAddress?: string };
+export type ConnectionInfo = { sshIssue?: HostIssue["issue"]; rediscoveredAddress?: string };
 
 export function connectionInfo(data: unknown): ConnectionInfo | null {
   if (!data || typeof data !== "object") return null;
   const { sshIssue, rediscoveredAddress } = data as Record<string, unknown>;
-  if (sshIssue === "host-key" || sshIssue === "missing-alias") return { sshIssue };
+  if (sshIssue === "host-key" || sshIssue === "missing-alias" || sshIssue === "usb-setup"
+    || sshIssue === "usb-device" || sshIssue === "usb-host-key-alias") return { sshIssue };
   return typeof rediscoveredAddress === "string" ? { rediscoveredAddress } : null;
 }
 
@@ -18,8 +21,10 @@ export function connectionInfo(data: unknown): ConnectionInfo | null {
 // its own error (a security warning must never look like a muted hint).
 export function ConnectionNote({ info, errorClassName = "settings-general-error" }: { info: ConnectionInfo | null; errorClassName?: string }) {
   const { t } = useI18n();
+  const usbText = useServerUsbLabels();
   if (info?.sshIssue === "host-key") return <p role="alert" className={errorClassName}>{t("servers.hostKeyFailed")}</p>;
   if (info?.sshIssue === "missing-alias") return <p className="settings-option-hint">{t("servers.hostKeyAliasHint")}</p>;
+  if (info?.sshIssue) return <p role="alert" className={errorClassName}>{usbText[info.sshIssue]}</p>;
   return info?.rediscoveredAddress
     ? <p className="settings-option-hint">{t("servers.rediscovered", { address: info.rediscoveredAddress })}</p>
     : null;

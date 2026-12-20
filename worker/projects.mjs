@@ -70,7 +70,7 @@ function* sessions(root, repo) {
     const dir = join(store, entry.name);
     if (!lstatSync(join(dir, 'task.json'), { throwIfNoEntry: false })) continue;
     const task = readTask(dir, entry.name);
-    if (!repo || task.repo.toLowerCase() === repo.toLowerCase()) yield { dir, task };
+    if (task.workspaceKind === undefined && (!repo || task.repo.toLowerCase() === repo.toLowerCase())) yield { dir, task };
   }
 }
 
@@ -78,6 +78,7 @@ function* sessions(root, repo) {
 // Never wait for a project lock inside a task mutation.
 export async function finishTask(dir, id, force = false) {
   const task = readTask(dir, id);
+  if (task.workspaceKind !== undefined) return { error: 'This workspace cannot be finished.' };
   const current = snapshot(dir, task);
   if (active(current.state)) return { id, blocked: 'running' };
   if (!current.finished) {
@@ -88,11 +89,19 @@ export async function finishTask(dir, id, force = false) {
       const blocked = await finishBlocker(work, task, readTaskFile(join(dir, 'checkout.json')));
       if (blocked) return { id, blocked };
     }
+    if (task.manualBranch === true && !task.finishing) {
+      const { publishedBranch } = await import('./git.mjs');
+      // Capture the confirmed branch before removing .git. An explicit force
+      // can discard even a corrupt checkout or publication record.
+      task.finishedBranch = await publishedBranch(work, task).catch(error => {
+        if (!force) throw error;
+      });
+    }
     writeTaskFile(join(dir, 'task.json'), { ...task, finishing: true });
     await rm(work, { force: true, recursive: true });
     markFinished(dir, task);
   }
-  return { id, finished: true };
+  return { id, finished: true, ...(task.finishedBranch ? { branch: task.finishedBranch } : {}) };
 }
 
 async function trimCheckouts(root, repo, id) {
@@ -232,6 +241,7 @@ async function list(root) {
 
 function setupLog(root, id) {
   const task = readTask(join(root, 'tasks', id), id);
+  if (task.workspaceKind !== undefined) return { log: '' };
   const file = openWorkerFile(root, 'tasks', id, 'runs', task.run.key, 'setup.log');
   if (!file) return { log: '' };
   try {

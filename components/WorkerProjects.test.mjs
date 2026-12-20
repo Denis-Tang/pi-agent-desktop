@@ -9,7 +9,7 @@ const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { WorkerStartForm } = await jiti.import("./WorkerTaskPanel");
 const { WorkerSessionBar, finishFields } = await jiti.import("./WorkerSessionBar");
 const { canDeleteProject, validProjectEdit } = await jiti.import("./WorkerProjects");
-const { requestWorker } = await jiti.import("./worker-task-client");
+const { requestWorker, workerPRBranch } = await jiti.import("./worker-task-client");
 const serverId = "10000000-0000-4000-8000-000000000001";
 const id = "20000000-0000-4000-8000-000000000002";
 const repo = "studio/gallery";
@@ -30,6 +30,33 @@ test("resume checks out the existing branch as base without creating a new branc
   const html = form(worker.branch);
   assert.match(html, /workerTask.base<input[^>]*value="fix\/export"/);
   assert.match(html, /workerTask.branch<input[^>]*value=""/);
+});
+
+test("manual publish uses the reviewed topic with no branch field and resumes on the confirmed branch", async t => {
+  const task = { ...worker, id, base: "main", branch: "main", manualBranch: true };
+  let branch = null;
+  const signal = new AbortController().signal;
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    const req = JSON.parse(options.body);
+    sent.push(req);
+    return Response.json(req.action === "diff" ? { head: "sha", diff: "changes", reviewId: "review", currentBranch: branch }
+      : req.action === "pr" ? { number: 1, url: "https://github.com/studio/gallery/pull/1", head: "sha", state: "open" }
+      : { id, finished: true, branch });
+  });
+  const review = () => requestWorker(serverId, "diff", { id }, signal);
+  assert.deepEqual(workerPRBranch(task, await review()), { manual: true, manualTopic: false, needsPRBranch: false, working: null });
+  branch = "main";
+  assert.deepEqual(workerPRBranch(task, await review()), { manual: true, manualTopic: false, needsPRBranch: false, working: "main" });
+  branch = "topic/chosen";
+  const shot = await review();
+  const { working, manualTopic, needsPRBranch } = workerPRBranch(task, shot);
+  assert.deepEqual({ working, manualTopic, needsPRBranch }, { working: branch, manualTopic: true, needsPRBranch: false });
+  assert.equal((await requestWorker(serverId, "pr", { id, title: "Ship", expectedHead: shot.head, reviewId: shot.reviewId }, signal)).number, 1);
+  assert.equal("branch" in sent.at(-1), false);
+  const finished = await requestWorker(serverId, "finish", { id }, signal);
+  assert.match(form(finished.branch), /workerTask.base<input[^>]*value="topic\/chosen"/);
+  assert.equal(workerPRBranch({ ...task, manualBranch: undefined }, { head: "old", diff: "changes", reviewId: "old" }).needsPRBranch, true);
 });
 
 test("only an explicit discard after dirty or unpushed sends force", async t => {
@@ -61,6 +88,16 @@ test("deletion requires an exact full name, including case", () => {
 test("empty removes a script, invalid text and oversized UTF-8 are rejected", () => {
   for (const text of ["", "npm ci", "é".repeat(8192)]) assert.ok(validProjectEdit(text));
   for (const text of ["  ", "a\0b", "é".repeat(8193)]) assert.equal(validProjectEdit(text), false);
+});
+
+test("ordinary remote folders and scratch chats never offer repository or checkout deletion controls", () => {
+  for (const owner of ["pi-workspace", "pi-scratch"]) {
+    const repo = `${owner}/e7f2b330-0a11-4ce5-a34d-2c892f37176f`;
+    const bar = offline => render(WorkerSessionBar, { worker: { ...worker, repo, offline } });
+    assert.equal(bar(false), "");
+    assert.doesNotMatch(bar(true), /e7f2b330|Finish work|Changes and PR/);
+    assert.match(bar(true), /worker-session-bar/);
+  }
 });
 
 test("the bar separates version, preparation and finished states", () => {

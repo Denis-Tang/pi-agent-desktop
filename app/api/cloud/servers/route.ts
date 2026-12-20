@@ -1,8 +1,14 @@
 import { isCloudRequest, pickerResponse } from "@/lib/cloud-picker";
 import { parseServers, readServers, saveServers } from "@/lib/cloud-servers";
 import { hasJsonContentType } from "@/lib/request-security";
+import { listUsbDevices, supportsUsb } from "@/lib/cloud-usb";
 
 export function GET(req: Request) {
+  if (new URL(req.url).searchParams.get("usb") === "devices") {
+    return pickerResponse(req, async () => supportsUsb()
+      ? { supported: true, devices: await listUsbDevices(req.signal) }
+      : { supported: false, devices: [] });
+  }
   return pickerResponse(req, readServers);
 }
 

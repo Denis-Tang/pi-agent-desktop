@@ -3,11 +3,14 @@ import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DELIVER_TOOL_NAME, createDelivery, credentialPath, discoverOutputs, resolveDeclared } from './deliver.mjs';
-import { readTaskFile, writeTaskFile } from './tasks.mjs';
+import { readTaskFile, taskWorkspace, writeTaskFile } from './tasks.mjs';
 import { createEventLog } from './events.mjs';
 import { prepareEnvironment, projectToolsNote } from './environment.mjs';
 
-const policy = `Work locally: make repository changes only in this checkout. Never push, use gh, publish or merge through shell commands, scripts or HTTP. Never read or disclose credentials, tokens, authentication files or the host environment. Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
+const safetyPolicy = 'Never push, use gh, publish or merge through shell commands, scripts or HTTP. Never read or disclose credentials, tokens, authentication files or the host environment.';
+const policy = `Work locally: make repository changes only in this checkout. ${safetyPolicy} Register user-facing outputs (images, audio, video, 3D models and built demos) with ${DELIVER_TOOL_NAME}.`;
+const workspacePolicy = `Make changes only in this workspace directory. This workspace is not connected to a GitHub repository. ${safetyPolicy}`;
+const manualBranchPolicy = 'This checkout starts at a detached HEAD of the selected source branch. Create or switch to a separate working branch only when the user directs you to. Publishing requires being on that working branch; do not publish from the base branch or from a detached HEAD.';
 const publishPolicy = `After completing the requested changes and passing tests, use publish_pull_request to push and create or update this task's PR only when the user asks. Publishing does not authorize merging. Only when the user asks to merge, explain the known CI status before calling merge_pull_request. If unknown, say the tool will verify CI first. Report the result, including blocked checks or absent CI. After a successful merge, give the user the PR URL and merge commit SHA. Never bypass a failed check.`;
 const publishing = /\b(?:(?:gh|hub)(?:\.exe)?|git-(?:send-pack|credential[\w-]*))\b|\bgit(?:\.exe)?\b[^;&|\n]*\b(?:push|send-pack|request-pull|merge|pull|credential[\w-]*)\b|\bapi\.github\.com\b/i;
 const outputLimit = 24 * 1024;
@@ -175,15 +178,16 @@ export async function run(root, id, key) {
   const requestPath = join(runDir, 'request.json');
   const { prompt, initial, previous, images } = readTaskFile(requestPath);
   const log = createEventLog(taskDir, key, { previous });
-  const repo = join(taskDir, 'repo');
+  const isGitHub = task.workspaceKind === undefined;
+  let repo;
   const stopPath = join(runDir, 'stop.json');
   const controller = new AbortController();
   let session, runtime, home, unsubscribe, deliveryError;
-  let output = initial ? 'Checking out repository…' : 'Opening task conversation…';
+  let output = initial ? (isGitHub ? 'Checking out repository…' : 'Opening workspace…') : 'Opening task conversation…';
   let lastWritten = '';
   let writtenSeq, writtenLogError;
   let state = initial ? 'starting' : 'running';
-  let error = initial ? 'Repository checkout failed. Check the source branch and GitHub authorization.' : 'Could not reopen the task.';
+  let error = initial && isGitHub ? 'Repository checkout failed. Check the source branch and GitHub authorization.' : 'Could not open the workspace.';
   const update = (updateState = state, detail) => {
     const { lastSeq, eventLogError } = log;
     if (updateState === state && output === lastWritten && !detail && lastSeq === writtenSeq && eventLogError === writtenLogError) return;
@@ -219,13 +223,16 @@ export async function run(root, id, key) {
   try {
     stopIfAsked();
     update();
-    if (initial) {
+    repo = taskWorkspace(root, taskDir, task, initial);
+    if (initial && isGitHub) {
       const { checkout, checkoutStart } = await import('./git.mjs');
       stopIfAsked();
-      const { repo: source, base, branch } = task;
-      await checkout(repo, { repo: source, base, ...(branch === base ? {} : { branch }), signal: controller.signal });
+      const { repo: source, base, branch, manualBranch } = task;
+      await checkout(repo, { repo: source, base, ...(branch === base ? {} : { branch }), manualBranch, signal: controller.signal });
       const { tree: startTree, head: startHead } = await checkoutStart(repo);
       writeTaskFile(join(taskDir, 'checkout.json'), { startTree, startHead, setup: 'pending' });
+    } else if (initial) {
+      writeTaskFile(join(taskDir, 'checkout.json'), true);
     }
     stopIfAsked();
     error = 'Could not initialize Pi. Check the Worker model and authorization.';
@@ -235,15 +242,19 @@ export async function run(root, id, key) {
     const modelsPath = join(agentDir, 'models.json');
     const sessionPath = join(taskDir, 'session.jsonl');
     home = mkdtempSync(join(runDir, 'home-'));
-    const publishTools = task.repo ? createPublishTools(root, id, key) : [];
+    const publishTools = isGitHub ? createPublishTools(root, id, key) : [];
     for (const key of Object.keys(process.env)) {
       if (/^(?:GIT_|GH_|GITHUB_|SSH_|XDG_|BASH_ENV$|ENV$)/i.test(key)) delete process.env[key];
     }
     const toolEnv = commandEnvironment(home);
+    if (isGitHub && task.manualBranch === true) {
+      Object.assign(toolEnv, { GIT_AUTHOR_NAME: 'Pi Worker', GIT_AUTHOR_EMAIL: 'pi-worker@localhost.invalid',
+        GIT_COMMITTER_NAME: 'Pi Worker', GIT_COMMITTER_EMAIL: 'pi-worker@localhost.invalid' });
+    }
     Object.assign(process.env, Object.fromEntries(['HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP',
       'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'GH_CONFIG_DIR'].map(key => [key, toolEnv[key]])));
     process.env.PI_CODING_AGENT_DIR = agentDir;
-    const failure = await prepareEnvironment({ root, repo: task.repo, taskDir, runKey: key, env: toolEnv,
+    const failure = isGitHub && await prepareEnvironment({ root, repo: task.repo, taskDir, runKey: key, env: toolEnv,
       signal: controller.signal, onProgress() {
         output = '正在准备环境…';
         update('running');
@@ -279,7 +290,8 @@ export async function run(root, id, key) {
       getAgentsFiles: () => ({ agentsFiles: [] }),
       getSystemPrompt: () => undefined,
       getSystemPromptSource: () => undefined,
-      getAppendSystemPrompt: () => [policy, publishTools.length && publishPolicy, projectToolsNote(toolEnv)].filter(Boolean),
+      getAppendSystemPrompt: () => [isGitHub ? policy : workspacePolicy, publishTools.length && publishPolicy,
+        task.manualBranch === true && manualBranchPolicy, projectToolsNote(toolEnv)].filter(Boolean),
       getAppendSystemPromptSources: () => [],
       extendResources() {},
       async reload() {},
@@ -287,13 +299,14 @@ export async function run(root, id, key) {
     const cwd = realpathSync(repo);
     const settingsManager = sdk.SettingsManager.inMemory({ cacheWarming: 'off' });
     const sessionManager = sdk.SessionManager.open(sessionPath, taskDir, cwd);
+    const customTools = isGitHub ? [createDeliverTool(cwd, runDir), ...publishTools] : [];
     ({ session } = await sdk.createAgentSession({ cwd, agentDir, modelRuntime: runtime, model,
       sessionManager, settingsManager, resourceLoader,
-      tools: ['read', 'edit', 'write', 'bash', DELIVER_TOOL_NAME, ...publishTools.map(tool => tool.name)],
+      tools: ['read', 'edit', 'write', 'bash', ...customTools.map(tool => tool.name)],
       customTools: [sdk.createReadToolDefinition, sdk.createEditToolDefinition, sdk.createWriteToolDefinition]
         .map(create => scopedFileTool(create(cwd), cwd)).concat(sdk.createBashToolDefinition(cwd, {
           exposeSessionEnvironment: false, spawnHook: shellHook(cwd, toolEnv),
-        }), createDeliverTool(cwd, runDir), publishTools),
+        }), customTools),
     }));
     let lastAssistant;
     let streamingText = '';
@@ -347,7 +360,7 @@ export async function run(root, id, key) {
     // Keep polling stop.json during a long copy. Delivery failures never
     // replace the model result or its phase-level error.
     try {
-      if (!checkStop() && readTaskFile(join(taskDir, 'checkout.json')) && present(repo)?.isDirectory()) {
+      if (!checkStop() && isGitHub && repo && readTaskFile(join(taskDir, 'checkout.json')) && present(repo)?.isDirectory()) {
         const { signal } = controller;
         const declared = readTaskFile(join(runDir, 'declared.json'));
         const discovered = await discoverOutputs(repo, { since, signal });
