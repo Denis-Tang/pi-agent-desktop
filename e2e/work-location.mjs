@@ -27,9 +27,10 @@ const secondRepo = "octocat/second";
 const retiredBranch = "feature/retired";
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Zk1sAAAAASUVORK5CYII=";
 const branchFixture = { projectRoot: root, projectKey: root, isGit: true, isTopLevel: true, branches: ["main", "fixture-branch"], remoteBranches: [], worktrees: [{ path: root, branch: "main", isMain: true }] };
-const primary = { id: "10000000-0000-4000-8000-000000000001", name: "工作室 ARM 开发服务器", sshHost: "fixture-alias-a", enabled: true };
+const primary = { id: "10000000-0000-4000-8000-000000000001", name: "工作室 ARM 开发设备", sshHost: "fixture-usb-a", enabled: true, transport: "usb" };
 const secondary = { id: "10000000-0000-4000-8000-000000000002", name: "实验室服务器", sshHost: "fixture-alias-b", enabled: true };
-const hidden = { id: "fixture-disabled", name: "已停用的机器", sshHost: "fixture-alias-disabled", enabled: false };
+const hidden = { id: "fixture-disabled", name: "已停用的机器", sshHost: "fixture-alias-disabled", enabled: false, transport: "ssh" };
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 
 try {
   for (const theme of ["light", "dark"]) for (const width of [1280, 320]) {
@@ -41,7 +42,7 @@ try {
     const followupSwarmPrompt = '  /swarm Review @scope/pkg and #"literal"\n  Preserve indentation.  ';
     let worktrees = branchFixture.worktrees;
     const switched = [];
-    let servers = [primary, hidden], revision = "initial";
+    let servers = [primary, hidden], revision = "initial", workerVersion = "0.5.0";
     let holdProbe, holdSubmit, holdSearch, holdServers;
     const remoteSession = { sessionId: "remote-fixture-session", cwd: "D:/fixture/cloud-workspaces/0123456789abcdef", task: "0123456789abcdef" };
     const workerHistory = new Map();
@@ -96,14 +97,15 @@ try {
           if (body.action === "probe") {
             probes.push(body.serverId);
             if (body.serverId === secondary.id) await holdProbe;
-            return route.fulfill({ json: { installed: true, version: "0.5.0", github: true, authorized: true, models: workerModels } }).catch(() => {});
+            return route.fulfill({ json: { installed: true, version: workerVersion, github: true, authorized: true, models: workerModels } }).catch(() => {});
           }
           if (body.action === "start") {
             submissions.push(body);
             if (submissions.length === 1) return route.abort("failed");
             if (submissions.length === 2) return route.fulfill({ status: 409, json: { error: "Fixture: model unavailable" } });
             await holdSubmit;
-            const task = { id: body.id, repo: body.repo, base: body.base || "main", branch: "", model: body.model, state: "completed", output: "" };
+            const task = { id: body.id, repo: body.repo, base: body.workspaceKind ? "workspace" : body.base || "main",
+              branch: body.workspaceKind ? "workspace" : "", model: body.model, state: "completed", output: "" };
             workerHistory.set(`worker.${body.serverId}.${body.id}`, body.prompt);
             return route.fulfill({ json: task }).catch(() => {});
           }
@@ -193,7 +195,7 @@ try {
     const bar = page.locator(".composer-location-bar");
     page.setDefaultTimeout(5000);
     const localTrigger = bar.getByRole("button", { name: "工作位置: 本机", exact: true });
-    const remoteTrigger = bar.getByRole("button", { name: "工作位置: 远程", exact: true });
+    const remoteTrigger = bar.getByRole("button", { name: /^工作位置: (远端 USB|网络服务器)$/ });
     const primaryTrigger = remoteTrigger.and(page.locator(`[title="${primary.name}"]`));
     const secondTrigger = remoteTrigger.and(page.locator(`[title="${secondary.name}"]`));
     const projectTrigger = bar.getByRole("button", { name: /^项目: / });
@@ -201,12 +203,11 @@ try {
     const locationMenu = page.getByRole("menu", { name: "工作位置", exact: true });
     const projectMenu = page.getByRole("menu", { name: "项目", exact: true });
     const branchMenu = page.getByRole("menu", { name: "分支", exact: true });
-    const serversMenu = page.getByRole("menu", { name: "远程", exact: true });
     const reposMenu = page.getByRole("menu", { name: "GitHub 仓库", exact: true });
     const repoSearch = reposMenu.getByRole("searchbox", { name: /^搜索 GitHub 仓库/ });
     const branchSearch = branchMenu.getByRole("searchbox", { name: /^搜索分支/ });
-    const remoteOption = locationMenu.getByRole("menuitem", { name: /^远程/ }).or(locationMenu.getByRole("menuitemradio", { name: /^远程/ }));
-    const serverOption = (server) => serversMenu.getByRole("menuitemradio", { name: server.name, exact: true });
+    const serverOption = (server) => locationMenu.getByRole("menuitemradio").and(page.locator(`[title="${server.name}"]`));
+    const remoteOption = serverOption(primary);
     const locationRows = locationMenu.locator('.workspace-pane > [role^="menuitem"]');
     const defaultBranch = branchTrigger.filter({ hasText: '仓库默认' });
     const refreshServers = async (next, nextRevision) => {
@@ -226,7 +227,9 @@ try {
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await page.locator('.native-popover:visible').count(), count, name);
       const rect = await menu.boundingBox();
-      assert.ok(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= width + 1 && rect.y + rect.height <= (await bar.boundingBox()).y + 1, `${name} stays above the composer`);
+      const barRect = await bar.boundingBox();
+      assert.ok(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= width + 1 && rect.y + rect.height <= barRect.y + 1,
+        `${name} stays above the composer: ${JSON.stringify({ rect, barRect })}`);
       assert.ok(await menu.locator('.workspace-pane').evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && [...el.querySelectorAll('[role=menu],[role=listbox]')].every((child) => {
         const box = child.getBoundingClientRect(), pane = el.getBoundingClientRect();
         return box.left >= pane.left - 1 && box.right <= pane.right + 1 && box.top >= pane.top - 1;
@@ -238,20 +241,19 @@ try {
       await input.focus();
       await page.evaluate(() => document.fonts.ready);
       const geometry = await bar.evaluate((row) => {
-        const wrapper = row.closest('.composer-workspace-shell');
+        const wrapper = row.parentElement;
         const card = wrapper.querySelector('.chat-composer');
         const editor = card.querySelector('textarea');
+        const model = wrapper.querySelector('.model-selector > button, .composer-remote-model');
         const style = getComputedStyle(editor);
         const shell = getComputedStyle(card);
-        const surface = (el) => getComputedStyle(el).backgroundColor;
         const bounds = (el) => el.getBoundingClientRect();
-        const cy = (el) => { const rect = bounds(el); return rect.top + rect.height / 2; };
-        const rowBox = bounds(row), cardBox = bounds(card), wrapperBox = bounds(row.parentElement);
+        const rowBox = bounds(row), cardBox = bounds(card);
         return {
           count: row.querySelectorAll('.composer-location-chip').length,
-          colors: [surface(wrapper), surface(card)],
-          nested: cardBox.left > wrapperBox.left && cardBox.right < wrapperBox.right && cardBox.bottom < wrapperBox.bottom && rowBox.bottom <= cardBox.top,
-          toolbar: ['.composer-attach-button', '.model-selector > button, .composer-remote-model', '.composer-send-button'].map((selector) => cy(card.querySelector(selector))),
+          outerFrame: row.closest('.composer-workspace-shell') !== null,
+          modelInCard: card.contains(model),
+          order: rowBox.bottom <= cardBox.top && bounds(model).top >= cardBox.bottom,
           editor: [style.fontFamily, style.fontSize, style.lineHeight, style.color, bounds(editor).height, shell.borderRadius, shell.borderWidth],
           focused: editor === document.activeElement,
           outline: style.outlineStyle, border: style.borderStyle, resize: style.resize,
@@ -259,10 +261,9 @@ try {
         };
       });
       assert.equal(geometry.count, chips);
-      assert.ok(geometry.nested, 'location chips and inset input card share the outer frame');
-      assert.notEqual(geometry.colors[0], 'rgba(0, 0, 0, 0)', 'the outer frame has its own background');
-      assert.notEqual(...geometry.colors, 'the input card has a different surface');
-      assert.ok(Math.max(...geometry.toolbar) - Math.min(...geometry.toolbar) <= 1, 'attach, model and send share the bottom row');
+      assert.equal(geometry.outerFrame, false, 'no second input frame');
+      assert.equal(geometry.modelInCard, false, 'the model is outside the rounded input card');
+      assert.ok(geometry.order, 'location, editor and model are aligned in separate rows');
       assert.equal(await page.locator(".chat-composer-controls .chat-project-context").count(), 0);
       assert.equal(geometry.focused, true);
       assert.deepEqual([geometry.outline, geometry.border, geometry.resize], ['none', 'none', 'none']);
@@ -293,7 +294,7 @@ try {
         labels: ['.sidebar-scheduled-label', '.sidebar-project-tree-name', '.session-item-title'].map(s => rect(s).x),
         locationRow: ['.composer-location-chip svg', '.composer-location-chip span'].map(cy),
         modelRow: ['.model-selector button svg', '.model-selector button span'].map(cy),
-        editorRow: ['.composer-attach-button', '.model-selector button', '.composer-send-button'].map(cy),
+        editorRow: ['.composer-attach-button', '.composer-send-button'].map(cy),
       };
     });
     console.log(suffix, layout);
@@ -316,7 +317,7 @@ try {
     await projectTrigger.press("ArrowDown");
     await projectMenu.getByRole("menuitemradio", { name: "other" }).waitFor();
     await inspectPane(projectMenu, 'local-project');
-    await projectMenu.getByRole("menuitem", { name: /切换项目/ }).click();
+    await projectMenu.getByRole("menuitem", { name: '打开本地文件夹' }).click();
     await page.waitForFunction(() => document.querySelector("#fixture-settings").textContent === "select-project");
     assert.deepEqual(cloud, []);
     let releaseServers;
@@ -324,13 +325,14 @@ try {
     await localTrigger.press("ArrowDown");
     await locationMenu.waitFor();
     assert.equal(await localTab.getAttribute("aria-checked"), "true");
-    assert.equal(await remoteOption.isDisabled(), true);
+    assert.equal(await remoteOption.count(), 0, 'no device row before the enabled catalogue is known');
     await inspectPane(locationMenu, 'servers-loading');
     releaseServers(); holdServers = undefined;
-    await locationMenu.getByRole('menuitemradio', { name: /^远程/ }).waitFor();
-    assert.equal(await locationRows.count(), 2, 'only local and remote, with no standalone Worker, folder or runtime entries');
+    await remoteOption.waitFor();
+    assert.equal(await locationRows.count(), 2, 'local and the one enabled USB device');
     assert.equal(await locationRows.locator('small').count(), 2, 'both locations have descriptions');
-    assert.equal(await remoteOption.getAttribute('aria-haspopup'), null, 'one enabled server does not need a submenu');
+    assert.match(await remoteOption.innerText(), /远端 USB/);
+    assert.equal(await remoteOption.getAttribute('aria-haspopup'), null);
     const [, singleHeight] = await inspectPane(locationMenu, 'server-single');
     assert.ok(singleHeight < 220, 'location height follows two rows rather than reserving 280px for a search');
     await page.keyboard.press("Escape");
@@ -340,10 +342,7 @@ try {
     const searchRequests = () => cloud.filter(({ path }) => path.endsWith('/repos')).length;
     const selectServer = async (trigger, server) => {
       await trigger.click();
-      if (servers.filter(({ enabled }) => enabled).length > 1) {
-        await locationMenu.getByRole('menuitem', { name: /^远程/ }).press('ArrowRight');
-        await serverOption(server).click();
-      } else await remoteOption.click();
+      await serverOption(server).click();
       await remoteTrigger.and(page.locator(`[title="${server.name}"]`)).waitFor();
     };
     const backLocal = async (trigger = remoteTrigger) => {
@@ -360,11 +359,12 @@ try {
       await repoSearch.waitFor();
     };
     await selectServer(localTrigger, primary);
-    assert.equal(await serversMenu.count(), 0);
     await projectTrigger.click();
     assert.equal(searchRequests(), 0, "switching to the server leads directly to recent projects, without GitHub enumeration");
     await inspectPane(projectMenu, 'recent-empty');
-    assert.equal(await projectMenu.getByRole('menuitemradio', { name: /不选项目/ }).count(), 0);
+    assert.equal(await projectMenu.getByRole('menuitemradio', { name: '不选项目' }).getAttribute('aria-checked'), 'true');
+    assert.equal(await branchTrigger.count(), 0, 'scratch targets do not offer GitHub branches');
+    assert.deepEqual(await projectMenu.getByRole('menuitem').allTextContents(), ['GitHub 仓库', '新建远端项目', '从本机克隆']);
     await openRepoSearch();
     await repoSearch.fill('empty');
     await reposMenu.getByText('没有匹配的仓库').waitFor();
@@ -386,7 +386,7 @@ try {
     await repoOption(secondRepo, reposMenu).waitFor();
     await repoSearch.press('Escape');
     await reposMenu.waitFor({ state: 'hidden' });
-    await projectMenu.getByText('暂无最近使用的仓库').waitFor();
+    await projectMenu.getByText('本设备暂无最近项目').waitFor();
     await openRepoSearch();
     await repoSearch.fill('example');
     await repoOption(repo, reposMenu).waitFor();
@@ -422,7 +422,8 @@ try {
     assert.equal(await remoteInput.inputValue(), draft, 'switching to remote preserves the shared local draft');
     await remoteInput.fill('A remote-only draft');
     await remoteInput.press('Control+Enter');
-    assert.equal(await send.isDisabled(), true, 'no send until a repository is selected');
+    assert.equal(await send.isDisabled(), true, 'scratch cannot start on a Worker older than 0.6.0');
+    await page.getByRole('alert').filter({ hasText: 'Worker 0.6.0' }).waitFor();
     const previewDraft = await remoteInput.inputValue();
     assert.equal(previewDraft, 'A remote-only draft');
     assert.deepEqual(submissions, []);
@@ -448,20 +449,17 @@ try {
     assert.match(await remoteModel.innerText(), /fixture-worker\/vision/);
 
     await refreshServers([primary, secondary, hidden], 'multiple');
-    await remoteTrigger.click();
-    const multiRemote = locationMenu.getByRole('menuitem', { name: /^远程/ });
-    await multiRemote.waitFor();
-    assert.equal(await locationRows.count(), 2, 'multiple servers do not add top-level entries');
-    assert.equal(await multiRemote.getAttribute('aria-haspopup'), 'menu');
-    await multiRemote.press('ArrowRight');
+    await primaryTrigger.click();
     await serverOption(secondary).waitFor();
+    assert.equal(await locationRows.count(), 3, 'USB and network devices appear as distinct locations');
+    assert.match(await serverOption(secondary).innerText(), /网络服务器/);
     assert.equal(await serverOption(primary).getAttribute('aria-checked'), 'true');
     assert.equal(await serverOption(hidden).count(), 0);
-    await inspectPane(serversMenu, 'servers', 2);
+    await inspectPane(locationMenu, 'servers');
     await serverOption(secondary).press('Escape');
-    await serversMenu.waitFor({ state: 'hidden' });
-    assert.equal(await multiRemote.evaluate((el) => el === document.activeElement), true);
-    await multiRemote.press('ArrowRight');
+    await locationMenu.waitFor({ state: 'hidden' });
+    assert.equal(await primaryTrigger.evaluate((el) => el === document.activeElement), true);
+    await primaryTrigger.press('ArrowDown');
 
     let releaseProbe;
     holdProbe = new Promise((resolve) => { releaseProbe = resolve; });
@@ -473,7 +471,11 @@ try {
       await secondTrigger.waitFor();
       assert.equal(await remoteInput.inputValue(), previewDraft);
       await projectTrigger.click();
-      await repoOption(secondRepo).click();
+      await projectMenu.getByText('本设备暂无最近项目').waitFor();
+      assert.equal(await repoOption(secondRepo).count(), 0, 'a recent project on USB is not a recent on the network server');
+      await openRepoSearch();
+      await repoSearch.fill('octocat');
+      await repoOption(secondRepo, reposMenu).click();
       await defaultBranch.waitFor();
       assert.equal(await send.isDisabled(), true, 'a pending probe cannot authorize a send');
       await refreshServers([primary, { ...secondary, enabled: false }, hidden], 'disabled');
@@ -568,8 +570,19 @@ try {
     };
     const repoRequestsBeforeBinding = searchRequests();
     await editBinding('绑定 GitHub 仓库', 'octocat', secondRepo);
+    await selectServer(localTrigger, primary);
+    await projectTrigger.filter({ hasText: '不选项目' }).waitFor();
+    assert.equal(await branchTrigger.count(), 0, 'switching devices never matches a linked local project');
+    await projectTrigger.click();
+    await projectMenu.getByRole('menuitem', { name: '从本机克隆' }).press('ArrowRight');
+    const cloneMenu = page.getByRole('menu', { name: '从本机克隆', exact: true });
+    await inspectPane(cloneMenu, 'clone', 2);
+    const cloneSource = cloneMenu.getByRole('menuitem', { name: `acme-web ${secondRepo}` });
+    await cloneSource.click();
+    await projectTrigger.filter({ hasText: 'second' }).waitFor();
+    await backLocal();
     await editBinding('更换绑定仓库', 'example', repo);
-    assert.equal(searchRequests(), repoRequestsBeforeBinding, 'binding uses cached search results');
+    assert.equal(searchRequests(), repoRequestsBeforeBinding, 'binding uses cached search results and cloning uses only its explicit link');
     await chooseGithub();
     await defaultBranch.waitFor();
     await branchTrigger.click();
@@ -577,6 +590,7 @@ try {
     await branchMenu.getByRole('menuitemradio', { name: retiredBranch }).click();
     await branchTrigger.filter({ hasText: retiredBranch }).waitFor();
     await backLocal();
+    workerVersion = '0.6.0';
     const beforeReload = cloud.length;
     await page.reload();
     await page.evaluate((theme) => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
@@ -675,7 +689,7 @@ try {
     await workerMessage.waitFor();
     assert.equal(await workerMessage.count(), 1);
     assert.match(submissions[0].id, /^[\da-f-]{36}$/i);
-    const expected = { serverId: primary.id, action: 'start', id: submissions[0].id, repo, base: '', model: workerModels[1], prompt: firstWorkerPrompt,
+    const expected = { serverId: primary.id, action: 'start', id: submissions[0].id, repo, base: '', manualBranch: true, model: workerModels[1], prompt: firstWorkerPrompt,
       images: Array(2).fill({ type: 'image', mimeType: 'image/png', data: png }) };
     assert.deepEqual(submissions, [expected, expected, expected], 'retries keep the Worker task ID; double-click sends at most once');
     const callbackSessions = async () => JSON.parse(await page.locator('#fixture-worker-sessions').textContent());
@@ -792,12 +806,79 @@ try {
     } finally { releaseSubmit(); holdSubmit = undefined; }
     assert.equal(await bar.count(), 0);
     assert.equal(await send.isEnabled(), true, 'leaving the Worker start for an existing session must not leave it blocked');
+
+    const newLocal = async () => {
+      await page.locator('#fixture-new').evaluate((button) => button.click());
+      await localTrigger.waitFor();
+    };
+    const startWorkspace = async (prompt) => {
+      const request = page.waitForRequest((req) => new URL(req.url()).pathname === '/api/cloud/worker' && req.postDataJSON().action === 'start');
+      await remoteInput.fill(prompt);
+      await send.click();
+      const start = (await request).postDataJSON();
+      await page.waitForFunction((id) => document.querySelector('#fixture-session').textContent.endsWith(id), start.id);
+      return start;
+    };
+    await newLocal();
+    workerVersion = '0.5.0';
+    await refreshServers([primary, secondary, hidden], 'old');
+    await chooseGithub();
+    const legacyGithub = await startWorkspace('Send to an older Worker');
+    assert.equal(legacyGithub.repo, repo);
+    assert.equal(legacyGithub.base, '');
+    assert.equal('workspaceKind' in legacyGithub || 'manualBranch' in legacyGithub, false, 'old Worker gets the legacy GitHub request');
+
+    await newLocal();
+    await selectServer(localTrigger, primary);
+    const gitCallsBefore = cloud.filter(({ path }) => path.endsWith('/branches') || path.endsWith('/repos')).length;
+    await projectTrigger.click();
+    await projectMenu.getByRole('menuitem', { name: '新建远端项目' }).click();
+    const createDialog = page.getByRole('dialog', { name: '新建远端项目' });
+    await createDialog.getByRole('textbox', { name: '项目名称' }).fill('联调工作区');
+    await createDialog.getByRole('button', { name: '继续' }).click();
+    await page.getByRole('dialog', { name: 'GitHub 仓库' }).getByRole('button', { name: '跳过 GitHub' }).click();
+    await projectTrigger.filter({ hasText: '联调工作区' }).waitFor();
+    assert.equal(await branchTrigger.count(), 0);
+    await remoteInput.fill('Persistent folder prompt');
+    const countBefore = submissions.length;
+    await remoteInput.press('Control+Enter');
+    await page.getByRole('alert').filter({ hasText: 'Worker 0.6.0' }).waitFor();
+    assert.equal(await send.isDisabled(), true);
+    assert.equal(submissions.length, countBefore);
+    workerVersion = '0.6.0';
+    // Refresh both the chat and the sidebar catalogues; the old probe cannot authorize the start.
+    const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/cloud/servers');
+    servers = [primary, hidden]; revision = 'workspace-worker';
+    await page.evaluate(() => window.dispatchEvent(new Event('pi:cloud-servers-changed')));
+    await refreshed;
+    const folderStart = await startWorkspace('Persistent folder prompt');
+    assert.match(folderStart.repo, new RegExp(`^pi-workspace/${uuid}$`));
+    assert.equal(folderStart.workspaceKind, 'folder');
+    assert.equal(folderStart.base, '');
+    assert.equal('manualBranch' in folderStart, false);
+
+    await newLocal();
+    await selectServer(localTrigger, primary);
+    await projectTrigger.click();
+    await projectMenu.getByRole('menuitemradio', { name: '联调工作区' }).click();
+    await projectTrigger.filter({ hasText: '联调工作区' }).click();
+    await projectMenu.getByRole('menuitemradio', { name: '不选项目' }).click();
+    await projectTrigger.filter({ hasText: '不选项目' }).waitFor();
+    assert.equal(await branchTrigger.count(), 0);
+    const scratchStart = await startWorkspace('Scratch prompt');
+    assert.match(scratchStart.repo, new RegExp(`^pi-scratch/${uuid}$`));
+    assert.equal(scratchStart.workspaceKind, 'scratch');
+    assert.equal(scratchStart.base, '');
+    assert.equal('manualBranch' in scratchStart, false);
+    assert.equal(cloud.filter(({ path }) => path.endsWith('/branches') || path.endsWith('/repos')).length, gitCallsBefore,
+      'creating or starting non-GitHub workspaces never contacts the GitHub picker API');
+
     assert.deepEqual(legacyStarts, [], 'opening old history and board never calls the legacy creation endpoint');
     assert.deepEqual(local, [], 'no remote flow may fall back to a local send');
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log(`PASS: single/multi-server location menus, local/no-project/worktrees, GitHub search/cache/bindings, stale Worker probe and start, shared draft/images and local-file isolation, composer layout, Worker model/default branch/start retries/callback, and legacy Debian swarm/board/read-only history (4 view/theme pairs). Screenshots: ${output}`);
+  console.log(`PASS: local/USB/network locations, per-device projects, manual clone, folder/scratch and legacy Worker modes, GitHub search/cache/bindings, stale probe/start, composer geometry, draft/files/images and legacy Debian history (4 view/theme pairs). Screenshots: ${output}`);
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));

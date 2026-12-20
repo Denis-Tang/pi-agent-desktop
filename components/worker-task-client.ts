@@ -1,7 +1,7 @@
 // Wire contract for the independent SSH Worker, not the Debian session API.
 import {
-  FINISH_BLOCKERS, SETUP_LOG_TAIL_BYTES, projectKey, validSetupScript, validSetupState,
-  type WorkerFinishReply, type WorkerProjectSummary, type WorkerSetupState,
+  FINISH_BLOCKERS, SETUP_LOG_TAIL_BYTES, projectKey, supportsWorkerWorkspaces, validSetupScript, validSetupState, workerWorkspaceKind,
+  type WorkerFinishReply, type WorkerProjectSummary, type WorkerSetupState, type WorkerWorkspaceKind,
 } from "../lib/worker-projects";
 
 const taskStates = ["starting", "running", "completed", "failed", "stopped"] as const;
@@ -14,8 +14,17 @@ export type WorkerReview = { diff: string; head: string; reviewId: string };
 export type WorkerPR = { number: number; url: string; head: string; state: string };
 export type WorkerStart = {
   repo: string; base: string; branch?: string; prompt: string; model: string;
+  workspaceKind?: WorkerWorkspaceKind;
+  manualBranch?: true;
   images?: { type: "image"; data: string; mimeType: string }[];
 };
+
+/** Return null when sending would pass a non-GitHub workspace to an older Worker. */
+export function workerStartMode(repo: string, version?: string): Pick<WorkerStart, "workspaceKind" | "manualBranch"> | null {
+  const kind = workerWorkspaceKind(repo);
+  if (!supportsWorkerWorkspaces(version)) return kind ? null : {};
+  return kind ? { workspaceKind: kind } : { manualBranch: true };
+}
 
 type Actions = {
   projects: [Record<string, never>, { projects: WorkerProjectSummary[] }];

@@ -6,12 +6,15 @@ import { useI18n } from "@/hooks/useI18n";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 import { isImeComposing } from "@/lib/ime";
 import { getProjectDisplayName } from "@/lib/project-display";
+import { workerWorkspaceKind as remoteWorkspaceKind } from "@/lib/worker-projects";
 import { AtelierIcon } from "./AtelierIcon";
 import {
-  bindRemoteProject, cachedGithubPage, getGithubPage, localProjectKey, readCloudProjectChoices,
+  bindRemoteProject, cachedGithubPage, getGithubPage, localProjectKey, newScratchRepo, readCloudProjectChoices,
   rememberRemoteProject, type GithubPage,
 } from "./composer-cloud-projects";
 import type { CloudLocationPicker, ComposerGitPage, RemoteTarget } from "./ComposerWorkLocation";
+import { useWorkLocationText } from "./ComposerWorkLocationText";
+import { requestRemoteWorkspace, saveRemoteWorkspace, type RemoteWorkspace } from "./remote-workspaces";
 
 export function WorkLocationIcon({ kind, active }: { kind: "local" | "server" | "cloud" | "branch" | "folder"; active?: boolean }) {
   return <AtelierIcon kind={kind === "branch" ? "git" : kind} active={active} open={kind === "folder" && active} size={16} />;
@@ -24,7 +27,7 @@ function submenuAnchor(trigger: HTMLButtonElement) {
   // Flip to the left when needed. At narrow widths place the submenu over its parent.
   return { trigger, ownerId: parent.id, left: right + width <= window.innerWidth - 8 ? right
     : left - width >= 8 ? left - width : left,
-    bottom: Math.max(8, Math.min(window.innerHeight - bottom, window.innerHeight - 288)) };
+    bottom: Math.max(8, window.innerHeight - bottom) };
 }
 
 type SubmenuAnchor = ReturnType<typeof submenuAnchor>;
@@ -84,14 +87,8 @@ export function WorkLocationChoices({ picker, selected, close }: {
   close: () => void;
 }) {
   const { t } = useI18n();
-  const [submenu, setSubmenu] = useState<SubmenuAnchor | null>(null);
-  const submenuId = useId();
+  const tr = useWorkLocationText();
   const servers = picker.catalog?.servers.filter((item) => item.enabled) ?? [];
-  const multiple = servers.length > 1;
-  const selectServer = (server: (typeof servers)[number]) => {
-    close();
-    if (server.id !== selected?.server.id) picker.choose({ server, repo: "", branch: "" });
-  };
   return <div className="workspace-pane composer-location-choices">
     <button type="button" role="menuitemradio" aria-checked={!selected} className="app-menu-option" onClick={() => {
       close(); picker.choose(null);
@@ -99,25 +96,17 @@ export function WorkLocationChoices({ picker, selected, close }: {
       <WorkLocationIcon kind="local" active={!selected} />
       <span className="app-menu-copy">{t("chat.locationLocal")}<small>{t("chat.locationLocalDescription")}</small></span>
     </button>
-    <button type="button" role={multiple ? "menuitem" : "menuitemradio"} className="app-menu-option"
-      aria-current={multiple && selected ? true : undefined} aria-checked={multiple ? undefined : Boolean(selected)}
-      aria-haspopup={multiple ? "menu" : undefined} aria-expanded={multiple ? Boolean(submenu) : undefined}
-      aria-controls={multiple && submenu ? submenuId : undefined}
-      disabled={!servers.length} onKeyDown={multiple ? openWithArrow : undefined}
-      onClick={(event) => multiple ? setSubmenu(submenu ? null : submenuAnchor(event.currentTarget)) : selectServer(servers[0])}>
-      <WorkLocationIcon kind="cloud" active={Boolean(selected)} />
-      <span className="app-menu-copy">{t("chat.locationRemote")}<small>{t("chat.locationRemoteDescription")}</small></span>
-      {multiple && <AtelierIcon kind="right" size={12} />}
-    </button>
+    {servers.map((server) => {
+      const current = server.id === selected?.server.id;
+      const usb = server.transport === "usb";
+      return <button key={server.id} type="button" role="menuitemradio" className="app-menu-option" aria-checked={current}
+        title={server.name} onClick={() => { close(); if (!current) picker.choose({ server, repo: newScratchRepo(), branch: "" }); }}>
+        <WorkLocationIcon kind={usb ? "cloud" : "server"} active={current} />
+        <span className="app-menu-copy">{tr(usb ? "usb" : "network")}<small>{server.name}</small></span>
+      </button>;
+    })}
     {!servers.length && <div className="composer-location-note" role="status">{t(picker.catalog === undefined ? "chat.cloudServersLoading"
       : picker.catalog === null ? "chat.cloudServersUnavailable" : "chat.cloudNoServers")}</div>}
-    {multiple && submenu && <WorkspaceSubmenu id={submenuId} anchor={submenu} label={t("chat.locationRemote")}
-      back={() => setSubmenu(null)} close={close}>
-      {servers.map((server) => <button key={server.id} type="button" role="menuitemradio" className="app-menu-option"
-        aria-checked={server.id === selected?.server.id} onClick={() => selectServer(server)} title={server.name}>
-        <WorkLocationIcon kind="server" active={server.id === selected?.server.id} /><span className="app-menu-copy">{server.name}</span>
-      </button>)}
-    </WorkspaceSubmenu>}
   </div>;
 }
 
@@ -139,7 +128,7 @@ function GithubSearch({ label, value, onChange }: { label: string; value: string
   </div>;
 }
 
-function GithubResults({ repo, query, active, disabled, select }: {
+export function GithubResults({ repo, query, active, disabled, select }: {
   repo: string | null;
   query: string;
   active?: string;
@@ -231,53 +220,96 @@ function GithubRepoSubmenu({ id, anchor, label, back, close, active, disabled, s
   </WorkspaceSubmenu>;
 }
 
-export function WorkProjectChoices({ picker, selected, close }: {
+export function WorkProjectChoices({ picker, selected, workspaces, close }: {
   picker: CloudLocationPicker;
   selected: RemoteTarget | null;
+  workspaces: RemoteWorkspace[];
   close: () => void;
 }) {
-  return selected ? <RemoteProjectChoices picker={picker} target={selected} close={close} />
+  return selected ? <RemoteProjectChoices picker={picker} target={selected} workspaces={workspaces} close={close} />
     : <LocalProjectChoices picker={picker} close={close} />;
 }
 
-function RemoteProjectChoices({ picker, target, close }: { picker: CloudLocationPicker; target: RemoteTarget; close: () => void }) {
+function RemoteProjectChoices({ picker, target, workspaces, close }: {
+  picker: CloudLocationPicker; target: RemoteTarget; workspaces: RemoteWorkspace[]; close: () => void;
+}) {
   const { t } = useI18n();
+  const tr = useWorkLocationText();
   const [choices] = useState(readCloudProjectChoices);
-  const [submenu, setSubmenu] = useState<SubmenuAnchor | null>(null);
+  const [submenu, setSubmenu] = useState<{ kind: "github" | "clone"; anchor: SubmenuAnchor } | null>(null);
   const submenuId = useId();
-  const available = picker.catalog?.servers.some(({ id, enabled }) => id === target.server.id && enabled);
+  const serverId = target.server.id;
+  const available = picker.catalog?.servers.some(({ id, enabled }) => id === serverId && enabled);
+  const saved = new Map(workspaces.filter((item) => item.serverId === serverId && remoteWorkspaceKind(item.repo) !== "scratch")
+    .map(({ repo, name }) => [repo.toLowerCase(), { repo, name }]));
+  const recent = new Map(choices.recent.filter((item) => item.serverId === serverId).map(({ repo }) => {
+    const key = repo.toLowerCase();
+    return [key, saved.get(key) ?? { repo, name: remoteWorkspaceKind(repo) ? tr("remoteFolder") : repo }];
+  }));
+  for (const [key, workspace] of saved) if (!recent.has(key)) recent.set(key, workspace);
   const current = (repo: string) => repo.toLowerCase() === target.repo.toLowerCase();
-  const chooseRepo = (repo: string) => {
+  const noProject = remoteWorkspaceKind(target.repo) === "scratch";
+  const chooseProject = (repo: string, name?: string) => {
     if (!available) return;
     const branch = current(repo) ? target.branch : "";
-    rememberRemoteProject(repo, branch);
+    rememberRemoteProject(serverId, repo, branch);
+    if (name && !remoteWorkspaceKind(repo) && !saved.has(repo.toLowerCase())) saveRemoteWorkspace({ serverId, repo, name });
     close();
     picker.choose({ ...target, repo, branch });
   };
-  const label = t("chat.locationGithubRepos");
-  return <>
-    <div className="workspace-pane">
-      {!available && <div className="composer-location-note" role="status">{t("chat.cloudServerUnavailable")}</div>}
-      <div className="composer-location-note workspace-section-label">{t("chat.cloudRecentRepos")}</div>
-      {choices.recent.length ? choices.recent.map(({ repo }) => <button key={repo} type="button" role="menuitemradio" className="app-menu-option"
-        aria-checked={current(repo)} title={repo} disabled={!available} onClick={() => chooseRepo(repo)}>
-        <WorkLocationIcon kind="cloud" active={current(repo)} /><span className="app-menu-copy">{repo}</span>
-        {current(repo) && <AtelierIcon kind="check" className="composer-location-check" size={14} />}
-      </button>) : <div className="composer-location-note" role="status">{t("chat.cloudNoRecentRepos")}</div>}
-    </div>
+  const githubLabel = t("chat.locationGithubRepos");
+  const cloneLabel = tr("clone");
+  const bindings = new Map(choices.bindings);
+  const localSources = [...new Map(picker.projects.map((path) => [localProjectKey(path), path]))].flatMap(([key, path]) => {
+    const repo = bindings.get(key);
+    return repo ? [{ path, repo, name: getProjectDisplayName(path, picker.projects) }] : [];
+  });
+  const toggleSubmenu = (kind: "github" | "clone", trigger: HTMLButtonElement) => {
+    setSubmenu(submenu?.kind === kind ? null : { kind, anchor: submenuAnchor(trigger) });
+  };
+  return <div className="workspace-pane">
+    {!available && <div className="composer-location-note" role="status">{t("chat.cloudServerUnavailable")}</div>}
+    <div className="composer-location-note workspace-section-label">{tr("recent")}</div>
+    {recent.size ? [...recent.values()].map(({ repo, name }) => <button key={repo} type="button" role="menuitemradio" className="app-menu-option"
+      aria-checked={current(repo)} title={name} disabled={!available} onClick={() => chooseProject(repo)}>
+      <WorkLocationIcon kind={remoteWorkspaceKind(repo) === "folder" ? "folder" : "cloud"} active={current(repo)} />
+      <span className="app-menu-copy">{name}{name !== repo && !remoteWorkspaceKind(repo) && <small>{repo}</small>}</span>
+    </button>) : <div className="composer-location-note" role="status">{tr("noRecent")}</div>}
     <div className="composer-location-separator" role="separator" />
     <button type="button" role="menuitem" className="app-menu-option" disabled={!available} aria-haspopup="menu"
-      aria-expanded={Boolean(submenu)} aria-controls={submenu ? submenuId : undefined} onKeyDown={openWithArrow}
-      onClick={(event) => setSubmenu(submenu ? null : submenuAnchor(event.currentTarget))}>
-      <WorkLocationIcon kind="cloud" /><span className="app-menu-copy">{label}</span><AtelierIcon kind="right" size={12} />
+      aria-expanded={submenu?.kind === "github"} aria-controls={submenu?.kind === "github" ? submenuId : undefined} onKeyDown={openWithArrow}
+      onClick={(event) => toggleSubmenu("github", event.currentTarget)}>
+      <AtelierIcon kind="git" size={16} /><span className="app-menu-copy">{githubLabel}</span><AtelierIcon kind="right" size={12} />
     </button>
-    {submenu && <GithubRepoSubmenu id={submenuId} anchor={submenu} label={label} back={() => setSubmenu(null)}
-      close={close} active={target.repo} disabled={!available} select={chooseRepo} />}
-  </>;
+    <button type="button" role="menuitem" className="app-menu-option" disabled={!available} onClick={() => {
+      close(); requestRemoteWorkspace(serverId);
+    }}>
+      <AtelierIcon kind="plus" size={16} /><span className="app-menu-copy">{tr("newProject")}</span>
+    </button>
+    <button type="button" role="menuitem" className="app-menu-option" disabled={!available} aria-haspopup="menu"
+      aria-expanded={submenu?.kind === "clone"} aria-controls={submenu?.kind === "clone" ? submenuId : undefined} onKeyDown={openWithArrow}
+      onClick={(event) => toggleSubmenu("clone", event.currentTarget)}>
+      <WorkLocationIcon kind="folder" /><span className="app-menu-copy">{cloneLabel}</span><AtelierIcon kind="right" size={12} />
+    </button>
+    <button type="button" role="menuitemradio" aria-checked={noProject} className="app-menu-option" disabled={!available}
+      onClick={() => { close(); if (!noProject) picker.choose({ ...target, repo: newScratchRepo(), branch: "" }); }}>
+      <AtelierIcon kind="close" size={16} /><span className="app-menu-copy">{t("chat.locationNoProject")}</span>
+    </button>
+    {available && submenu?.kind === "github" && <GithubRepoSubmenu id={submenuId} anchor={submenu.anchor} label={githubLabel} back={() => setSubmenu(null)}
+      close={close} active={target.repo} select={(repo) => chooseProject(repo, repo.split("/").at(-1))} />}
+    {available && submenu?.kind === "clone" && <WorkspaceSubmenu id={submenuId} anchor={submenu.anchor} label={cloneLabel} back={() => setSubmenu(null)} close={close}>
+      {localSources.map(({ path, repo, name }) => <button key={path} type="button" role="menuitem" className="app-menu-option" title={path}
+        onClick={() => chooseProject(repo, name)}>
+        <WorkLocationIcon kind="folder" /><span className="app-menu-copy">{name}<small>{repo}</small></span>
+      </button>)}
+      {!localSources.length && <div className="composer-location-note" role="status">{tr("noClone")}</div>}
+    </WorkspaceSubmenu>}
+  </div>;
 }
 
 function LocalProjectChoices({ picker, close }: { picker: CloudLocationPicker; close: () => void }) {
   const { t } = useI18n();
+  const tr = useWorkLocationText();
   const [choices, setChoices] = useState(readCloudProjectChoices);
   const [submenu, setSubmenu] = useState<SubmenuAnchor | null>(null);
   const submenuId = useId();
@@ -296,7 +328,9 @@ function LocalProjectChoices({ picker, close }: { picker: CloudLocationPicker; c
         {current && bound && <small title={bound}>{t("chat.cloudBoundRepo")}</small>}
       </button>;
     })}
-    {picker.selectProject && <button type="button" className="app-menu-option" role="menuitem" onClick={() => { close(); picker.selectProject?.(); }}>{t("chat.switchProject")}…</button>}
+    {picker.selectProject && <button type="button" className="app-menu-option" role="menuitem" onClick={() => { close(); picker.selectProject?.(); }}>
+      <WorkLocationIcon kind="folder" /><span className="app-menu-copy">{tr("openFolder")}</span>
+    </button>}
     {registered && <>
       <div className="composer-location-separator" role="separator" />
       <button type="button" role="menuitem" className="app-menu-option" aria-haspopup="menu"

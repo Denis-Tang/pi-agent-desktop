@@ -6,12 +6,14 @@ import { useI18n } from "@/hooks/useI18n";
 import { getDraft, setRemoteDraft } from "@/lib/draft-store";
 import type { SessionInfo } from "@/lib/types";
 import { compareVersions } from "@/lib/worker-chat";
-import { MIN_PUBLISH_WORKER_VERSION } from "@/lib/worker-projects";
+import { MIN_PUBLISH_WORKER_VERSION, MIN_WORKSPACE_WORKER_VERSION } from "@/lib/worker-projects";
 import { AppSelect } from "./AppSelect";
 import { ChatInput, type AttachedImage, type ChatInputHandle } from "./ChatInput";
 import { ComposerWorkLocation, type CloudLocationPicker, type RemoteTarget } from "./ComposerWorkLocation";
+import { rememberRemoteProject } from "./composer-cloud-projects";
 import { NewSessionWelcome } from "./NewSessionWelcome";
-import { isWorkerModel, rememberWorkerTasks, requestWorker, workerErrorDetail, workerMergeIntent, type WorkerError, type WorkerProbe, type WorkerStart } from "./worker-task-client";
+import { isWorkerModel, rememberWorkerTasks, requestWorker, workerErrorDetail, workerMergeIntent,
+  workerStartMode, type WorkerError, type WorkerProbe, type WorkerStart } from "./worker-task-client";
 import { useWorkerTaskText } from "./worker-task-text";
 import { startedWorkerSession } from "./WorkerTaskPanel";
 
@@ -90,7 +92,8 @@ export function RemoteComposer({ picker, target, available, modelsRefreshKey, on
   }, []);
   useLayoutEffect(() => () => { ++locationChoice.current; }, [targetKey]);
 
-  const canSend = Boolean(onCreated && available && repo && model && !sending);
+  const startMode = workerStartMode(repo, probe?.version);
+  const canSend = Boolean(onCreated && available && repo && model && !sending && startMode);
   const failureKey = JSON.stringify([targetKey, model]);
   const currentFailure = failure?.key === failureKey ? failure.error : null;
   const workerMessage = (detail: WorkerError, fallback: string) => detail.sshIssue
@@ -98,7 +101,7 @@ export function RemoteComposer({ picker, target, available, modelsRefreshKey, on
     : detail.message || fallback;
 
   const send = async (prompt: string, images?: AttachedImage[]) => {
-    if (!canSend || !onCreated || !model || sendingRef.current) return;
+    if (!canSend || !onCreated || !model || !startMode || sendingRef.current) return;
     if ((!probe?.version || compareVersions(probe.version, MIN_PUBLISH_WORKER_VERSION) < 0) && workerMergeIntent(prompt)) {
       setFailure({ key: failureKey, error: tr("workerTask.mergeBlocked") });
       return;
@@ -109,7 +112,8 @@ export function RemoteComposer({ picker, target, available, modelsRefreshKey, on
     setSending(true);
     setFailure(null);
     rememberModel(serverId, model);
-    const request: WorkerStart = { repo, base, model, prompt, images: images?.map(({ data, mimeType }) => ({ type: "image", data, mimeType })) };
+    const request: WorkerStart = { repo, base: startMode.workspaceKind ? "" : base, model, prompt, ...startMode,
+      images: images?.map(({ data, mimeType }) => ({ type: "image", data, mimeType })) };
     let session: SessionInfo | undefined;
     try {
       const key = await startReceiptKey(serverId, request);
@@ -123,6 +127,7 @@ export function RemoteComposer({ picker, target, available, modelsRefreshKey, on
       // The first history read resolves the task through the local summary.
       // Do not race it against the cache write or resubmit an accepted start.
       await rememberWorkerTasks(serverId, [task]);
+      rememberRemoteProject(serverId, repo, request.base);
       pendingStarts.delete(key);
       try { sessionStorage.removeItem(key); } catch { /* private browsing */ }
       if (!isCurrent()) return;
@@ -150,7 +155,8 @@ export function RemoteComposer({ picker, target, available, modelsRefreshKey, on
 
   const probeError = current?.error;
   const error = !available ? t("chat.cloudServerUnavailable") : currentFailure
-    ?? (probeError ? workerMessage(probeError, t(probeError.transport ? "chat.cloudOffline" : "chat.modelError")) : null);
+    ?? (probeError ? workerMessage(probeError, t(probeError.transport ? "chat.cloudOffline" : "chat.modelError"))
+      : probe?.installed && !startMode ? t("worker.upgrade", { version: MIN_WORKSPACE_WORKER_VERSION }) : null);
 
   return (
     <div className="chat-window chat-content composer-remote-preview" onDragEnter={handleDragEnter}

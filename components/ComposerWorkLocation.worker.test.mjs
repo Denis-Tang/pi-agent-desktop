@@ -2,7 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
 
-const { requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRUrl } = await createJiti(import.meta.url).import("./worker-task-client.ts");
+const { requestWorker, sameOpenWorkerPR, workerErrorDetail, workerMergeIntent, workerPRUrl, workerStartMode } = await createJiti(import.meta.url).import("./worker-task-client.ts");
+
+test("Worker 0.6 sends exactly one workspace mode; legacy Workers still admit GitHub only", () => {
+  const folder = "pi-workspace/a2b98d42-0246-4b3f-9f25-4d534bf012db";
+  const scratch = "pi-scratch/70f6a65c-e080-4f92-be53-3e3fb9735db6";
+  for (const version of [undefined, "0.4.9", "0.5.9", "0.6.0-dev", "invalid"]) {
+    assert.deepEqual(workerStartMode("owner/repo", version), {});
+    assert.equal(workerStartMode(folder, version), null);
+    assert.equal(workerStartMode(scratch, version), null);
+  }
+  for (const version of ["0.6.0", "1.0.0"]) {
+    assert.deepEqual(workerStartMode("owner/repo", version), { manualBranch: true });
+    assert.deepEqual(workerStartMode(folder, version), { workspaceKind: "folder" });
+    assert.deepEqual(workerStartMode(scratch, version), { workspaceKind: "scratch" });
+    assert.deepEqual(workerStartMode("pi-workspace/not-a-uuid", version), { manualBranch: true });
+  }
+});
 
 test("Worker recognizes only exact merge commands", () => {
   assert.deepEqual(workerMergeIntent("  /merge\n"), {});
