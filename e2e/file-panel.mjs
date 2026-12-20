@@ -18,6 +18,24 @@ export async function checkFilePanel(page, filePath) {
     await hideSidebar.click();
   }
   const panel = page.locator("#file-panel");
+  // Dragging a maximized window down and back crosses the split/drawer
+  // breakpoint. A closed drawer must stay off-screen even mid-transition.
+  const viewport = page.viewportSize();
+  if (viewport.width >= 960) {
+    for (const width of [860, viewport.width]) {
+      await page.setViewportSize({ ...viewport, width });
+      const peak = await panel.evaluate(async (element) => {
+        let visible = 0;
+        for (let frame = 0; frame < 12; frame++) {
+          await new Promise(requestAnimationFrame);
+          const rect = element.getBoundingClientRect();
+          visible = Math.max(visible, Math.min(innerWidth, rect.right) - rect.left);
+        }
+        return visible;
+      });
+      assert.ok(peak <= 1, `closed panel flashed ${peak}px at ${width}px`);
+    }
+  }
   const showPanel = page.viewportSize().width <= 640
     ? page.locator('.right-panel-toggle-button[aria-label="Show workspace"]')
     : page.locator('.app-topbar button[aria-label="Show workspace"]');

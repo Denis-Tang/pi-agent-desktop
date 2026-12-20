@@ -67,7 +67,7 @@ import {
 } from "@/lib/workspace-state";
 import { useDesktopWorkspaceTabs } from "@/hooks/useDesktopWorkspaceTabs";
 import { useWorkspaceAvailability } from "@/hooks/useWorkspaceAvailability";
-import { WindowControls, useDesktopChrome, useReportDesktopReady, useWindowDrag } from "./desktop";
+import { WindowControls, useDesktopChrome, useReportDesktopReady } from "./desktop";
 import { SystemPromptPanel } from "./SystemPromptPanel";
 import { ToolDefinitionsPanel } from "./ToolDefinitionsPanel";
 import { AgentSessionPanel } from "./AgentSessionPanel";
@@ -354,7 +354,6 @@ export function AppShell() {
     if (!rightPanelOpen || isMobile) setRightPanelExpanded(false);
   }, [rightPanelOpen, isMobile]);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
-  const viewportCompactInitializedRef = useRef(false);
   // The desktop window has no native title bar. macOS keeps its traffic lights
   // and only needs the top bar inset for them; other platforms get the buttons
   // from <WindowControls />, which renders nothing in a browser build.
@@ -368,7 +367,6 @@ export function AppShell() {
   // it hides was the only other one.
   const macLightsOverTopbar = desktopChrome.isMacOS && (!sidebarOpen || isMobile);
   const macLightsOverPanel = desktopChrome.isMacOS && rightPanelOpen && (rightPanelFullWidth || isMobile);
-  const windowDrag = useWindowDrag();
   const sidebarWidthRef = useRef(SIDEBAR_DEFAULT_WIDTH);
   const rightPanelWidthRef = useRef(RIGHT_PANEL_FALLBACK_WIDTH);
   const fileTreeWidthRef = useRef(FILE_TREE_DEFAULT_WIDTH);
@@ -461,28 +459,22 @@ export function AppShell() {
   useEffect(() => {
     setSidebarOpen(isMobile ? false : desktopSidebarOpenRef.current);
   }, [isMobile]);
-  // Close an already-open panel when the viewport becomes too narrow for the
-  // split layout. The initial check only records the starting layout: compact
-  // reloads restore terminal state but intentionally start with the overlay
-  // hidden, while later crossings close it rather than trapping the chat.
+  const rightPanelRef = rightPanelResizer.panelRef;
+  // Restoring a maximized window can switch from split to drawer mid-drag.
+  // Don't animate between two different geometries of the same closed panel.
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const compactQuery = window.matchMedia(`(max-width: ${SPLIT_PANEL_MIN_WIDTH - 1}px)`);
-    const desktopQuery = window.matchMedia(`(min-width: ${SPLIT_PANEL_MIN_WIDTH}px)`);
     const checkWidth = () => {
-      // A load starts with the panel closed. On desktop, this marks the
-      // compact listeners initialized and leaves later resize events active.
-      if (compactQuery.matches && viewportCompactInitializedRef.current) setRightPanelOpen(false);
-      viewportCompactInitializedRef.current = compactQuery.matches;
+      const panel = rightPanelRef.current;
+      if (panel?.classList.contains("right-panel-closed")) {
+        for (const animation of panel.getAnimations()) animation.cancel();
+      }
+      if (compactQuery.matches) setRightPanelOpen(false);
     };
-    checkWidth();
     compactQuery.addEventListener("change", checkWidth);
-    desktopQuery.addEventListener("change", checkWidth);
-    return () => {
-      compactQuery.removeEventListener("change", checkWidth);
-      desktopQuery.removeEventListener("change", checkWidth);
-    };
-  }, []);
+    return () => compactQuery.removeEventListener("change", checkWidth);
+  }, [rightPanelRef]);
   useEffect(() => {
     setMobileSidebarReady(true);
   }, []);
@@ -2587,7 +2579,6 @@ export function AppShell() {
           ref={topBarRef}
           className={`app-topbar${macLightsOverTopbar ? " app-topbar--mac-inset" : ""}${!rightPanelOpen ? " app-topbar--panel-closed" : ""}`}
           {...desktopChrome.dragRegionProps}
-          {...windowDrag}
           style={{ display: "flex", alignItems: "center", flexShrink: 0, height: "calc(36px + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)", background: "var(--bg-panel)" }}
         >
           {/* Sidebar reopen — while the sidebar (and its own toggle) is hidden.
@@ -3497,7 +3488,6 @@ export function AppShell() {
           className={`right-panel-tab-strip${macLightsOverPanel ? " right-panel-tab-strip--mac-inset" : ""}`}
           // The card reaches the window top, so its header row moves the window.
           {...desktopChrome.dragRegionProps}
-          {...windowDrag}
         >
           <div className="file-tab-bar-slot">
             {isWorker ? <span className="worker-panel-title">{translate(`worker.${workerSection}`)}</span> : <TabBar

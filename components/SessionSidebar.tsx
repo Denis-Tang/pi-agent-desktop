@@ -60,7 +60,6 @@ import {
   type NativeMenuPoint,
 } from "@/lib/desktop-menu";
 import { getDesktopPlatform, type DesktopPlatform } from "@/lib/desktop-window";
-import { useWindowDrag } from "./desktop";
 import { ChatConfirmDialog } from "./ChatConfirmDialog";
 import { SessionSearch } from "./SessionSearch";
 import { ProjectViewMenu, type ProjectViewMode } from "./ProjectViewMenu";
@@ -411,7 +410,6 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
   useEffect(() => {
     if (isTauriDesktop()) setDesktopPlatform(getDesktopPlatform());
   }, []);
-  const windowDrag = useWindowDrag();
   const [sessionQuery, setSessionQuery] = useState("");
   // Content search (server-side, across every session) vs. the default title
   // filter over the loaded project tree. Enter engages it; clearing the box
@@ -2214,7 +2212,6 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
       <div
         className={`session-sidebar-header${desktopPlatform === "macos" ? " session-sidebar-header--mac-inset" : ""}`}
         data-tauri-drag-region={desktopPlatform ? "deep" : undefined}
-        {...windowDrag}
         style={{
           padding: "12px 10px 10px",
           borderBottom: "var(--hairline) solid var(--border)",
