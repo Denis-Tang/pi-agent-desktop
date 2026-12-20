@@ -75,6 +75,8 @@ interface Props {
   sessionRunning?: boolean;
   newSessionCwd: string | null;
   newSessionDraftKey: string | null;
+  initialRemoteTarget?: RemoteTarget;
+  onInitialRemoteTargetChange?: (target: RemoteTarget | null) => void;
   /** A run ended; `aborted` when it was stopped rather than finished. */
   onAgentEnd?: (end: AgentEndInfo) => void;
   onSessionEnded?: (sessionId: string) => void;
@@ -331,8 +333,15 @@ export function ChatWindow(props: Props) {
   const fallbackInputRef = useRef<ChatInputHandle>(null);
   const chatInputRef = props.chatInputRef ?? fallbackInputRef;
   const { catalog, openCatalog } = useCloudServerCatalog();
-  const key = !props.session && props.newSessionCwd && !props.panel ? props.newSessionDraftKey : null;
+  const initialTarget = !props.session && !props.panel ? props.initialRemoteTarget : undefined;
+  const key = !props.session && !props.panel && (initialTarget || props.newSessionCwd) ? props.newSessionDraftKey : null;
   if (remote && remote.key !== key) setRemote(null);
+  const target = initialTarget ?? (remote?.key === key ? remote?.target : undefined);
+  useEffect(() => {
+    if (!initialTarget || catalog !== undefined) return;
+    const timer = window.setTimeout(openCatalog, 0);
+    return () => window.clearTimeout(timer);
+  }, [catalog, initialTarget, openCatalog]);
   const picker: CloudLocationPicker = {
     cwd: props.newSessionCwd ?? "",
     projects: props.projectOptions ?? [],
@@ -345,18 +354,19 @@ export function ChatWindow(props: Props) {
     catalog,
     openCatalog,
     manageServers: () => props.onOpenSettings?.("servers"),
-    choose: (target) => {
+    choose: (next) => {
       if (!key) return;
-      setRemote(target ? { key, target } : null);
+      if (initialTarget) props.onInitialRemoteTargetChange?.(next);
+      else setRemote(next ? { key, target: next } : null);
     },
   };
-  if (remote && remote.key === key) {
-    const configured = catalog?.servers.find((server) => server.id === remote.target.server.id);
+  if (key && target) {
+    const configured = catalog?.servers.find((server) => server.id === target.server.id);
     // A disabled device stays in the remote composer. Only an explicit local
-    // choice restores the local agent. Both composers use the same draft key.
-    return <RemoteComposer key={remote.key} draftKey={remote.key} chatInputRef={chatInputRef} picker={picker}
+    // choice restores the local agent. A sidebar draft does not have a cwd.
+    return <RemoteComposer key={key} draftKey={key} chatInputRef={chatInputRef} picker={picker}
       modelsRefreshKey={props.modelsRefreshKey} onAudioUnlock={props.unlockAudio}
-      target={{ ...remote.target, server: configured ?? remote.target.server }} available={configured?.enabled === true}
+      target={{ ...target, server: configured ?? target.server }} available={configured?.enabled === true}
       onCreated={props.onWorkerSessionCreated} />;
   }
   if (props.session?.worker?.workerOutdated) {
@@ -441,9 +451,14 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
     onScrollPositionChange,
   });
   const workerRead = workerPicker && data?.sessionId === session?.id ? data : null;
-  const task = workerRead?.worker ?? session?.worker;
+  // agent_end can load the transcript before the Worker publishes its terminal
+  // frame. Once the live run ends, that older read must not lock the composer.
+  const snapshot = workerRead?.worker ?? session?.worker;
+  const task = !agentRunning && !sessionRunning && session?.worker
+    && (snapshot?.state === "running" || snapshot?.state === "starting")
+    ? session.worker : snapshot;
   const sessionBusy = agentRunning || bashRunning || (!!workerPicker && (!!sessionRunning
-    || task?.state === "running" || task?.state === "starting"));
+    || (loading && (task?.state === "running" || task?.state === "starting"))));
   const worker = task && {
     ...task, offline: !!(workerRead?.offline || task.offline || session?.worker?.offline),
     state: sessionBusy && task.state !== "starting" ? "running" as const : task.state,

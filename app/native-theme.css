@@ -12673,9 +12673,10 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   outline: none;
   line-height: 1.5;
   field-sizing: content;
-  min-height: 3em;
+  min-height: var(--composer-first-line-height, 3em);
   max-height: 25vh;
 }
+.worker-editor.chat-composer { background: var(--bg); }
 .worker-editor:focus-within { border-color: var(--menu-focus-ring); }
 .worker-editor button, .worker-images button {
   display: inline-flex;
@@ -12750,3 +12751,49 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .worker-session-actions { margin-inline-start: 0; justify-content: flex-start; }
   .worker-project-dialog :is(.worker-task-button, input, .app-select-trigger) { min-height: 44px; }
 }
+
+/* Remote workspace creation and mixed project order. */
+.remote-workspace-add-menu {
+  position: fixed;
+  z-index: var(--z-menu);
+  width: min(230px, calc(100vw - 16px));
+}
+.sidebar-project-tree-header:has(.sidebar-project-tree-add[aria-expanded="true"]) .sidebar-project-tree-tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+.remote-workspace-dialog { width: min(420px, 100%); }
+.remote-workspace-dialog .project-trust-footer { flex-wrap: wrap; }
+.remote-workspace-field {
+  display: grid;
+  gap: 6px;
+  margin-block: 12px;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+}
+.remote-workspace-field input {
+  min-width: 0;
+  padding: 6px 9px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.remote-workspace-field input:focus-visible { outline: 2px solid var(--menu-focus-ring); outline-offset: 2px; }
+.remote-workspace-dialog .workspace-search { margin-block: 8px; }
+.remote-workspace-repo-list { max-height: min(230px, 39dvh); overflow: auto; }
+:is(.remote-workspace-add-menu, .remote-workspace-repo-list) .app-menu-option > svg { flex: none; }
+.sidebar-project-tree-row[data-project-dragging] .sidebar-project-tree-row-main { opacity: .48; cursor: grabbing; }
+.sidebar-project-tree-row[data-project-drop-at]::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset-inline: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.sidebar-project-tree-row[data-project-drop-at="before"]::after { top: 0; }
+.sidebar-project-tree-row[data-project-drop-at="after"]::after { bottom: 0; }

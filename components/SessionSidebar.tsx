@@ -1,7 +1,7 @@
 "use client";
 
 import { setTelemetryEnabledOnPage } from "@/lib/telemetry/client";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, useImperativeHandle, type ReactNode, type Ref } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState, useCallback, useEffectEvent, useRef, useSyncExternalStore, useImperativeHandle, type ReactNode, type Ref } from "react";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
 import {
@@ -40,7 +40,10 @@ import {
   type ProjectMenuView,
   type WorktreeEntry,
 } from "./ProjectContextMenu";
-import type { ComposerGitPage, OpenComposerGitPage } from "./ComposerWorkLocation";
+import { useCloudServerCatalog, type ComposerGitPage, type OpenComposerGitPage, type RemoteTarget } from "./ComposerWorkLocation";
+import { RemoteWorkspaceAddMenu, RemoteWorkspaceDialog } from "./RemoteWorkspaceDialog";
+import { useProjectRowDrag } from "./RemoteWorkspaceProjectDrag";
+import { isScratchRepo, isWorkspaceRepo, onRemoteWorkspaceRequest, remoteWorkspaceKey, useRemoteWorkspaces } from "./remote-workspaces";
 import { useProjectWorktreeActions } from "@/hooks/useProjectWorktreeActions";
 import { getRecentProjects, PathLabel } from "./path-ui";
 import { APP_PREF_KEYS, getPref, getPrefJson, removePref, setPref, setPrefJson } from "@/lib/app-prefs";
@@ -81,7 +84,7 @@ import {
   readLegacySessionUiFlags,
   type LegacySessionUiFlags,
 } from "@/lib/session-ui-legacy";
-import type { SessionUiStateRequest } from "@/lib/session-ui-state-shared";
+import { MAX_SESSION_UI_IDS_PER_REQUEST, type ProjectMovePosition, type SessionUiStateRequest } from "@/lib/session-ui-state-shared";
 import {
   archiveProjectRoot,
   bindArchivedProjects,
@@ -106,6 +109,8 @@ interface Props {
   selectedSessionId: string | null;
   onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void;
   onNewSession?: (sessionId: string, cwd: string, workspaceKind?: SessionWorkspaceKind) => void;
+  onNewRemoteSession?: (target: RemoteTarget) => void;
+  initialRemoteTarget?: RemoteTarget | null;
   initialSessionId?: string | null;
   transientWorker?: SessionInfo;
   skipInitialProjectSelection?: boolean;
@@ -312,9 +317,26 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
   archivedProjectRoots: [],
 };
 
-export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
+export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSession, onNewSession, onNewRemoteSession, initialRemoteTarget, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
   const { t } = useI18n();
-  const projects = useWorkerProject();
+  const remoteWorkspaces = useRemoteWorkspaces();
+  const { catalog: remoteCatalog, openCatalog: loadRemoteCatalog } = useCloudServerCatalog();
+  useEffect(() => {
+    if (!onNewRemoteSession || !remoteWorkspaces.length || remoteCatalog !== undefined) return;
+    const timer = window.setTimeout(loadRemoteCatalog, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadRemoteCatalog, onNewRemoteSession, remoteCatalog, remoteWorkspaces.length]);
+  const [addProjectButton, setAddProjectButton] = useState<HTMLButtonElement | null>(null);
+  const [remoteDialog, setRemoteDialog] = useState<{ serverId: string } | null>(null);
+  const closeAddProject = useCallback(() => setAddProjectButton(null), []);
+  const closeRemoteDialog = useCallback(() => setRemoteDialog(null), []);
+  const openRemoteDialog = (serverId = "") => {
+    if (!onNewRemoteSession) return;
+    loadRemoteCatalog();
+    setRemoteDialog({ serverId });
+  };
+  const onRemoteRequest = useEffectEvent(openRemoteDialog);
+  useEffect(() => onRemoteWorkspaceRequest(onRemoteRequest), []);
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const isCloudWorkspaceHint = useMemo(() => {
     // A just-started task may not have its canonical project path yet.
@@ -1317,6 +1339,12 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
   }, [selectedCwd, newSessionDefaultCwd, archivedProjectRoots, onNewSession, projectRootFor, isChatCwd, isCloudWorkspaceHint, t]);
 
   const activateAddedProject = useCallback((cwd: string, validated?: ValidatedProjectDirectory) => {
+    // A local folder explicitly chosen from a remote draft takes over even
+    // when the sidebar's remembered cwd already equals the chosen folder.
+    if (initialRemoteTarget && !isCloudWorkspaceHint(cwd)) {
+      const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `local-${Date.now()}`;
+      onNewSession?.(id, cwd, "project");
+    }
     if (!validated?.projectRoot || !validated.projectKey) {
       activateProject(cwd);
       return;
@@ -1331,7 +1359,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     if (sessionUi.state.projects[projectKey]?.addedAt === undefined) {
       applySessionUiChange({ action: "add-project", projectKey, root });
     }
-  }, [activateProject, applySessionUiChange, sessionUi.state.projects]);
+  }, [activateProject, applySessionUiChange, initialRemoteTarget, isCloudWorkspaceHint, onNewSession, sessionUi.state.projects]);
 
   const handleAddProject = useCallback(async () => {
     if (!isTauriDesktop()) {
@@ -1340,12 +1368,18 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     }
 
     try {
-      const validated = await selectValidatedProjectDirectoryNative(selectedCwd, homeDir);
+      const validated = await selectValidatedProjectDirectoryNative(isCloudWorkspaceHint(selectedCwd) ? null : selectedCwd, homeDir);
       if (validated) activateAddedProject(validated.cwd, validated);
     } catch (error) {
       console.error("Failed to select project folder:", error);
     }
-  }, [selectedCwd, homeDir, activateAddedProject]);
+  }, [selectedCwd, homeDir, activateAddedProject, isCloudWorkspaceHint]);
+
+  const toggleAddProject = (button: HTMLButtonElement) => {
+    if (!onNewRemoteSession) { void handleAddProject(); return; }
+    button.focus({ preventScroll: true });
+    setAddProjectButton((current) => current === button ? null : button);
+  };
 
   const archiveProject = useCallback((projectRoot: string) => {
     archiveProjectRoot(projectRoot);
@@ -1565,9 +1599,10 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     .sort((a, b) => b.modified.localeCompare(a.modified));
   const projectSessions = filteredSessions.filter(
     (session) => session.workspaceKind !== "chat" && !isChatCwd(session.cwd),
-  ).map((session) => isWorkerRow(session) && session.projectRoot !== session.cwd
-    ? { ...session, projectRoot: session.cwd }
-    : session);
+  );
+  const remoteGroupKey = (session: SessionInfo) => session.worker && !isScratchRepo(session.worker.repo)
+    ? remoteWorkspaceKey(session.worker)
+    : isWorkerRow(session) ? session.cwd : session.projectRoot || session.cwd;
   const allChatFamilies = listSessionFamilies(chatSessions);
   // Pinned first, then by recency. Archived chats leave the list unless a search is looking for them.
   const orderedChatFamilies = orderChatFamilies(allChatFamilies, pinnedChats);
@@ -1579,20 +1614,52 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     : orderedChatFamilies.filter((family) => archivedChats.has(family.root.id));
   const sessionFamilies = listSessionFamilies(projectSessions);
   const sessionsById = useMemo(() => new Map(allSessions.map((session) => [session.id, session])), [allSessions]);
-  const allProjects = groupByProject(projectSessions, {
+  const savedRemoteProjects = useMemo(() => new Map(remoteWorkspaces.map((item) => [remoteWorkspaceKey(item), item])), [remoteWorkspaces]);
+  const allProjects = groupByProject(projectSessions.map((session) => isWorkerRow(session)
+    ? { ...session, projectRoot: remoteGroupKey(session) } : session), {
     runningIds: runningSessionIds,
     unreadIds: unreadSessionIds,
-    savedProjects: trimmedSessionQuery ? undefined : sessionUi.state.projects,
+    savedProjects: trimmedSessionQuery ? undefined : {
+      ...sessionUi.state.projects,
+      ...Object.fromEntries(remoteWorkspaces.map((item, index) => {
+        const root = remoteWorkspaceKey(item);
+        return [root, { root, addedAt: remoteWorkspaces.length - index }];
+      })),
+    },
   });
+  // Group under a UI identity, but pass the actual session and its real cwd to
+  // every session action (including selection, history, and running checks).
+  const projectSessionsById = new Map(projectSessions.map((session) => [session.id, session]));
+  for (const group of allProjects) group.sessions = group.sessions.map((session) => projectSessionsById.get(session.id) ?? session);
+  const order = new Map(sessionUi.state.projectOrder?.map((key, index) => [key, index]));
+  const savedKeysByRoot = new Map(Object.entries(sessionUi.state.projects).map(([key, { root }]) => [root, key]));
+  const orderKey = (group: (typeof allProjects)[number]) => group.sessions.some(isWorkerRow) || savedRemoteProjects.has(group.projectRoot)
+    ? group.projectRoot
+    : group.sessions.find((session) => session.projectKey)?.projectKey ?? savedKeysByRoot.get(group.projectRoot) ?? group.projectRoot;
+  allProjects.sort((a, b) => (order.get(orderKey(a)) ?? -1) - (order.get(orderKey(b)) ?? -1));
   const activeProjects = pinnedFirst(
     allProjects.filter((group) => !archivedProjectRoots.has(group.projectRoot)),
     (group) => pinnedProjects.has(group.projectRoot),
   );
+  const moveProject = (root: string, anchor: string, position: ProjectMovePosition) => {
+    const group = activeProjects.find((item) => item.projectRoot === root);
+    const target = activeProjects.find((item) => item.projectRoot === anchor);
+    const pinned = pinnedProjects.has(root);
+    if (!group || !target || root === anchor || pinned !== pinnedProjects.has(anchor)) return;
+    const projectKey = orderKey(group), anchorKey = orderKey(target);
+    const add = activeProjects.filter((item) => pinnedProjects.has(item.projectRoot) === pinned)
+      .map(orderKey).filter((key) => !order.has(key)).slice(-MAX_SESSION_UI_IDS_PER_REQUEST);
+    void applySessionUiChange({ action: "move-project", projectKey, anchorKey, position, add });
+  };
+  const projectDrag = useProjectRowDrag(moveProject);
   const activeProjectRoots = activeProjects.map((group) => group.projectRoot);
   const projectDisplayNames = getProjectDisplayNames(activeProjectRoots);
   for (const group of activeProjects) {
+    const saved = savedRemoteProjects.get(group.projectRoot);
     const worker = group.sessions[0]?.worker;
-    if (worker) projectDisplayNames.set(group.projectRoot, `${worker.repo} · ${worker.serverName}`);
+    if (saved) projectDisplayNames.set(group.projectRoot, saved.name);
+    else if (worker) projectDisplayNames.set(group.projectRoot, `${isScratchRepo(worker.repo) ? t("chat.locationNoProject")
+      : isWorkspaceRepo(worker.repo) ? t("workspace.project") : worker.repo} · ${worker.serverName}`);
   }
   // A search looks inside the archive too, and unfolds it to show the matches.
   const archivedProjects = allProjects.filter((group) => archivedProjectRoots.has(group.projectRoot));
@@ -1611,9 +1678,10 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     if (rootNode) timelineRootNodes.set(family.root.id, rootNode);
   }
   useEffect(() => {
-    const projectRoots = activeProjects.map((group) => group.projectRoot).filter((root) => !isCloudWorkspaceHint(root));
+    const projectRoots = activeProjects.filter((group) => !savedRemoteProjects.has(group.projectRoot)
+      && !group.sessions.some(isWorkerRow) && !isCloudWorkspaceHint(group.projectRoot)).map((group) => group.projectRoot);
     onProjectsChange?.(projectRoots);
-  }, [activeProjects, isCloudWorkspaceHint, onProjectsChange]);
+  }, [activeProjects, isCloudWorkspaceHint, onProjectsChange, savedRemoteProjects]);
   // Sessions of every worktree in the selected project are shown together
   const selectedProjectObject = projectFor(selectedCwd);
   const selectedProjectRoot = selectedProjectObject?.kind === "project"
@@ -1685,13 +1753,23 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
 
   const renderProjectGroup = (group: ReturnType<typeof groupByProject>[number], archived = false) => {
     const project: ProjectWorker | undefined = group.sessions[0]?.worker;
-    const workerGroup = group.sessions.some(isWorkerRow);
+    const saved = savedRemoteProjects.get(group.projectRoot);
+    const workerGroup = Boolean(saved) || group.sessions.some(isWorkerRow);
     const cloudGroup = workerGroup || isCloudWorkspaceHint(group.projectRoot);
+    const remote = saved ?? (project && !isScratchRepo(project.repo) ? project : undefined);
+    const openRemote = remote && onNewRemoteSession ? () => {
+      const server = remoteCatalog?.servers.find((item) => item.id === remote.serverId)
+        ?? { id: remote.serverId, name: project?.serverName ?? saved?.name ?? remote.serverId, sshHost: "", enabled: false };
+      onNewRemoteSession({ server, repo: remote.repo, branch: "" });
+    } : undefined;
     // Archived projects open folded and unfold only for this visit.
     const isCollapsed = !trimmedSessionQuery && (archived
       ? !expandedArchivedProjects.has(group.projectRoot)
       : collapsedProjects.has(group.projectRoot));
-    const isActive = group.projectRoot === projectRootFor(selectedCwd);
+    const isActive = initialRemoteTarget
+      ? cloudGroup && group.projectRoot === remoteWorkspaceKey({ serverId: initialRemoteTarget.server.id, repo: initialRemoteTarget.repo })
+      : cloudGroup ? group.sessions.some((session) => session.id === selectedSessionId)
+        : group.projectRoot === projectRootFor(selectedCwd);
     const runningCount = group.runningIds.size;
     const unreadCount = group.unreadIds.size;
     const fullGroupTree = buildSessionTree(group.sessions);
@@ -1733,17 +1811,28 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
       setProjectsShowingAllSessions((prev) => (
         prev.has(group.projectRoot) ? toggleId(prev, group.projectRoot) : prev
       ));
-      if (!isActive && !cloudGroup) setSelectedCwd(group.projectRoot);
+      if (!isActive && !cloudGroup) {
+        if (initialRemoteTarget) handleNewSession(group.projectRoot);
+        else setSelectedCwd(group.projectRoot);
+      }
     };
 
     const isMenuOpen = projectMenu?.root === group.projectRoot;
-    const rowTitle = branchSubtitle ? `${group.projectRoot} · ${branchSubtitle}` : group.projectRoot;
     const displayName = (archived ? archivedDisplayNames : projectDisplayNames).get(group.projectRoot) ?? group.displayName;
+    const rowTitle = branchSubtitle ? `${group.projectRoot} · ${branchSubtitle}` : group.projectRoot;
+    const serverName = project?.serverName ?? remoteCatalog?.servers.find((server) => server.id === saved?.serverId)?.name;
+    const accessibleRowTitle = cloudGroup ? [serverName, branchSubtitle].filter(Boolean).join(" · ") : rowTitle;
 
     return (
       <div key={group.projectRoot} data-worker={workerGroup || undefined} className={`sidebar-project-tree-group${isCollapsed ? " is-collapsed" : ""}${isActive ? " is-active" : ""}${archived ? " is-archived" : ""}`}>
         <div
           className={`sidebar-project-tree-row${isMenuOpen ? " is-menu-open" : ""}`}
+          {...(!archived && !trimmedSessionQuery ? projectDrag(group.projectRoot, pinnedProjects.has(group.projectRoot)) : undefined)}
+          onContextMenuCapture={(event) => {
+            if (!event.currentTarget.dataset.projectDragging) return;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
           onContextMenu={cloudGroup ? undefined : (e) => openProjectMenu(e, group.projectRoot, archived)}
         >
           <button
@@ -1755,8 +1844,8 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
             aria-selected={isActive}
             onClick={toggleCollapse}
             aria-expanded={!isCollapsed}
-            aria-label={`${displayName} · ${rowTitle}`}
-            onMouseEnter={(e) => scheduleProjectPathHint(e.currentTarget, workerGroup ? displayName : group.projectRoot)}
+            aria-label={accessibleRowTitle ? `${displayName} · ${accessibleRowTitle}` : displayName}
+            onMouseEnter={(e) => scheduleProjectPathHint(e.currentTarget, cloudGroup ? accessibleRowTitle || displayName : group.projectRoot)}
             onMouseLeave={hideProjectPathHint}
             onClickCapture={hideProjectPathHint}
             onKeyDown={(e) => handleSidebarTreeKeyDown(e, {
@@ -1770,7 +1859,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
             })}
           >
             <span className="sidebar-project-tree-folder" aria-hidden="true">
-              {workerGroup ? <AtelierIcon kind="cloud" size={16} /> : <AtelierIcon kind="folder" size={16} open={!isCollapsed} active={isActive} />}
+              {cloudGroup ? <AtelierIcon kind="cloud" size={16} /> : <AtelierIcon kind="folder" size={16} open={!isCollapsed} active={isActive} />}
             </span>
             <span className="sidebar-project-tree-name">
               {displayName}
@@ -1792,9 +1881,9 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
           </button>
           {/* Hover-only overlay at the row's trailing edge: it covers the tail of a
               long name instead of reserving width the rest of the time. */}
-          {project?.projectsCapable && <div className="sidebar-project-tree-row-actions" data-no-drag>
-            <button type="button" className="sidebar-project-tree-action" onClick={() => projects.open(project)}
-              aria-label={t("projects.new", { repo: project.repo })} title={t("projects.new", { repo: project.repo })}>
+          {!archived && openRemote && <div className="sidebar-project-tree-row-actions" data-no-drag>
+            <button type="button" className="sidebar-project-tree-action" onClick={openRemote}
+              aria-label={t("sidebar.newSessionTitle", { path: displayName })} title={t("sidebar.newSessionTitle", { path: displayName })}>
               <AtelierIcon kind="plus" size={14} />
             </button>
           </div>}
@@ -1917,11 +2006,12 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
 
   const renderTimeline = () => (
     <div className="sidebar-project-timeline">
-      {activeProjects.filter((group) => group.sessions.length === 0).map((group) => renderProjectGroup(group))}
+      {activeProjects.filter((group) => group.sessions.length === 0 || savedRemoteProjects.has(group.projectRoot))
+        .map((group) => renderProjectGroup(group))}
       {timelineFamilies.map((family) => {
         const node = timelineRootNodes.get(family.root.id);
-        if (!node) return null;
-        const projectRoot = family.root.projectRoot ?? family.root.cwd;
+        const projectRoot = remoteGroupKey(family.root);
+        if (!node || savedRemoteProjects.has(projectRoot)) return null;
         const projectName = projectDisplayNames.get(projectRoot)
           ?? getProjectDisplayName(projectRoot, activeProjectRoots);
         const familySessions = [family.root, ...family.subagents];
@@ -2306,7 +2396,9 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
             <button
               type="button"
               className="sidebar-project-tree-add"
-              onClick={() => void handleAddProject()}
+              onClick={(event) => toggleAddProject(event.currentTarget)}
+              aria-haspopup={onNewRemoteSession ? "menu" : undefined}
+              aria-expanded={onNewRemoteSession ? addProjectButton?.classList.contains("sidebar-project-tree-add") ?? false : undefined}
               title={t("sidebar.addProject")}
               aria-label={t("sidebar.addProject")}
             >
@@ -2341,7 +2433,9 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
                     <button
                       type="button"
                       className="sidebar-empty-add"
-                      onClick={() => void handleAddProject()}
+                      onClick={(event) => toggleAddProject(event.currentTarget)}
+                      aria-haspopup={onNewRemoteSession ? "menu" : undefined}
+                      aria-expanded={onNewRemoteSession ? addProjectButton?.classList.contains("sidebar-empty-add") ?? false : undefined}
                       title={t("sidebar.addProject")}
                       aria-label={t("sidebar.addProject")}
                     >
@@ -2507,6 +2601,18 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
           </div>
         </div>
       )}
+      {addProjectButton && <RemoteWorkspaceAddMenu trigger={addProjectButton} close={closeAddProject}
+        openLocal={() => { closeAddProject(); void handleAddProject(); }}
+        openRemote={() => { closeAddProject(); openRemoteDialog(); }} />}
+      {remoteDialog && onNewRemoteSession && <RemoteWorkspaceDialog key={remoteDialog.serverId} preferredServerId={remoteDialog.serverId}
+        servers={remoteCatalog === null ? null : remoteCatalog?.servers} workspaces={remoteWorkspaces} close={closeRemoteDialog}
+        openDraft={(target) => {
+          closeRemoteDialog();
+          setSessionQuery("");
+          setContentSearch(false);
+          writeProjectsSectionCollapsed(false);
+          onNewRemoteSession(target);
+        }} />}
       {projectPickerOpen && (
         <div className="project-picker-modal-overlay" role="dialog" aria-modal="true" onClick={() => setProjectPickerOpen(false)}>
           <div className="project-picker-modal-shell" onClick={(e) => e.stopPropagation()}>
