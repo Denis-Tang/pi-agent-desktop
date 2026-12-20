@@ -104,7 +104,7 @@ async function refresh(server: Server, status: Refresh) {
   let changed = false;
   try {
     if (!status.probed || Date.now() - status.probed >= 600_000) {
-      const probe = await workerSSH(server.sshHost, { action: "probe", serverId: server.id, versionOnly: true });
+      const probe = await workerSSH(server, { action: "probe", serverId: server.id, versionOnly: true });
       if (typeof probe.version !== "string") throw Error("Worker unavailable");
       status.outdated = compareVersions(probe.version, MIN_CHAT_WORKER_VERSION) < 0;
       status.projectsCapable = compareVersions(probe.version, MIN_PROJECT_WORKER_VERSION) >= 0;
@@ -114,7 +114,7 @@ async function refresh(server: Server, status: Refresh) {
     // Never overwrite a newer proxy transition with that earlier snapshot.
     const before = new Map(registry.rows);
     const changedDuringList = (id: string) => before.has(id) && before.get(id) !== registry.rows.get(id);
-    const { tasks } = await workerSSH(server.sshHost, { action: "list", serverId: server.id });
+    const { tasks } = await workerSSH(server, { action: "list", serverId: server.id });
     if (!Array.isArray(tasks)) throw Error("Invalid worker list");
     const summaries = tasks
       .filter(task => !changedDuringList(workerSessionId({ serverId: server.id, taskId: task.id })))
@@ -132,7 +132,7 @@ async function refresh(server: Server, status: Refresh) {
       const watcher = registry.watchers.get(row.id);
       if (!row.finished && activeWorkerState(previous?.state) && !activeWorkerState(row.state)) {
         if (watcher?.tracking()) continue; // follow publishes completion after the mirror
-        await syncWorkerSessionMirror(row, { minBytes: row.sessionBytes ?? 0 });
+        await syncWorkerSessionMirror(row, { server, minBytes: row.sessionBytes ?? 0 });
         if (registry.rows.get(row.id) !== previous || watcher?.tracking()) continue;
       }
       // A legacy server supplies no timestamp. Its local cache write alone

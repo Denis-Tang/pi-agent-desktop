@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AgentEventLog } from "./agent-event-log";
 import type { AgentEventLike, ClientAssistantMessageEvent } from "./agent-event-wire";
 import { isUuid } from "./cloud-delivery.ts";
+import type { Server } from "./cloud-hosts.ts";
 import { enabledServer } from "./cloud-delivery-sync.ts";
 import { INITIAL_STREAMING_STATE, streamReducer } from "./streaming-message";
 import type { AgentMessage } from "./types";
@@ -11,12 +12,13 @@ import {
 } from "./worker-chat.ts";
 import { syncWorkerSessionMirror } from "./worker-session-mirror.ts";
 import { activeWorkerState, setWorkerRun, watchWorkerTask, workerRow } from "./worker-session-registry";
-import { workerFollow, workerSSH } from "./worker-ssh.ts";
+import { ServerEndpointChanged, workerFollow, workerSSH } from "./worker-ssh.ts";
 
+type BoundProxy = WorkerSessionProxy & { readonly boundServer?: Server };
 declare global {
-  var __piWorkerProxies: Map<string, WorkerSessionProxy> | undefined;
+  var __piWorkerProxies: Map<string, BoundProxy> | undefined;
 }
-const proxies = globalThis.__piWorkerProxies ??= new Map<string, WorkerSessionProxy>();
+const proxies = globalThis.__piWorkerProxies ??= new Map<string, BoundProxy>();
 
 function rejected() {
   return Object.assign(Error("Worker prompt rejected"), { code: "prompt_rejected", accepted: false, status: 409 });
@@ -38,6 +40,9 @@ class ProxySession implements WorkerSessionProxy {
   private previousRun?: string;
   private settled?: AgentEventLike;
   private connection?: AbortController;
+  // The replay cursor and its history watermark belong to this endpoint.
+  private followServer?: Server;
+  get boundServer() { return this.followServer; }
   private idle?: NodeJS.Timeout;
   private retry?: NodeJS.Timeout;
   private delay = 250;
@@ -59,6 +64,7 @@ class ProxySession implements WorkerSessionProxy {
         if (this.expected !== next.runKey) this.previousRun = this.expected;
         this.expected = next.runKey;
         this.cursor = undefined;
+        if (!running) this.followServer = undefined;
         this.settled = undefined;
         this.stream = INITIAL_STREAMING_STATE;
         if (running && this.listeners.size) {
@@ -162,17 +168,19 @@ class ProxySession implements WorkerSessionProxy {
     });
   }
 
-  private async sync(bytes: number, signal: AbortSignal) {
-    const result = await syncWorkerSessionMirror(this.ref, { signal, minBytes: bytes });
+  private async sync(server: Server, bytes: number, signal: AbortSignal) {
+    const result = await syncWorkerSessionMirror(this.ref, { server, signal, minBytes: bytes });
     signal.throwIfAborted();
     if (result.size < bytes) throw Error("Incomplete worker history");
   }
 
   private async follow(signal: AbortSignal) {
-    const server = await enabledServer(this.ref.serverId);
-    if (!server) throw Error("Worker unavailable");
+    const selected = this.followServer ?? await enabledServer(this.ref.serverId);
+    signal.throwIfAborted();
+    if (!selected) throw Error("Worker unavailable");
+    const server = this.followServer ??= selected;
     const resume = this.resnapshot ? undefined : this.cursor;
-    await workerFollow(server.sshHost, { id: this.ref.taskId, ...resume }, async frame => {
+    await workerFollow(server, { id: this.ref.taskId, ...resume }, async frame => {
       signal.throwIfAborted();
       if (!this.active) return;
       if (frame.kind === "header") {
@@ -182,7 +190,7 @@ class ProxySession implements WorkerSessionProxy {
         // would duplicate deltas and expose message_end too early.
         if (frame.runKey !== resume?.runKey) {
           const repair = this.resnapshot || !!resume || !!this.listeners.size;
-          if (repair && frame.bytes) await this.sync(frame.bytes, signal);
+          if (repair && frame.bytes) await this.sync(server, frame.bytes, signal);
           const missedStart = !this.expected && this.resnapshot && frame.seq > 0;
           if (missedStart) this.emit({ type: "agent_start" });
           this.expected = frame.runKey;
@@ -207,7 +215,7 @@ class ProxySession implements WorkerSessionProxy {
       if (frame.kind === "heartbeat") { this.delay = 250; return; }
       if (frame.kind === "error" || !this.cursor) throw Error("Worker unavailable");
       if (frame.kind === "end") {
-        await this.finish(frame, signal);
+        await this.finish(server, frame, signal);
         return;
       }
       if (frame.seq <= this.cursor.afterSeq) return;
@@ -216,7 +224,7 @@ class ProxySession implements WorkerSessionProxy {
         throw Error("Worker snapshot required");
       }
       const { event } = frame;
-      if (event.type === "agent_end") await this.sync(frame.bytes, signal);
+      if (event.type === "agent_end") await this.sync(server, frame.bytes, signal);
       this.delay = 250;
       this.cursor.afterSeq = frame.seq;
       this.bytes = frame.bytes;
@@ -233,13 +241,14 @@ class ProxySession implements WorkerSessionProxy {
     }, { signal });
   }
 
-  private async finish(frame: Extract<FollowFrame, { kind: "end" }>, signal: AbortSignal) {
-    await this.sync(frame.bytes, signal);
+  private async finish(server: Server, frame: Extract<FollowFrame, { kind: "end" }>, signal: AbortSignal) {
+    await this.sync(server, frame.bytes, signal);
     signal.throwIfAborted();
     this.bytes = frame.bytes;
     this.stream = INITIAL_STREAMING_STATE;
     this.active = false;
     this.close();
+    this.followServer = undefined;
     const aborted = frame.state === "stopped" || this.settled?.aborted === true;
     if (frame.state === "failed") this.emit({ type: "prompt_error", errorMessage: "Pi could not complete this turn." });
     this.emit({ ...this.settled, type: "agent_settled", aborted });
@@ -260,9 +269,10 @@ class ProxySession implements WorkerSessionProxy {
         model: model && { provider: model.slice(0, split), id: model.slice(split + 1) } };
     }
     if (type === "abort") {
-      const server = await enabledServer(this.ref.serverId);
+      const selected = this.followServer ?? await enabledServer(this.ref.serverId);
+      const server = this.followServer ?? selected;
       if (!server) throw Error("Worker unavailable");
-      const result = await workerSSH(server.sshHost, { action: "stop", id: this.ref.taskId }).catch(() => null);
+      const result = await workerSSH(server, { action: "stop", id: this.ref.taskId }).catch(() => null);
       if (!result || result.id !== this.ref.taskId) throw Error("Worker stop failed");
       return {};
     }
@@ -276,16 +286,20 @@ class ProxySession implements WorkerSessionProxy {
 
     this.admitting = true;
     try {
-      const server = await enabledServer(this.ref.serverId);
+      const selected = this.followServer ?? await enabledServer(this.ref.serverId);
+      const server = this.followServer ?? selected;
       if (!server) throw rejected();
       const requestId = isUuid(command.requestId) ? command.requestId : randomUUID();
       const req = { action: "send", id: this.ref.taskId, prompt: message, images, requestId };
-      const result = await workerSSH(server.sshHost, req).catch(() => workerSSH(server.sshHost, req))
-        .catch(() => { throw Error("Worker submission unconfirmed"); });
+      const result = await workerSSH(server, req).catch(error => {
+        if (error instanceof ServerEndpointChanged) throw rejected();
+        return workerSSH(server, req).catch(() => { throw Error("Worker submission unconfirmed"); });
+      });
       if (result.id !== req.id || workerRow(this.ref)?.finished) throw rejected();
       // Accepted, so the previous run is over. Drop a follow still on it: its
       // late end frame must not settle the run that starts now.
       this.close();
+      this.followServer = server;
       this.active = true;
       this.previousRun = this.expected;
       this.expected = isUuid(result.runKey) ? result.runKey : undefined;
@@ -301,13 +315,13 @@ class ProxySession implements WorkerSessionProxy {
   }
 }
 
-export function getWorkerSessionProxy(ref: WorkerSessionRef): WorkerSessionProxy {
+export function getWorkerSessionProxy(ref: WorkerSessionRef): BoundProxy {
   const id = workerSessionId(ref);
   let proxy = proxies.get(id);
   if (!proxy) proxies.set(id, proxy = new ProxySession(ref));
   return proxy;
 }
 
-export function peekWorkerSessionProxy(ref: WorkerSessionRef): WorkerSessionProxy | undefined {
+export function peekWorkerSessionProxy(ref: WorkerSessionRef): BoundProxy | undefined {
   return proxies.get(workerSessionId(ref));
 }

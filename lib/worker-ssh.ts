@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isSha256, isUuid, MAX_FILE_BYTES, relativeDeliveryPath } from "./cloud-delivery.ts";
-import { HostIssue, sshFailure, sshOptions, sshProcessOptions, sshText, withWorkerTransport } from "./cloud-hosts.ts";
+import { HostIssue, ServerEndpointChanged, sshFailure, sshOptions, sshProcessOptions, sshText, withWorkerTransport, type Server } from "./cloud-hosts.ts";
 import { EVENT_MAX_BYTES, validHistoryRequest, validFollowRequest } from "../worker/chat.mjs";
 import { FOLLOW_IDLE_TIMEOUT_MS, parseFollowLine, parseHistoryHeader, type FollowFrame, type HistoryHeader } from "./worker-chat.ts";
 import {
@@ -13,7 +13,7 @@ import {
   validDeleteProjectRequest, validFinishRequest, validSetupLogRequest,
 } from "./worker-projects.ts";
 
-export { HostIssue };
+export { HostIssue, ServerEndpointChanged };
 
 const projectRequests = new Map([
   ["projects", validProjectsRequest], ["projectSet", validProjectSetRequest], ["clearCache", validClearCacheRequest],
@@ -62,18 +62,17 @@ function verifyHost(host: string) {
     sshText(sshOptions(host, probe, address), '{"action":"probe"}', 8000, signal);
 }
 
-export async function workerSSH(host: string, data: WorkerRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  if (!validWorkerRequest(data)) throw Error("Invalid worker request");
+export async function workerSSH(server: Server, data: WorkerRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  if (!validWorkerRequest(data) || (data.serverId !== undefined && data.serverId !== server?.id)) throw Error("Invalid worker request");
   if (["deliveryRead", "history", "follow"].includes(data.action)) throw Error("Binary worker request");
   const install = data.action === "install";
   const command = install ? deploy : data.action === "probe" ? probe : taskActions.has(data.action)
     ? `umask 077; cd ${dir} || exit 1; ${entry}; exec flock -o -w 5 ${data.id}.lock node "$entry"` : rpc;
   const input = install ? await installer() : JSON.stringify(data);
-  const id = data.serverId;
   const timeout = install ? 300000 : data.action === "projects" ? 40000 : 60000;
-  const { value, address } = await withWorkerTransport(host, id, command, signal, verifyHost(host), ({ args, executable }) =>
-    sshText(args, input, timeout, signal, executable), true);
-  if (install) return workerSSH(host, { action: "probe", serverId: id }, signal);
+  const { value, address } = await withWorkerTransport(server, command, signal, verifyHost(server.sshHost), ({ args, executable }) =>
+    sshText(args, input, timeout, signal, executable));
+  if (install) return workerSSH(server, { action: "probe", serverId: server.id }, signal);
   const result = JSON.parse(value);
   if (!result || typeof result !== "object" || Array.isArray(result)) throw Error("Invalid worker response");
   // Only the local transport can attest to rediscovery.
@@ -87,7 +86,7 @@ export class WorkerFrameMismatch extends Error {}
 
 // Only the first line is text. Keep backpressure all the way to SSH and wait
 // for both the file write and the process exit (either can fail independently).
-export async function workerReadStream(host: string, req: ReadRequest, sink: Writable, {
+export async function workerReadStream(server: Server, req: ReadRequest, sink: Writable, {
   size, sha256, signal, idleMs = 60_000, spawn: start = spawn,
 }: { size: number; sha256: string; signal?: AbortSignal; idleMs?: number; spawn?: typeof spawn }) {
   if (req.action !== "deliveryRead" || !validWorkerRequest(req) || signal?.aborted) {
@@ -95,10 +94,10 @@ export async function workerReadStream(host: string, req: ReadRequest, sink: Wri
     throw Error("Invalid or cancelled worker read");
   }
   try {
-    await withWorkerTransport(host, undefined, rpc, signal, verifyHost(host), read, start === spawn);
+    await withWorkerTransport(server, rpc, signal, verifyHost(server.sshHost), read);
   } catch (error) {
     sink.destroy();
-    if (error instanceof WorkerFrameMismatch || error instanceof HostIssue) throw error;
+    if (error instanceof WorkerFrameMismatch || error instanceof HostIssue || error instanceof ServerEndpointChanged) throw error;
     throw Error("Worker file transfer failed");
   }
 
@@ -169,12 +168,12 @@ type HistoryReply = Exclude<HistoryHeader, { error: string }>;
 
 // Only retry address discovery before the first byte. Once streaming starts the
 // caller owns the cursor, and only it knows which bytes/events were committed.
-async function chatStream<T>(host: string, request: WorkerRequest, options: StreamOptions,
+async function chatStream<T>(server: Server, request: WorkerRequest, options: StreamOptions,
   consume: (source: AsyncIterable<Buffer>, tick: () => void, signal: AbortSignal) => Promise<T>) {
   const { signal, spawn: start = spawn, idleMs = 60_000 } = options;
   if (!validWorkerRequest(request)) throw Error("Invalid worker request");
   try {
-    const result = await withWorkerTransport(host, undefined, rpc, signal, verifyHost(host), async ({ executable, args }) => {
+    const result = await withWorkerTransport(server, rpc, signal, verifyHost(server.sshHost), async ({ executable, args }) => {
       const child = start(executable, args, sshProcessOptions());
       const stop = new AbortController();
       const cancel = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
@@ -202,18 +201,18 @@ async function chatStream<T>(host: string, request: WorkerRequest, options: Stre
         child.kill();
         throw error;
       } finally { clearTimeout(timer); }
-    }, start === spawn);
+    });
     return result.value;
   } catch (error) {
-    if (error instanceof HostIssue) throw error;
+    if (error instanceof HostIssue || error instanceof ServerEndpointChanged) throw error;
     throw Error("Worker stream unavailable");
   }
 }
 
-export async function workerHistoryRead(host: string, req: { id: string; offset: number; tailSha256?: string },
+export async function workerHistoryRead(server: Server, req: { id: string; offset: number; tailSha256?: string },
   sink: Writable, options: StreamOptions = {}): Promise<HistoryReply> {
   try {
-    return await chatStream(host, { ...req, action: "history" }, options, async (source, tick, signal) => {
+    return await chatStream(server, { ...req, action: "history" }, options, async (source, tick, signal) => {
       let header: HistoryReply | undefined;
       async function* payload() {
         let line = Buffer.alloc(0), remaining = 0;
@@ -248,9 +247,9 @@ export async function workerHistoryRead(host: string, req: { id: string; offset:
   }
 }
 
-export async function workerFollow(host: string, req: { id: string; runKey?: string; afterSeq?: number },
+export async function workerFollow(server: Server, req: { id: string; runKey?: string; afterSeq?: number },
   onFrame: (frame: FollowFrame) => void | Promise<void>, options: StreamOptions = {}) {
-  return chatStream(host, { ...req, action: "follow" }, { idleMs: FOLLOW_IDLE_TIMEOUT_MS, ...options },
+  return chatStream(server, { ...req, action: "follow" }, { idleMs: FOLLOW_IDLE_TIMEOUT_MS, ...options },
     async (source, tick, signal) => {
       let parts: Buffer[] = [], length = 0, first = true, ended = false;
       for await (let chunk of source) {

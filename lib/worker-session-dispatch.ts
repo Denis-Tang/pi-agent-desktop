@@ -1,5 +1,6 @@
 import { isLocalRequest } from "./remote-access";
 import { isUuid } from "./cloud-delivery";
+import { enabledServer } from "./cloud-delivery-sync.ts";
 import {
   HISTORY_READ_WAIT_MS, parseWorkerSessionId, validSendImages, WORKER_SESSION_SOURCE,
   type WorkerSessionInfo, type WorkerSessionProxy,
@@ -96,9 +97,10 @@ export async function readWorker(req: Request, id: string) {
     const proxy = active(row, api.peekWorkerSessionProxy(ref)) ? api.getWorkerSessionProxy(ref) : undefined;
     const waitMs = HISTORY_READ_WAIT_MS;
     await proxy?.ready(waitMs);
+    const server = proxy?.boundServer ?? (await enabledServer(ref.serverId).catch(() => undefined)) ?? null;
     let minBytes = proxy?.visibleBytes();
     for (let attempt = 1; ; attempt++) {
-      const result = await api.syncWorkerSessionMirror(ref, { signal: req.signal, waitMs, minBytes });
+      const result = await api.syncWorkerSessionMirror(ref, { server, signal: req.signal, waitMs, minBytes });
       const visible = proxy?.visibleBytes() ?? result.size;
       if (attempt < 3 && minBytes !== undefined && visible > minBytes) {
         minBytes = visible;

@@ -29,14 +29,15 @@ export async function POST(req: Request) {
   if (!isUuid(serverId) || (action !== "remember" && !isUuid(taskId)) || !["sync", "download", "reveal", "remember"].includes(action)
     || (deliveryId !== undefined && !isUuid(deliveryId)) || (path !== undefined && !relativeDeliveryPath(path))) return invalid();
   try {
-    if (!await enabledServer(serverId)) return missing();
+    const server = await enabledServer(serverId);
+    if (!server) return missing();
     if (action === "remember") {
       if (taskId !== undefined || deliveryId !== undefined || path !== undefined) return invalid();
       return await rememberTasks(serverId, tasks) ? reply({ ok: true }) : invalid();
     }
     if (action === "sync") {
       // The request can close immediately. The session registry owns the work.
-      void syncDeliveries(serverId, taskId).catch(() => {});
+      void syncDeliveries(serverId, taskId, { server }).catch(() => {});
       return reply({ ok: true }, 202);
     }
     if (!isUuid(deliveryId) || (action === "download" && !relativeDeliveryPath(path))) return invalid();
@@ -50,7 +51,7 @@ export async function POST(req: Request) {
     const item = view.manifest.items.find(i => i.path === path);
     if (!item) return missing();
     if (item.auto || !["manual", "failed"].includes(view.items[path].state)) return invalid();
-    void downloadItem(serverId, taskId, deliveryId, path).catch(() => {});
+    void downloadItem(serverId, taskId, deliveryId, path, { server }).catch(() => {});
     return reply({ ok: true }, 202);
   } catch {
     return reply({ error: "Delivery operation failed" }, 503);

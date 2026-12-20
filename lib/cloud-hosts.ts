@@ -52,20 +52,23 @@ export function snapshot(file: Record<string, unknown>) {
   return { servers, revision: file.revision };
 }
 
-// Delivery and chat streams carry only the alias. The saved snapshot is the
-// sole source of USB settings. An unreadable snapshot is not a network default.
-export function savedServer(host: string, id?: string) {
-  let file: Record<string, unknown>;
-  try { file = JSON.parse(readFileSync(serverPath(), "utf8")); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" && id === undefined) return undefined;
-    throw Error("Cloud server settings unavailable");
+export class ServerEndpointChanged extends Error {
+  constructor() { super("Development server settings changed; retry with the confirmed server"); }
+}
+
+// An alias is not a server identity. Re-read by ID to check the caller's
+// snapshot, never to select a replacement transport or device for this RPC.
+export function assertServerEndpoint(expected: Server) {
+  let current: Server | undefined;
+  try {
+    const file = JSON.parse(readFileSync(serverPath(), "utf8"));
+    current = snapshot(file).servers.find(row => row.id === expected.id);
+  } catch { throw new ServerEndpointChanged(); }
+  if (!expected.enabled || !current?.enabled || current.sshHost !== expected.sshHost
+    || (current.transport ?? "ssh") !== (expected.transport ?? "ssh")
+    || current.usb?.device !== expected.usb?.device || current.usb?.port !== expected.usb?.port) {
+    throw new ServerEndpointChanged();
   }
-  const server = snapshot(file).servers.find(row => id === undefined ? row.sshHost.toLowerCase() === host.toLowerCase() : row.id === id);
-  if ((id !== undefined || server) && (!server?.enabled || server.sshHost.toLowerCase() !== host.toLowerCase())) {
-    throw Error("Cloud server is no longer enabled");
-  }
-  return server;
 }
 
 type Entry = { address: string; port: number; verifiedAt: string };
@@ -185,17 +188,29 @@ export async function withUsbSsh<T>(host: string, usb: UsbBinding, command: stri
   }
 }
 
-export async function withWorkerTransport<T>(host: string, id: string | undefined, command: string,
-  signal: AbortSignal | undefined, verify: Verify, run: (invocation: SshInvocation) => Promise<T>, requireSaved = false) {
-  if (aliasPattern.exec(host)?.[0] !== host || (id !== undefined && !uuid.test(id))) throw Error("Invalid worker request");
-  signal?.throwIfAborted();
-  const server = savedServer(host, id);
-  if (requireSaved && !server) throw Error("Cloud server is no longer enabled");
-  if (server?.transport === "usb") {
-    return { value: await withUsbSsh(host, server.usb, command, signal, run), address: undefined };
+export async function withWorkerTransport<T>(server: Server, command: string,
+  signal: AbortSignal | undefined, verify: Verify, run: (invocation: SshInvocation) => Promise<T>) {
+  const { sshHost: host, id } = server ?? {};
+  if (typeof host !== "string" || aliasPattern.exec(host)?.[0] !== host || typeof id !== "string" || !uuid.test(id)) {
+    throw Error("Invalid worker request");
   }
-  return withCloudHost(host, server?.id, signal, verify, address =>
-    run({ executable: "ssh", args: sshOptions(host, command, address, !!server) }));
+  function check(activeSignal?: AbortSignal) { activeSignal?.throwIfAborted(); assertServerEndpoint(server); }
+  check(signal);
+  if (server.transport === "usb") {
+    return { value: await withUsbSsh(host, server.usb, command, signal, invocation => {
+      check(signal); // USB enumeration and the tunnel handshake can take time.
+      return run(invocation);
+    }), address: undefined };
+  }
+  return withCloudHost(host, id, signal, (address, probeSignal) => {
+    // Discovery is shared; the first caller may have been cancelled while
+    // another still needs this read-only candidate probe.
+    check(probeSignal);
+    return verify(address, probeSignal);
+  }, address => {
+    check(signal); // A cache lookup/rediscovery may have happened in the interim.
+    return run({ executable: "ssh", args: sshOptions(host, command, address) });
+  });
 }
 
 async function resolveHost(host: string, signal?: AbortSignal) {

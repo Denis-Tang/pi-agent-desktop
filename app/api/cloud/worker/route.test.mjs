@@ -43,7 +43,7 @@ test('worker accepts only fixed actions, SSH aliases and UUID lock names', async
   for (const invalid of ['', '../task', id + ';echo', id + '\n', [id], null]) {
     assert.equal((await post({ action: 'merge', id: invalid })).status, 400);
   }
-  await assert.rejects(workerSSH('-oProxyCommand=bad', { action: 'probe' }), /Invalid worker request/);
+  await assert.rejects(workerSSH({ id: serverId, sshHost: '-oProxyCommand=bad', enabled: true }, { action: 'probe' }), /Invalid worker request/);
 });
 
 test('only a recognized 0.6+ version admits special starts; preflights request only the version', async t => {
