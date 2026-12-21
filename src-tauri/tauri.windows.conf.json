@@ -1,7 +1,16 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pi Agent Beta",
+  "identifier": "com.denistang.pi-agent-beta",
+  "mainBinaryName": "pi-agent-beta",
+  "app": {
+    "security": {
+      "capabilities": ["window-controls", "desktop-dialog"]
+    }
+  },
   "bundle": {
     "targets": ["nsis"],
+    "createUpdaterArtifacts": false,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -22,5 +31,8 @@
         "installerHooks": "installer-hooks.nsh"
       }
     }
+  },
+  "plugins": {
+    "updater": null
   }
 }

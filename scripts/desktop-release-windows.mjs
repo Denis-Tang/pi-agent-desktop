@@ -59,6 +59,11 @@ function run(command, args, env) {
 
 if (process.platform !== "win32") fail("this script builds the Windows x64 installer and must run on Windows");
 
+const windowsConfig = JSON.parse(await readFile(join(rootDir, "src-tauri", "tauri.windows.conf.json"), "utf8"));
+if (windowsConfig.bundle?.createUpdaterArtifacts === false) {
+  fail("this checkout builds Windows Beta with updates disabled; use desktop:prepare followed by npx tauri build --bundles nsis");
+}
+
 const skipBuild = process.argv.includes("--skip-build");
 // Reuse the staged src-tauri/resources from an earlier run; still bundles and signs.
 const skipPrepare = process.argv.includes("--skip-prepare");

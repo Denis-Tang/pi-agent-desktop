@@ -5,6 +5,12 @@ const fs = require("node:fs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const path = require("node:path");
 
+// Set before Next instrumentation or the SDK resolves its profile. A launch
+// from Stable's terminal must not inherit Stable's sessions or scheduler.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+process.env.PI_CODING_AGENT_DIR = path.join(require("node:os").homedir(), ".pi-beta", "agent");
+process.env.PI_DESKTOP_CHANNEL = "beta";
+
 // Timestamp every line the server writes to stdout/stderr. Both streams are
 // redirected into server.log by the Rust shell, and Next prints no times of its
 // own, so without this a report like "it hung around 3pm" cannot be matched to

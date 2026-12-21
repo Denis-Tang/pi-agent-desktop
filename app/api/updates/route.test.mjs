@@ -70,6 +70,23 @@ function stubGitHub(handler) {
 
 const get = async (query = "") => (await GET(new Request(`http://localhost/api/updates${query}`))).json();
 
+test("Beta neither fetches nor offers the stable release, including on manual refresh", async (t) => {
+  const previous = process.env.PI_DESKTOP_CHANNEL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_DESKTOP_CHANNEL;
+    else process.env.PI_DESKTOP_CHANNEL = previous;
+  });
+  process.env.PI_DESKTOP_CHANNEL = "beta";
+  await writeFile(statePath, JSON.stringify(cachedState(newer)));
+  const calls = stubGitHub(() => Response.json(githubRelease(newer)));
+  for (const query of ["", "?refresh=1"]) {
+    const data = await get(query);
+    assert.deepEqual(data.updates, []);
+    assert.equal(data.components[0].updateAvailable, false);
+  }
+  assert.deepEqual(calls, []);
+});
+
 test("a fresh cache from the original repository cannot redirect or delay fork updates", async () => {
   await writeFile(statePath, JSON.stringify(cachedState(newer)).replaceAll("Denis-Tang", "abcwyc"));
   const calls = stubGitHub(() => Response.json(githubRelease(newer)));

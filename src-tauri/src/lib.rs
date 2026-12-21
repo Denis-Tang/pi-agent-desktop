@@ -42,6 +42,12 @@ use shell::{build_linux_tray, show_main_window};
 
 const DESKTOP_API_TOKEN_ENV: &str = "PI_DESKTOP_API_TOKEN";
 const DESKTOP_INSTANCE_ID_ENV: &str = "PI_DESKTOP_INSTANCE_ID";
+const BETA_APP_IDENTIFIER: &str = "com.denistang.pi-agent-beta";
+
+fn is_beta_desktop(config: &tauri::Config) -> bool {
+    config.identifier == BETA_APP_IDENTIFIER
+}
+
 /// Start of the startup error shown for an incomplete installation. Reopening
 /// the app cannot fix that, so the dialog leaves out its "retry" hint.
 const INCOMPLETE_INSTALL_ERROR: &str = "The Pi Agent installation is incomplete";
@@ -907,12 +913,16 @@ fn payload_problems(server_dir: &Path, built_package: &str) -> Vec<String> {
 }
 
 #[cfg(feature = "custom-protocol")]
-fn incomplete_install_message(server_dir: &Path, problems: &[String]) -> String {
+fn incomplete_install_message(server_dir: &Path, problems: &[String], beta: bool) -> String {
+    let reinstall = if beta {
+        "Run the Pi Agent Beta installer again."
+    } else {
+        "Download the latest installer from \
+         https://github.com/Denis-Tang/pi-agent-desktop/releases/latest and run it."
+    };
     format!(
         "{INCOMPLETE_INSTALL_ERROR}: the last install or update was probably interrupted.\n\
-         Download the latest installer from \
-         https://github.com/Denis-Tang/pi-agent-desktop/releases/latest and run it. \
-         Your settings, projects and sessions are kept.\n\
+         {reinstall} Your settings, projects and sessions are kept.\n\
          Details ({}): {}",
         server_dir.display(),
         problems.join("; ")
@@ -1018,7 +1028,7 @@ fn start_packaged_server(
     if !problems.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            incomplete_install_message(&server_dir, &problems),
+            incomplete_install_message(&server_dir, &problems, is_beta_desktop(app.config())),
         )
         .into());
     }
@@ -1240,9 +1250,12 @@ mod tests {
                 "missing node_modules/next/dist/server/lib/start-server.js".to_owned(),
             ]
         );
-        let message = super::incomplete_install_message(&dir, &problems);
+        let message = super::incomplete_install_message(&dir, &problems, false);
         assert!(message.starts_with(super::INCOMPLETE_INSTALL_ERROR));
         assert!(message.contains("releases/latest"));
+        let beta_message = super::incomplete_install_message(&dir, &problems, true);
+        assert!(beta_message.contains("Run the Pi Agent Beta installer again."));
+        assert!(!beta_message.contains("https://"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1496,11 +1509,12 @@ fn report_startup_failure(app: &AppHandle, error: &str) {
     } else {
         "\n\nOpening the app again retries."
     };
+    let name = &app.package_info().name;
     app.dialog()
         .message(format!(
-            "Pi Agent could not start its background service.\n\n{error}{retry_hint}"
+            "{name} could not start its background service.\n\n{error}{retry_hint}"
         ))
-        .title("Pi Agent")
+        .title(name)
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(1));
 }
@@ -1692,6 +1706,19 @@ pub fn run() {
     let server_api_token = desktop_api_token.clone();
     #[cfg(feature = "custom-protocol")]
     let server_instance_id = desktop_instance_id.clone();
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    if is_beta_desktop(context.config()) {
+        // Match the AppUserModelID Tauri's NSIS template writes on shortcuts.
+        // Set it before the single-instance plugin or UI creates any windows.
+        let id: Vec<u16> = context.config().identifier.encode_utf16().chain([0]).collect();
+        let result = unsafe {
+            windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(id.as_ptr())
+        };
+        if result < 0 {
+            eprintln!("Could not set Beta AppUserModelID: 0x{result:08x}");
+        }
+    }
     let builder = tauri::Builder::default();
     // Must be the first plugin. Windows only: a later launch exits right after
     // this callback runs in the primary instance, which then shows its window.
@@ -1781,12 +1808,11 @@ pub fn run() {
                     env::consts::OS
                 ),
             );
-            // The updater public key is embedded at compile time by the release
-            // workflow. Local development builds intentionally omit it, which
-            // keeps unsigned builds from accepting production updates.
+            // Only signed stable releases register an updater. A signing
+            // environment inherited by Beta must not enable the stable channel.
             if let Some(public_key) = option_env!("PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY")
                 .map(str::trim)
-                .filter(|key| !key.is_empty())
+                .filter(|key| !is_beta_desktop(app.config()) && !key.is_empty())
             {
                 app.handle().plugin(
                     tauri_plugin_updater::Builder::new()
@@ -1877,7 +1903,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build Pi Agent desktop app");
 
     app.run(|app_handle, event| match event {

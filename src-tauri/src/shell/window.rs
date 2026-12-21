@@ -48,7 +48,7 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
     let stored_theme = read_stored_theme(app);
 
     let mut builder = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::External(app_url))
-        .title("Pi Agent")
+        .title(&app.package_info().name)
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 600.0)
         .resizable(true)
@@ -89,7 +89,19 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
             #[cfg(target_os = "macos")]
             set_title_keeping_traffic_lights(&window, title);
             #[cfg(not(target_os = "macos"))]
-            let _ = window.set_title(&title);
+            {
+                let title = if crate::is_beta_desktop(window.config()) {
+                    let name = &window.package_info().name;
+                    if title.is_empty() || title == "Pi Agent" || &title == name {
+                        name.clone()
+                    } else {
+                        format!("{title} — {name}")
+                    }
+                } else {
+                    title
+                };
+                let _ = window.set_title(&title);
+            }
         });
 
     // Force the native window chrome/background to match an explicit UI theme

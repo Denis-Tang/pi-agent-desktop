@@ -30,6 +30,19 @@
 !macro NSIS_HOOK_PREINSTALL
   Push $R8
   Push $R9
+  !if "${BUNDLEID}" == "com.denistang.pi-agent-beta"
+    ; The default paths are distinct, but Browse and /D can select Stable's
+    ; directory. Refuse it before probing or removing any bundled files.
+    StrCmp "$INSTDIR" "$LOCALAPPDATA\Pi Agent" pi_stable_target
+    ReadRegStr $R8 HKCU "Software\abcwyc\Pi Agent" ""
+    StrCmp "$INSTDIR" "$R8" pi_stable_target
+    IfFileExists "$INSTDIR\pi-agent-desktop.exe" pi_stable_target pi_target_ok
+    pi_stable_target:
+    Pop $R9
+    Pop $R8
+    Abort "Select a separate folder for ${PRODUCTNAME}. This folder is reserved for the stable Pi Agent."
+    pi_target_ok:
+  !endif
   StrCpy $R8 0
   pi_probe_retry:
   IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 pi_probe_node
@@ -51,10 +64,10 @@
   Sleep 500
   Goto pi_probe_retry
   pi_probe_ask:
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Pi Agent files are still in use, so they cannot be replaced yet. Pi Agent may still be running in the background.$\r$\n$\r$\nQuit Pi Agent (including the tray icon) and stop any running Pi tasks or terminals, then click Retry.$\r$\n$\r$\nCancel stops the installation and keeps the current version unchanged." /SD IDCANCEL IDRETRY pi_probe_retry
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${PRODUCTNAME} files are still in use, so they cannot be replaced yet. ${PRODUCTNAME} may still be running in the background.$\r$\n$\r$\nQuit ${PRODUCTNAME} (including the tray icon) and stop any running Pi tasks or terminals, then click Retry.$\r$\n$\r$\nCancel stops the installation and keeps the current version unchanged." /SD IDCANCEL IDRETRY pi_probe_retry
   Pop $R9
   Pop $R8
-  Abort "Pi Agent files are in use. Installation cancelled before any file was changed."
+  Abort "${PRODUCTNAME} files are in use. Installation cancelled before any file was changed."
   pi_probe_done:
   Pop $R9
   Pop $R8

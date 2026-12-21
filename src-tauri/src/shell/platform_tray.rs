@@ -133,18 +133,19 @@ pub fn build_linux_tray(app: &tauri::App) -> Result<(), std::io::Error> {
 // hidden on close.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn build_platform_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let show_item = MenuItem::with_id(app, "show", "Show Pi Agent", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Pi Agent", true, None::<&str>)?;
+    let name = &app.package_info().name;
+    let show_item = MenuItem::with_id(app, "show", format!("Show {name}"), true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", format!("Quit {name}"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
     let icon = app
         .default_window_icon()
         .cloned()
         .ok_or_else(|| std::io::Error::other("missing default window icon"))?;
 
-    let _tray = TrayIconBuilder::new()
+    let _tray = TrayIconBuilder::with_id(app.config().identifier.as_str())
         .icon(icon)
         .menu(&menu)
-        .tooltip("Pi Agent")
+        .tooltip(name)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
             "quit" => quit_application(app),

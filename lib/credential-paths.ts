@@ -25,7 +25,7 @@ const CREDENTIAL_PATHS = [
   ".pgpass",
   ".npmrc",
   // pi's own stores of provider keys, MCP secrets and tokens, and private keys.
-  ...[".pi", ".pi-studio"].flatMap((profile) => [
+  ...[".pi", ".pi-studio", ".pi-beta"].flatMap((profile) => [
     "auth.json",
     "models.json",
     "mcp.json",

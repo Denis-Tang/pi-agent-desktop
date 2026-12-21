@@ -214,6 +214,16 @@ async function performUpdateCheck(forceRefresh = false): Promise<AppUpdatesRespo
 }
 
 export async function GET(request: Request) {
+  // Beta has no signed feed yet. Never offer a Stable installer, even from cache.
+  if (process.env.PI_DESKTOP_CHANNEL === "beta") {
+    const now = Date.now();
+    return Response.json({
+      checkedAt: new Date(now).toISOString(),
+      nextCheckAt: new Date(now + 86_400_000).toISOString(),
+      components: APP_UPDATE_PROJECTS.map(getUnknownAppReleaseInfo),
+      updates: [],
+    } satisfies AppUpdatesResponse);
+  }
   const forceRefresh = new URL(request.url).searchParams.get("refresh") === "1";
   // A forced check (Settings) must not settle for a background check that
   // may answer from the cache; it waits for that one and then asks GitHub.
