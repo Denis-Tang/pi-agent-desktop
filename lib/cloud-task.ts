@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, parse, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { honorControllerOptions, loadHonorController, readServers } from "./cloud-servers";
-import { samePath } from "./paths";
+export { cloudTaskForCwd } from "./cloud-cwd";
 import { readRegularFileText } from "./regular-file";
 
 const taskId = /^[a-f0-9]{16}$/;
@@ -30,39 +30,6 @@ function checkTask(task: string) {
 export function cloudTaskCwd(task: string): string {
   checkTask(task);
   return join(workspaceRoot(), task);
-}
-
-function workspacePathKey(path: string) {
-  return process.platform === "win32" ? path.replace(/^[\\/]{2}[?.][\\/]UNC[\\/]/i, "\\\\")
-    .replace(/^[\\/]{2}[?.][\\/]/, "") : path;
-}
-
-export function cloudTaskForCwd(cwd: string): string | undefined {
-  const windows = process.platform === "win32";
-  // Recognize Win32 namespace spellings without ever following a link or
-  // probing the disk. A removed placeholder is still reserved.
-  const root = workspacePathKey(workspaceRoot());
-  const path = workspacePathKey(cwd);
-  const anchor = parse(path).root;
-  const parts = path.slice(anchor.length).split(windows ? /[\\/]+/ : /\/+/).filter(Boolean);
-  let prefix = resolve(anchor || ".");
-  for (let i = 0; i <= parts.length; i++) {
-    if (samePath(prefix, root)) {
-      const task = windows ? parts[i]?.toLowerCase() : parts[i];
-      if (!isAbsolute(path) || i !== parts.length - 1 || !task || !taskId.test(task)) {
-        throw new Error("Invalid reserved cloud workspace path");
-      }
-      return task;
-    }
-    if (i < parts.length) {
-      const part = parts[i];
-      // A trailing dot/space or NTFS stream is not an escape from the reserved
-      // root. Keep the original leaf for validating the task ID itself.
-      prefix = resolve(prefix, windows && part !== ".."
-        ? part.split(":", 1)[0].replace(/[ .]+$/, "") : part);
-    }
-  }
-  return undefined;
 }
 
 function validSource(repo: unknown, base: unknown) {

@@ -68,7 +68,7 @@ test("Settings › MCP works without a project, and only project sections fall b
 });
 
 test("restores the settings section and each list detail selection", async () => {
-  assert.match(panelSource, /setLastSettingsSection\(initialSection\)/);
+  assert.match(panelSource, /setLastSettingsSection\(visibleInitialSection\)/);
   assert.match(panelSource, /setLastSettingsSection\(nextSection\)/);
   for (const name of ["ModelsConfig", "SkillsConfig", "AgentsConfig", "PluginsConfig", "McpConfig"]) {
     assert.match(
@@ -76,6 +76,11 @@ test("restores the settings section and each list detail selection", async () =>
       /getLastSettingsSelection/,
     );
   }
+});
+
+test("stable Settings falls back from saved Servers and mounts no remote access", () => {
+  assert.match(panelSource, /visibleInitialSection = initialSection === "servers" \? "general" : initialSection/);
+  assert.doesNotMatch(panelSource, /ServersSettings|RelaySection|RemoteAccessSection|settings\.servers/);
 });
 
 test("keeps visited settings sections mounted and contains nested Escape handling", async () => {

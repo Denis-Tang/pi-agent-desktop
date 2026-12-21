@@ -1,4 +1,4 @@
-import { workerAgent } from "@/lib/worker-session-dispatch";
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { readSessionHeader, resolveSessionPath } from "@/lib/session-reader";
 import { isCloudCwd } from "@/lib/cloud-cwd";
@@ -15,7 +15,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const worker = await workerAgent(req, id, "command");
+  const worker = rejectWorker(req, id);
   if (worker) return worker;
   let commandType: string | undefined;
   let promptAccepted = false;
@@ -99,7 +99,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const worker = await workerAgent(req, id, "status");
+  const worker = rejectWorker(req, id);
   if (worker) return worker;
 
   try {

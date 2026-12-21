@@ -41,7 +41,7 @@ Start the Pi Web UI server.
 
 Options:
   -p, --port <port>          Server port (default: 30141, or PORT)
-  -H, --hostname <host>      Bind hostname (default: 127.0.0.1, or PI_WEB_HOSTNAME)
+  -H, --hostname <host>      Loopback hostname (default: 127.0.0.1, or PI_WEB_HOSTNAME)
       --no-open              Do not open a browser automatically
   -v, --verbose              Show detailed terminal diagnostics (no payloads)
   -h, --help                 Show this help message and exit
@@ -52,8 +52,6 @@ Environment:
   PI_WEB_NO_OPEN             Set to 1/true/yes/on to disable browser open
   PI_WEB_VERBOSE             Set to 1/true/yes/on for detailed terminal diagnostics
   PI_WEB_PASSWORD            Enable browser password login and API Basic Auth
-  PI_WEB_ALLOW_UNAUTHENTICATED  Set to 1 to listen beyond loopback without a password
-  PI_WEB_ALLOWED_HOSTS       Extra exact proxy/custom hostnames, comma-separated
   PI_WEB_FRAME_ANCESTORS     Other origins allowed to embed Pi Web in an iframe, comma-separated
   PI_WEB_SKIP_VERSION_CHECK  Set to 1 to disable Pi Web update checks
   PI_WEB_IDLE_TIMEOUT_MS     Session idle timeout in ms (0 disables; default 600000)

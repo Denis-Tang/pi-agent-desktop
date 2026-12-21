@@ -39,14 +39,11 @@ import { DesktopAppSection } from "./desktop";
 import { McpConfig } from "./McpConfig";
 import { ConfigButton, ConfigDetailNavigationContext, ConfigSwitch, type ConfigDetailNavigation } from "./SettingsUi";
 import { ArtifactsSettingRow, AutoTitleSettingRow } from "./ArtifactsSettingRow";
-import { RemoteAccessSection } from "./RemoteAccessSection";
-import { RelaySection } from "./RelaySection";
 import { NetworkProxySection } from "./NetworkProxySection";
 import { TelemetrySettingsSection } from "./TelemetrySettingsSection";
 import { ChatsSettingsSection } from "./ChatsSettingsSection";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { TerminalSettingsSection } from "./TerminalSettingsSection";
-import { ServersSettings } from "./ServersSettings";
 import { AtelierIcon } from "./AtelierIcon";
 
 interface Props {
@@ -409,10 +406,6 @@ function GeneralSettings({
           </div>
 
           <div className="settings-general-col">
-            <RelaySection />
-
-            <RemoteAccessSection />
-
             <TelemetrySettingsSection />
           </div>
         </div>
@@ -449,7 +442,6 @@ export const SETTINGS_SECTION_ITEMS: { id: SettingsSection; labelKey: string; re
   { id: "agents", labelKey: "common.agents", requiresProject: true },
   { id: "plugins", labelKey: "common.plugins", requiresProject: true },
   { id: "mcp", labelKey: "settings.mcp", requiresProject: false },
-  { id: "servers", labelKey: "settings.servers", requiresProject: false },
 ];
 
 // A phone shows Settings one level at a time: the sections, a section (its list), a row's detail.
@@ -551,7 +543,8 @@ export function SettingsPanel({
   onProjectTrustChanged,
 }: Props) {
   const { t } = useI18n();
-  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const visibleInitialSection = initialSection === "servers" ? "general" : initialSection;
+  const [section, setSection] = useState<SettingsSection>(visibleInitialSection);
   const [mountedSections, setMountedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set([section]),
   );
@@ -600,7 +593,7 @@ export function SettingsPanel({
     reportDetailTitle: setDetailTitle,
   }), [enterPhoneLevel, goUpPhoneLevel, phone.level, phoneLevelRef]);
 
-  useEffect(() => setLastSettingsSection(initialSection), [initialSection]);
+  useEffect(() => setLastSettingsSection(visibleInitialSection), [visibleInitialSection]);
 
   // Per-platform dialog styling (native-theme.css) keys off <html data-platform>; set before paint.
   useLayoutEffect(() => { applyUiPlatform(); }, []);
@@ -762,7 +755,6 @@ export function SettingsPanel({
           {cwd && sectionHost("plugins", <PluginsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} />)}
           {/* No project needed: the global mcp.json is listed alone, and a project adds its group. */}
           {sectionHost("mcp", <McpConfig embedded key={cwd ?? ""} cwd={cwd} trust={projectTrust} onTrustProject={onOpenTrustDialog} onProjectTrustChanged={onProjectTrustChanged} onClose={onClose} />)}
-          {sectionHost("servers", <ServersSettings active={section === "servers" && phone.level !== "home"} />)}
           </ConfigDetailNavigationContext.Provider>
         </main>
       </div>

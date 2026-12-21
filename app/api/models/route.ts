@@ -19,8 +19,7 @@ import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { providerDisplayNames, rememberProviderModels, withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { inferRemovedWorktree } from "@/lib/worktree";
 import { cwdMissingBody } from "@/lib/missing-cwd";
-import { cloudCwdIdentity, isCloudCwd } from "@/lib/cloud-cwd";
-import { createCloudModelServices } from "@/lib/cloud-models";
+import { isCloudCwd } from "@/lib/cloud-cwd";
 
 export const dynamic = "force-dynamic";
 
@@ -38,28 +37,25 @@ async function loadLocalModelServices(cwd: string, agentDir: string) {
   });
 }
 
-async function loadModels(cwd: string | null, agentDir: string): Promise<ModelsData> {
+async function loadModels(cwd: string, agentDir: string): Promise<ModelsData> {
   const nameMap = new Map<string, string>();
   let defaultModel: { provider: string; modelId: string } | null = null;
   const thinkingLevels: Record<string, string[]> = {};
   const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
 
-  const cloud = cwd === null;
-  const services = cloud ? await createCloudModelServices(agentDir) : await loadLocalModelServices(cwd, agentDir);
+  const services = await loadLocalModelServices(cwd, agentDir);
   const { modelRuntime } = services;
   const modelError = modelRuntime.getError();
   const settings: SettingsManager = services.settingsManager;
-  if (!cloud) await rememberProviderModels(modelRuntime);
+  await rememberProviderModels(modelRuntime);
   // `enabledModels` supports globs and fuzzy patterns, so resolve it the same
   // way the CLI does instead of comparing pattern strings literally (#307).
   const scope = await resolveVisibleModels(
-    cloud ? modelRuntime : withDeferredProviderModels(modelRuntime),
+    withDeferredProviderModels(modelRuntime),
     settings.getEnabledModels(),
   );
   const { visible, thinkingLevelPins, warnings } = scope;
-  const providerNames = cloud
-    ? new Map(modelRuntime.getProviders().map(({ id, name }) => [id, name.trim() || id]))
-    : providerDisplayNames(modelRuntime);
+  const providerNames = providerDisplayNames(modelRuntime);
   const modelList = orderSelectorModels(scope).map((m) => ({
     id: m.id,
     name: m.name,
@@ -125,11 +121,9 @@ const EMPTY_MODELS: ModelsData = {
   thinkingLevelPins: {},
 };
 
-async function modelsResponse(cwd: string | null) {
+async function modelsResponse(cwd: string) {
   const agentDir = getAgentDir();
-  // Cloud sessions share the global-only list. Chat folders share their chat root's
-  // list. Neither needs a cold load for each session opened.
-  const cacheKey = cwd === null ? `cloud:${agentDir}` : isChatFolderPath(cwd) ? chatWorkspaceDir() : cwd;
+  const cacheKey = isChatFolderPath(cwd) ? chatWorkspaceDir() : cwd;
   try {
     return Response.json(await loadModelsWithCache(cacheKey, () => loadModels(cwd, agentDir)));
   } catch {
@@ -139,13 +133,9 @@ async function modelsResponse(cwd: string | null) {
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
-  if (searchParams.get("cloud") === "1" && !searchParams.has("cwd")) return modelsResponse(null);
   const rawCwd = searchParams.get("cwd") || process.cwd();
-  try {
-    // A persisted cloud cwd selects the same global catalog, not a file grant.
-    if (cloudCwdIdentity(rawCwd)) return modelsResponse(null);
-  } catch {
-    return Response.json({ error: "Invalid reserved cloud workspace path" }, { status: 400 });
+  if (searchParams.get("cloud") === "1" || isCloudCwd(rawCwd)) {
+    return Response.json({ error: "Remote sessions require Pi Agent Beta" }, { status: 403 });
   }
   const requestedCwd = resolve(rawCwd);
   // A subagent run isolated in a worktree has that worktree removed when the run

@@ -1,4 +1,3 @@
-import { workerRows, runningIds } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { jsonResponse } from "@/lib/json-response";
 import {
@@ -61,9 +60,9 @@ export async function GET(req: Request) {
         return firstMessage === session.firstMessage ? session : { ...session, firstMessage };
       });
     const payload = {
-      sessions: [...sessions, ...await workerRows(req)],
+      sessions,
       sessionListVersion,
-      runningSessionIds: runningIds(req, getRunningRpcSessionIds()),
+      runningSessionIds: getRunningRpcSessionIds(),
       awaitingInputSessionIds: getAwaitingInputRpcSessionIds(),
       completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
       chatWorkspaceCwd,

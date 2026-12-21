@@ -1,6 +1,6 @@
 # Pi Agent — Denis-Tang/pi-agent-desktop
 
-`main` is the release line for one Windows desktop app. Review fixes from
+`stable` is the Windows release line for existing Pi Agent installations. Only Stable may publish GitHub Latest and its signed `latest.json`. Beta is a different Windows application. Review fixes from
 [abcwyc/pi-agent-desktop](https://github.com/abcwyc/pi-agent-desktop) and
 [agegr/pi-web](https://github.com/agegr/pi-web) on a branch. Select the change
 and its regression test; do not reset to upstream, adopt its version or replace
@@ -18,10 +18,7 @@ our installer. Review product, privacy and permission changes separately.
 - Studio was a separate installation. Leave its files and `~/.pi-studio/agent`
   alone. The file API must protect both profiles' credential files. A Pi Agent
   upgrade replaces Pi Agent, **not** Studio. Do not run both against one profile.
-- Keep the Cloud workspace picker, server settings and local draft restoration.
-  A new Windows remote session can start a trusted GitHub branch on `honor-dev`
-  with **Debian**. Keep local-only request checks and SDK tool isolation. See
-  [Native Debian tasks](docs/agents/native-debian.md) for setup, recovery and limits.
+- Keep local projects, drafts and chats. Do not load remote workspaces, SSH/USB, Swarm, LAN or Relay. The private `app/api/_*` folders must not become routes. Never reinterpret a reserved remote ID or path as a local chat. Do not prune the old remote records.
 - Terminal and project commands must not inherit desktop tokens or instance IDs;
   the native save route must recheck access. Keep Windows trace cleanup, heap
   and EPERM workarounds, Rust path remapping and installer signature verification.
@@ -31,9 +28,11 @@ our installer. Review product, privacy and permission changes separately.
 Run `npm test` (includes `scripts/desktop-fork.test.mjs` and
 `scripts/desktop-continuity.test.mjs`), `node_modules/.bin/tsc --noEmit` and
 `npm run release:verify -- --local`. Before publishing, also run the online
-`npm run release:verify` against the proposed new version. For the Cloud composer run `node e2e/work-location.mjs`
-and `node e2e/servers-settings.mjs`. These use fixtures and do not certify a real
-upgrade or remote task execution.
+`npm run release:verify` against the proposed new version. Run `node --test lib/stable-session-boundary.test.mjs` against fixture data. Before the first 1.0.13 → 1.1.0 rollout, test an overwrite in a disposable Windows account as below. Include a last-open remote chat, local project, custom profile and drafts. Verify local restore and no connection attempts to saved devices.
+
+## Upgrade on an existing PC
+
+After the disposable upgrade passes, record the installed version, install path and actual profile location. Fully quit Pi Agent and other writers, including the tray and any CLI using that profile. Make a private offline backup of the profile and the app's roaming/local state for `com.abcwyc.pi-agent`, outside the install directory. Retain the previous installer. Never stage this backup in Git or copy it into Beta. Upgrade in place, without uninstalling or resetting data. Verify the existing projects, pinned chats, models and local execution first. If recovery is necessary, quit all writers, preserve the new state separately and recover the previous installation and matching backup together.
 
 ## Windows release and upgrade acceptance
 

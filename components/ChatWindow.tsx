@@ -1,10 +1,6 @@
 "use client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { motionScrollBehavior, prefersReducedMotion } from "@/hooks/motion";
-import { CloudTaskBar } from "./CloudTaskBar";
-import { CloudSwarmBoard } from './CloudSwarmBoard';
-import { isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
-import { cloudPromptTextError } from "@/lib/cloud-prompt";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { UnavailableWorkspaceNotice } from "@/lib/workspace-availability";
@@ -28,13 +24,8 @@ import { useReportDesktopReady } from "./desktop";
 import { MarkdownBody } from "./MarkdownBody";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { NewSessionWelcome } from "./NewSessionWelcome";
-import { ComposerWorkLocation, useCloudServerCatalog, type CloudLocationPicker, type RemoteTarget } from "./ComposerWorkLocation";
-import { RemoteComposer } from "./RemoteComposer";
-import { MIN_CHAT_WORKER_VERSION, parseWorkerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
-import { WorkerSessionBar, WorkerComposer, type WorkerSection } from "./WorkerSessionBar";
-import { WorkerSessionDetail } from "./WorkerTaskDetail";
-import { useWorkerTaskText } from "./worker-task-text";
-import { WorkerTaskPanel } from "./WorkerTaskPanel";
+import { ComposerLocalLocation, type LocalLocationPicker, type OpenComposerGitPage } from "./ComposerWorkLocation";
+import { isLocalSession, isRemoteProjectRoot } from "./local-session-catalog";
 import { ConversationNavigator, type ConversationTurnLocation } from "./ConversationNavigator";
 import { ExtensionWidgets } from "./ExtensionWidgets";
 import { ExtensionStatusLine, formatExtensionStatusLine } from "./ExtensionStatusLine";
@@ -75,16 +66,11 @@ interface Props {
   sessionRunning?: boolean;
   newSessionCwd: string | null;
   newSessionDraftKey: string | null;
-  initialRemoteTarget?: RemoteTarget;
-  onInitialRemoteTargetChange?: (target: RemoteTarget | null) => void;
   /** A run ended; `aborted` when it was stopped rather than finished. */
   onAgentEnd?: (end: AgentEndInfo) => void;
   onSessionEnded?: (sessionId: string) => void;
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
   onSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
-  onWorkerSessionCreated?: (session: SessionInfo) => void;
-  onWorkerPanelOpen?: (section: WorkerSection) => void;
-  workerPanel?: { slot: HTMLElement; section: WorkerSection };
   onSelectNoProject?: () => void;
   onSessionForked?: (newSessionId: string) => void;
   modelsRefreshKey?: number;
@@ -106,7 +92,7 @@ interface Props {
   onSelectProject?: () => void;
   projectOptions?: string[];
   onProjectChange?: (projectRoot: string) => void;
-  onOpenBranches?: CloudLocationPicker["openBranches"];
+  onOpenBranches?: OpenComposerGitPage;
   composerBranch?: string | null;
   onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   /** Fired after non-image drops are copied into the session cwd (so the explorer can refresh). */
@@ -314,35 +300,11 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
   );
 }
 
-function LegacyWorker({ worker, picker, onCreated }: {
-  worker: WorkerSessionInfo;
-  picker: CloudLocationPicker;
-  onCreated: Props["onWorkerSessionCreated"];
-}) {
-  const { t } = useI18n();
-  const { openCatalog } = picker;
-  useEffect(() => { if (picker.catalog === undefined) openCatalog(); }, [openCatalog, picker.catalog]);
-  return <>
-    <div className="worker-caption" role="status">{t("worker.upgrade", { version: MIN_CHAT_WORKER_VERSION })}</div>
-    <WorkerTaskPanel worker={worker} picker={picker} onWorkerSessionCreated={onCreated} />
-  </>;
-}
-
 export function ChatWindow(props: Props) {
-  const [remote, setRemote] = useState<{ key: string; target: RemoteTarget } | null>(null);
   const fallbackInputRef = useRef<ChatInputHandle>(null);
+  if ((props.session && !isLocalSession(props.session)) || isRemoteProjectRoot(props.newSessionCwd)) return null;
   const chatInputRef = props.chatInputRef ?? fallbackInputRef;
-  const { catalog, openCatalog } = useCloudServerCatalog();
-  const initialTarget = !props.session && !props.panel ? props.initialRemoteTarget : undefined;
-  const key = !props.session && !props.panel && (initialTarget || props.newSessionCwd) ? props.newSessionDraftKey : null;
-  if (remote && remote.key !== key) setRemote(null);
-  const target = initialTarget ?? (remote?.key === key ? remote?.target : undefined);
-  useEffect(() => {
-    if (!initialTarget || catalog !== undefined) return;
-    const timer = window.setTimeout(openCatalog, 0);
-    return () => window.clearTimeout(timer);
-  }, [catalog, initialTarget, openCatalog]);
-  const picker: CloudLocationPicker = {
+  const picker: LocalLocationPicker = {
     cwd: props.newSessionCwd ?? "",
     projects: props.projectOptions ?? [],
     changeProject: props.onProjectChange,
@@ -351,41 +313,17 @@ export function ChatWindow(props: Props) {
     selectNoProject: props.onSelectNoProject,
     branch: props.composerBranch,
     openBranches: props.onOpenBranches,
-    catalog,
-    openCatalog,
-    manageServers: () => props.onOpenSettings?.("servers"),
-    choose: (next) => {
-      if (!key) return;
-      if (initialTarget) props.onInitialRemoteTargetChange?.(next);
-      else setRemote(next ? { key, target: next } : null);
-    },
   };
-  if (key && target) {
-    const configured = catalog?.servers.find((server) => server.id === target.server.id);
-    // A disabled device stays in the remote composer. Only an explicit local
-    // choice restores the local agent. A sidebar draft does not have a cwd.
-    return <RemoteComposer key={key} draftKey={key} chatInputRef={chatInputRef} picker={picker}
-      modelsRefreshKey={props.modelsRefreshKey} onAudioUnlock={props.unlockAudio}
-      target={{ ...target, server: configured ?? target.server }} available={configured?.enabled === true}
-      onCreated={props.onWorkerSessionCreated} />;
-  }
-  if (props.session?.worker?.workerOutdated) {
-    return <LegacyWorker key={props.session.id} worker={props.session.worker} picker={picker} onCreated={props.onWorkerSessionCreated} />;
-  }
-  const workerSession = props.session?.source === "worker" || !!parseWorkerSessionId(props.session?.id);
-  return <LocalChatWindow {...props} workerPicker={workerSession ? picker : undefined} chatInputRef={chatInputRef}
-    locationPicker={key ? picker : undefined} />;
+  return <LocalChatWindow {...props} chatInputRef={chatInputRef}
+    locationPicker={!props.session && !props.panel && props.newSessionCwd ? picker : undefined} />;
 }
 
-function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOpen, workerPanel, session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
-  workerPicker?: CloudLocationPicker;
-  locationPicker?: CloudLocationPicker;
+function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
+  locationPicker?: LocalLocationPicker;
 }) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const chatOnly = workspaceKind === "chat" || session?.workspaceKind === "chat";
-  const tr = useWorkerTaskText();
-  const remoteTask = !!workerPicker || isCloudWorkspaceHint(session?.cwd);
   const messageRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const completionNotificationsEnabled = !isHiddenRelation(session?.relation);
 
@@ -412,10 +350,9 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
     return position && !position.atBottom ? position : null;
   });
   const [restoreAnchorReady, setRestoreAnchorReady] = useState(false);
-  const keepNewDraftOnUnmount = useRef(false);
 
   const {
-    data, loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
+    loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId, summarizationRetry, automation, handleSetAutomation,
     isCompacting, compactError, compactNotice, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
@@ -433,7 +370,7 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
     sessionIdRef, scrollContainerRef, messageContentRef,
     lastUserMsgRef, promptAnchorActive,
     branchSummaryPending, handleAbortBranchSummary, routedModel,
-    handleSend: sendLocal, handleAbort, handleAbortRetry, startSideChat, handleFork, handleEditContent: editContent, cancelEdit, handleModelChange,
+    handleSend: sendLocal, handleAbort, handleAbortRetry, startSideChat, handleFork, handleEditContent, cancelEdit, handleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction, handleQueuedMessageAction,
     retryLoad,
     dismissModelScopeWarnings,
@@ -444,27 +381,12 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
   } = useAgentSession({
     session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
     chatWorkspace: chatOnly,
-    keepNewDraftOnUnmount,
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
     onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
     onScrollPositionChange,
   });
-  const workerRead = workerPicker && data?.sessionId === session?.id ? data : null;
-  // agent_end can load the transcript before the Worker publishes its terminal
-  // frame. Once the live run ends, that older read must not lock the composer.
-  const snapshot = workerRead?.worker ?? session?.worker;
-  const task = !agentRunning && !sessionRunning && session?.worker
-    && (snapshot?.state === "running" || snapshot?.state === "starting")
-    ? session.worker : snapshot;
-  const sessionBusy = agentRunning || bashRunning || (!!workerPicker && (!!sessionRunning
-    || (loading && (task?.state === "running" || task?.state === "starting"))));
-  const worker = task && {
-    ...task, offline: !!(workerRead?.offline || task.offline || session?.worker?.offline),
-    state: sessionBusy && task.state !== "starting" ? "running" as const : task.state,
-  };
-  const readOnlyCloudChild = remoteTask && (isHiddenRelation(session?.relation) || !!worker?.offline);
-  const handleEditContent = workerPicker ? undefined : editContent;
+  const sessionBusy = agentRunning || bashRunning;
   // An extension's dialog or panel waits on the person. In pi's TUI it holds the
   // keys meanwhile, so Esc is its own (cancel, or a long-lived component's own use) and never
   // reaches the editor's interrupt. Esc outside it here stops nothing; Stop still does.
@@ -480,13 +402,10 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
     localExecutionAllowed.current = true;
     return () => { localExecutionAllowed.current = false; };
   }, []);
-  const workerTransition = useRef<object | null>(null);
-  useLayoutEffect(() => () => { workerTransition.current = null; }, [newSessionDraftKey, session?.id]);
   const handleSend = useCallback((...args: Parameters<typeof sendLocal>) => {
     // A local reference expansion may resolve after switching away from its composer.
-    if (readOnlyCloudChild || (remoteTask && cloudPromptTextError(args[0]))) return;
-    if (localExecutionAllowed.current && !workerTransition.current) return sendLocal(...args);
-  }, [localExecutionAllowed, readOnlyCloudChild, remoteTask, sendLocal]);
+    if (localExecutionAllowed.current) return sendLocal(...args);
+  }, [sendLocal]);
   // The desktop window stays hidden until the conversation it opens on is
   // loaded (or its load failed and the error is what the user will see).
   useReportDesktopReady(!loading, "chat");
@@ -685,8 +604,8 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
   // Register the abort handler for the global Esc shortcut
   // A side chat's tab leaves it to the main chat (C1).
   useEffect(() => {
-    if (!panel) registerAbortHandler(!readOnlyCloudChild && sessionBusy && !extensionUiWaiting ? handleAbort : null);
-  }, [panel, readOnlyCloudChild, sessionBusy, extensionUiWaiting, handleAbort]);
+    if (!panel) registerAbortHandler(sessionBusy && !extensionUiWaiting ? handleAbort : null);
+  }, [panel, sessionBusy, extensionUiWaiting, handleAbort]);
 
   // --- Lazy-load historical messages ---
   // Only render the last N messages initially. When the user scrolls to the
@@ -970,18 +889,18 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
   }, [ctxKey, onContextUsageChange]);
   useEffect(() => () => { onContextUsageChange?.(null); }, [onContextUsageChange]);
 
-  const cwd = chatOnly || remoteTask ? undefined : session?.cwd ?? newSessionCwd;
+  const cwd = chatOnly ? undefined : session?.cwd ?? newSessionCwd;
   // A chat with its own folder opens what it made in the right panel; a legacy
   // chat (shared hidden cwd) has no folder to show. The browser takes the folder
   // from the server-classified session, never from a path it builds itself.
   const chatFolderCwd = chatOnly && session?.chatFolder ? session.cwd : undefined;
-  const openFile = remoteTask ? undefined : chatOnly ? (chatFolderCwd ? onOpenFile : undefined) : onOpenFile;
+  const openFile = chatOnly ? (chatFolderCwd ? onOpenFile : undefined) : onOpenFile;
   const projectImportBusyRef = useRef(false);
 
   // Documents/other files are copied into the project root and @mentioned so
   // the agent can read them with its normal tools — not inlined into the prompt.
   const importProjectFiles = useCallback((projectFiles: File[]) => {
-    if (remoteTask || projectFiles.length === 0) return;
+    if (projectFiles.length === 0) return;
     if (chatOnly) {
       // A chat has no project to copy into: text files ride inside the message.
       void (async () => {
@@ -1039,17 +958,16 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
         projectImportBusyRef.current = false;
       }
     })();
-  }, [addNotice, chatInputRef, chatOnly, cwd, onProjectFilesImported, remoteTask, t]);
+  }, [addNotice, chatInputRef, chatOnly, cwd, onProjectFilesImported, t]);
 
   const onDrop = useCallback((files: File[]) => {
     const { images, projectFiles } = partitionChatDroppedFiles(files);
 
-    // Cloud accepts image attachments only, also while writing a follow-up.
-    if (images.length > 0 && (!sessionBusy || remoteTask)) {
+    if (images.length > 0 && !sessionBusy) {
       chatInputRef?.current?.addImages(images);
     }
-    if (!remoteTask) importProjectFiles(projectFiles);
-  }, [chatInputRef, importProjectFiles, remoteTask, sessionBusy]);
+    importProjectFiles(projectFiles);
+  }, [chatInputRef, importProjectFiles, sessionBusy]);
 
   // The composer's "+" picker. The desktop WebView's file panel ignores the
   // input's `accept`, so any file can come back here: split it like a drop
@@ -1268,7 +1186,7 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
   }, [streamState.streamingMessage]);
 
   useArtifactPublisher(
-    workerPicker ? null : session?.id ?? sessionIdRef.current,
+    session?.id ?? sessionIdRef.current,
     messages,
     streamState.isStreaming ? streamState.streamingMessage : null,
     // While an earlier message is being edited, sending would replace that
@@ -1311,9 +1229,9 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
       ref={chatInputRef}
       onSend={handleSend}
       onClearDraft={cancelEdit}
-      onAttachFiles={remoteTask ? undefined : onAttachFiles}
+      onAttachFiles={onAttachFiles}
       onAbort={handleAbort}
-      onSideChat={!remoteTask && onSideSession && !isHiddenRelation(session?.relation) ? askInSideChat : undefined}
+      onSideChat={onSideSession && !isHiddenRelation(session?.relation) ? askInSideChat : undefined}
       onSteer={agentRunning ? handleSteer : undefined}
       onFollowUp={agentRunning ? handleFollowUp : undefined}
       onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
@@ -1340,7 +1258,7 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
       compactResult={compactResult}
       summarizationRetry={summarizationRetry}
       toolPreset={toolPreset}
-      onToolPresetChange={!remoteTask && !chatOnly && (session || isNew) ? handleToolPresetChange : undefined}
+      onToolPresetChange={!chatOnly && (session || isNew) ? handleToolPresetChange : undefined}
       thinkingLevel={thinkingLevel}
       isAutoThinkingSelection={isAutoThinkingSelection}
       onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
@@ -1364,36 +1282,17 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
       onLoadSlashCommands={loadSlashCommands}
       extensionUiOpen={Boolean(extensionDialog || extensionCustomUi)}
       extensionUiWaiting={extensionUiWaiting}
-      onBuiltinCommand={remoteTask ? undefined : handleBuiltinSlashCommand}
-      onOpenSwarmBoard={remoteTask && session?.id ? () => {
-        window.dispatchEvent(new CustomEvent('pi:swarm-board', { detail: session.id }));
-      } : undefined}
+      onBuiltinCommand={handleBuiltinSlashCommand}
       onAudioUnlock={unlockAudio}
       autoFocus={isNew}
       draftKey={session?.id ?? newSessionDraftKey ?? undefined}
       cwd={cwd}
-      projectPath={remoteTask || chatOnly ? undefined : session?.projectRoot ?? session?.cwd ?? newSessionCwd}
+      projectPath={chatOnly ? undefined : session?.projectRoot ?? session?.cwd ?? newSessionCwd}
       onSelectProject={chatOnly ? undefined : onSelectProject}
       projectOptions={chatOnly ? [] : projectOptions}
       onProjectChange={chatOnly ? undefined : onProjectChange}
-      workLocationControl={isEmptyNew && locationPicker
-        ? <ComposerWorkLocation {...locationPicker} selected={null} choose={(target) => {
-          if (!target) return locationPicker.choose(null);
-          if (!localExecutionAllowed.current || workerTransition.current) return;
-          const transition = {};
-          workerTransition.current = transition;
-          const chooseRemote = () => {
-            if (workerTransition.current !== transition || !localExecutionAllowed.current) return;
-            localExecutionAllowed.current = false;
-            keepNewDraftOnUnmount.current = true;
-            locationPicker.choose(target);
-          };
-          const pending = chatInputRef?.current?.flushDraft();
-          if (pending) void pending.then(chooseRemote);
-          else chooseRemote();
-        }} /> : undefined}
+      workLocationControl={isEmptyNew && locationPicker ? <ComposerLocalLocation {...locationPicker} /> : undefined}
       chatOnly={chatOnly}
-      remoteTask={remoteTask}
       chatFolder={chatOnly && session && !isNew ? (session.chatFolder ? session : null) : undefined}
       onSessionStatsPanelOpen={onSessionStatsPanelOpen}
       contextUsage={contextUsage}
@@ -1401,12 +1300,6 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
     />
   );
 
-  if (workerPicker && worker && (worker.workerOutdated || error === "worker_outdated")) {
-    return <LegacyWorker worker={worker} picker={workerPicker} onCreated={onWorkerSessionCreated} />;
-  }
-  if (workerPicker && error === "worker_session") {
-    return <div className="worker-caption" role="status">{t("worker.unsupported")}</div>;
-  }
   if (error) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-red-400">
@@ -1433,15 +1326,11 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
       className="chat-window chat-content relative flex h-full min-w-0 flex-col overflow-hidden"
       data-session-busy={sessionBusy ? "true" : undefined}
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-      onDragEnter={readOnlyCloudChild ? undefined : handleDragEnter}
-      onDragOver={readOnlyCloudChild ? undefined : handleDragOver}
-      onDragLeave={readOnlyCloudChild ? undefined : handleDragLeave}
-      onDrop={readOnlyCloudChild ? undefined : handleDrop}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
     >
-      {worker && <WorkerSessionBar worker={worker} onOpen={onWorkerPanelOpen} />}
-      {worker && workerPanel && createPortal(
-        <WorkerSessionDetail key={session?.id} worker={worker} section={workerPanel.section} />, workerPanel.slot,
-      )}
       {/* Search owns only rendered transcript text. Reveal the local window on
           open, but keep server history paging explicit and reuse loadContext's
           session/request guards. A leaf switch is a new search scope too. */}
@@ -1506,10 +1395,10 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
               </g>
             </svg>
             <div style={{ maxWidth: 320, color: "var(--text)", fontSize: "var(--fs-body)", fontWeight: "var(--fw-medium)", lineHeight: 1.35 }}>
-              {t(chatOnly || remoteTask ? "chat.dropImagesHint" : "chat.dropFilesHint")}
+              {t(chatOnly ? "chat.dropImagesHint" : "chat.dropFilesHint")}
             </div>
             <div style={{ maxWidth: 360, color: "var(--text-muted)", fontSize: "var(--fs-caption)", lineHeight: 1.4 }}>
-              {t(chatOnly || remoteTask ? "chat.dropImagesDetail" : "chat.dropFilesDetail")}
+              {t(chatOnly ? "chat.dropImagesDetail" : "chat.dropFilesDetail")}
             </div>
           </div>
         </div>
@@ -1638,9 +1527,9 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
                     onOpenSession={onOpenSession}
                     entryId={entryIds[idx]}
                     searchBlock={entryIds[idx] === pendingSearchScroll?.entryId ? searchBlock : undefined}
-                    onFork={remoteTask || bashRunning || isNew ? undefined : handleFork}
+                    onFork={bashRunning || isNew ? undefined : handleFork}
                     forking={forkingEntryId === entryIds[idx]}
-                    onEditContent={readOnlyCloudChild ? undefined : handleEditContent}
+                    onEditContent={handleEditContent}
                     editDisabled={sessionBusy}
                     onCancelEdit={cancelEdit}
                     isEditing={editEntryId === entryIds[idx]}
@@ -1649,7 +1538,7 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
                     prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
                     sessionId={session?.id ?? sessionIdRef.current ?? undefined}
                     writtenFiles={options.writtenFiles}
-                    onCompact={!workerPicker && options.recoverTruncation ? handleCompact : undefined}
+                    onCompact={options.recoverTruncation ? handleCompact : undefined}
                     isCompacting={options.recoverTruncation ? isCompacting : undefined}
                     compactError={options.recoverTruncation ? compactError : undefined}
                     onOpenModelSettings={onOpenSettings ? openModelSettings : undefined}
@@ -1851,7 +1740,7 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
         }
       </div>
 
-      {!workerPicker && !readOnlyCloudChild && quoteSelectionEnabled && quotedSelection && createPortal(
+      {quoteSelectionEnabled && quotedSelection && createPortal(
         <div
           ref={quotePopoverRef}
           role={quoteInputOpen ? "dialog" : "toolbar"}
@@ -1979,18 +1868,7 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
             isChat={chatOnly}
           />
         )}
-        {!workerPicker && remoteTask && session?.id && !readOnlyCloudChild && (
-          <CloudSwarmBoard key={session.id} sessionId={session.id} running={agentRunning} onOpenSession={onOpenSession} />
-        )}
-        {workerPicker ? worker && session && (worker.offline
-          ? <div className="worker-caption" role="status">{tr("workerTask.offlineView")}</div>
-          : <WorkerComposer key={session.id} ref={chatInputRef} sessionId={session.id} model={worker.model}
-              running={sessionBusy} onSend={handleSend} onAbort={handleAbort} />)
-          : readOnlyCloudChild
-          ? <div className="composer-remote-note">{t("chat.cloudSwarmChildReadOnly")}</div>
-          : remoteTask && session
-            ? <CloudTaskBar key={`task:${session.id}`} id={session.id} running={sessionBusy}>{chatInputElement}</CloudTaskBar>
-            : chatInputElement}
+        {chatInputElement}
         {(belowEditorWidgets.length > 0 || hasExtensionStatus) && (
           <div className={`extension-status-shelf${belowEditorWidgets.length > 0 ? " has-widgets" : ""}${hasExtensionStatus ? " has-status" : ""}`}>
             {belowEditorWidgets.length > 0 && <ExtensionWidgets widgets={belowEditorWidgets} />}

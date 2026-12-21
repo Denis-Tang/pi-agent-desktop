@@ -5,6 +5,7 @@ import { ChatWindow } from "./ChatWindow";
 import type { ChatInputHandle } from "./ChatInput";
 import { useI18n } from "@/hooks/useI18n";
 import type { SessionInfo } from "@/lib/types";
+import { isLocalSession, isLocalWorkspaceSelection } from "./local-session-catalog";
 
 type ChatProps = ComponentProps<typeof ChatWindow>;
 
@@ -30,6 +31,7 @@ export function SessionChatPanel({ sessionId, running, ...chatProps }: Props) {
   const chatInputRef = useRef<ChatInputHandle | null>(null);
 
   useEffect(() => {
+    if (!isLocalWorkspaceSelection(sessionId)) return;
     const controller = new AbortController();
     let retry: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
@@ -41,8 +43,8 @@ export function SessionChatPanel({ sessionId, running, ...chatProps }: Props) {
           return;
         }
         const data = await res.json() as { info?: SessionInfo };
-        if (data.info) setInfo(data.info);
-        else setState("error");
+        if (data.info && isLocalSession(data.info)) setInfo(data.info);
+        else setState(data.info ? "missing" : "error");
       } catch (error) {
         if (!(error instanceof Error && error.name === "AbortError")) setState("error");
       }
@@ -70,7 +72,8 @@ export function SessionChatPanel({ sessionId, running, ...chatProps }: Props) {
   }
   return (
     <div role={state === "error" ? "alert" : undefined} className="session-chat-panel-status">
-      {t(state === "loading" || running ? "sessionPanel.loading" : state === "missing" ? "sessionPanel.missing" : "sessionPanel.error")}
+      {t(!isLocalWorkspaceSelection(sessionId) ? "sessionPanel.missing"
+        : state === "loading" || running ? "sessionPanel.loading" : state === "missing" ? "sessionPanel.missing" : "sessionPanel.error")}
     </div>
   );
 }

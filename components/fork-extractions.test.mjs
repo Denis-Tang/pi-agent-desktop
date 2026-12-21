@@ -329,15 +329,16 @@ const FORK_FEATURES = [
     markers: ["<TasksView", "handleOpenTasks", 'value === "tasks"'],
   },
   {
-    name: "Remote access settings and Notify this device",
+    name: "Stable: no remote access settings",
     file: "components/SettingsPanel.tsx",
-    markers: ["<RemoteAccessSection />"],
+    markers: [],
+    forbiddenMarkers: ["RemoteAccessSection"],
   },
   {
-    name: "Remote access gate in the proxy",
+    name: "Stable pages and API are local-only",
     file: "proxy.ts",
-    // Funnel would put a shell on the public internet; the tailnet name needs a Tailscale user.
-    markers: ["isTailscaleFunnelRequest(request)", "isRemoteAccessRequestAuthorized(request, remoteAccess)"],
+    markers: ["!isLocalRequest(request)", "cloud|relay|remote-access"],
+    forbiddenMarkers: ["isRemoteAccessRequestAuthorized(request, remoteAccess)", "readRelayMark(request)"],
   },
   {
     name: "Remote access host and origin rules",
@@ -364,14 +365,10 @@ const FORK_FEATURES = [
     markers: ["onAttentionNeeded", "getRpcTaskSnapshots", "recordRecentRunOutcome", "event.aborted === true", "notifySessionEvent("],
   },
   {
-    name: "Relay: proxy admits only this process's relay mark",
-    file: "proxy.ts",
-    markers: ["readRelayMark(request)", 'relayMark === "forged"'],
-  },
-  {
-    name: "Relay: connector starts at boot",
+    name: "Stable Relay: connector does not start at boot",
     file: "instrumentation-node.ts",
-    markers: ["restartRelayFromConfig()"],
+    markers: [],
+    forbiddenMarkers: ["restartRelayFromConfig", "relay/runtime"],
   },
   {
     name: "Relay: desktop-token routes refuse relayed requests",
@@ -379,9 +376,10 @@ const FORK_FEATURES = [
     markers: ["hasRelayMark(request)"],
   },
   {
-    name: "Relay: Settings section",
+    name: "Stable Relay: Settings has no relay entry",
     file: "components/SettingsPanel.tsx",
-    markers: ["<RelaySection />"],
+    markers: [],
+    forbiddenMarkers: ["RelaySection"],
   },
   {
     name: "Relay: no app service worker inside the phone shell",

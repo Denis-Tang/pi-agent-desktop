@@ -1041,6 +1041,7 @@ fn start_packaged_server(
         .arg(&server_script)
         .current_dir(&server_dir)
         .env("HOSTNAME", "127.0.0.1")
+        .env("PI_WEB_HOSTNAME", "127.0.0.1")
         .env("PORT", port.to_string())
         .env("NODE_ENV", "production")
         .env("NEXT_TELEMETRY_DISABLED", "1")

@@ -1,4 +1,4 @@
-import { workerAgent } from "@/lib/worker-session-dispatch";
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { hasUnsettledSubagentRun } from "@/lib/subagent-runtime";
@@ -13,7 +13,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  const worker = await workerAgent(_req, id, "lease");
+  const worker = rejectWorker(_req, id);
   if (worker) return worker;
   const session = getRpcSession(id);
   const alive = Boolean(session?.isAlive());

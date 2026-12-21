@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
@@ -72,23 +71,9 @@ test("chat detail displays session state, no P1 follow-up, refresh or stop contr
   assert.doesNotMatch(offline, /<button|textarea|worker-task-review/);
 });
 
-test("starting selects the temporary row before the catalogue catches up", () => {
+test("the stable shell and chat do not mount Worker or Debian background panels", () => {
   const shell = readFileSync(new URL("./AppShell.tsx", import.meta.url), "utf8");
-  const callback = shell.split("onWorkerSessionCreated={")[1].split("}}")[0] + "}";
-  const session = startedWorkerSession(worker.serverId, worker.serverName, { ...worker, id: worker.taskId }, "Review");
-  const calls = [];
-  const activeNewSessionDraftKeyRef = { current: "new:one:/project" };
-  const start = runInNewContext(callback, {
-    newSessionDraftKey: activeNewSessionDraftKeyRef.current, activeNewSessionDraftKeyRef,
-    sessionCatalog: [{ worker, cwd: "/known-project" }],
-    setRefreshKey() {},
-    handleSelectSession: row => calls.push([row.id, row.cwd, row.transient]),
-    hydrateSelectedSession: id => calls.push(id),
-  });
-  start(session);
-  assert.deepEqual(calls, [[session.id, "/known-project", true], session.id]);
-  calls.length = 0;
-  activeNewSessionDraftKeyRef.current = "new:two:/project";
-  start(session);
-  assert.deepEqual(calls, [], "a late start must not replace or hydrate over the newer draft");
+  const chat = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(shell, /WorkerProjectSessions|onWorkerSessionCreated|handleNewRemoteSession/);
+  assert.doesNotMatch(chat, /WorkerTaskPanel|WorkerSessionDetail|CloudSwarmBoard|CloudTaskBar|useCloudServerCatalog|RemoteComposer/);
 });

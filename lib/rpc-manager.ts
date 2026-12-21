@@ -128,14 +128,8 @@ import {
 } from "./chat-workspace-policy";
 import { ComposerQueue } from "./composer-queue";
 import type { PendingComposerMessage } from "./composer-queue-types";
-import { getCloudTask } from "./cloud-task";
 import { parseWorkerSessionId } from "./worker-chat";
 import { cloudCwdIdentity, isWorkerCloudPath } from "./cloud-cwd";
-import { createCloudTools } from "./cloud-tools";
-import { assertCloudPromptText, assertCloudRpcCommand, CLOUD_SWARM_BOARD, CLOUD_SWARM_RUN, cloudSwarmFileTools, createCloudAgentSession, createCloudSessionServices } from "./cloud-session-policy";
-import { CloudSwarm } from "./cloud-swarm";
-import { cloudSwarmSubmissionError, cloudSwarmTask } from "./cloud-prompt";
-import { isCloudSwarmMember, openCloudSwarmMember } from "./cloud-swarm-member";
 
 // ============================================================================
 // Types
@@ -250,10 +244,8 @@ type ActiveCustomUi = {
 
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-async function readCloudTaskBinding(task: string) {
-  const binding = await getCloudTask(task);
-  if (binding.task !== task || binding.runtime !== "debian") throw new Error("Invalid cloud task binding");
-  return binding;
+function rejectRemoteSession(): never {
+  throw new Error("Remote sessions require Pi Agent Beta");
 }
 
 type ExtensionUiRequestBody = Record<string, unknown> & {
@@ -268,12 +260,6 @@ type WrapperMcpHost = Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pi
 
 type AgentSessionWrapperOptions = {
   exactSystemPrompt?: () => string;
-  /** A cloud task uses an isolated SDK loadout and never binds host extensions. */
-  cloudTask?: string;
-  cloudSwarm?: CloudSwarm;
-  cloudSwarmMember?: boolean;
-  /** Keeps an idle live member available for its leader until the team ends. */
-  cloudSwarmMemberSignal?: AbortSignal;
   chatOnly?: boolean;
   /** Standalone chats have a folder. Legacy chats share a restricted cwd. */
   chatWorkspace?: boolean;
@@ -399,7 +385,7 @@ const COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT = new Set([
 ]);
 
 export interface RpcSessionStartOptions {
-  /** Required for a new session in a reserved cloud cwd; ignored on reopen. */
+  /** Reject legacy launch requests instead of running them on this PC. */
   cloudTask?: string;
   toolNames?: string[];
   initialModel?: { provider: string; modelId: string };
@@ -530,11 +516,6 @@ export class AgentSessionWrapper {
   // get_state calls waiting for the binding, released early by a blocking dialog (waitForStateRead()).
   private blockingUiWaiters = new Set<() => void>();
   private readonly exactSystemPrompt?: () => string;
-  private readonly cloudTask?: string;
-  private readonly cloudSwarm?: CloudSwarm;
-  private readonly cloudSwarmMember: boolean;
-  private readonly cloudSwarmMemberSignal?: AbortSignal;
-  private swarmPromptActive = false;
   /** What this session may reach; computed once at start (lib/session-policy.ts). */
   private readonly policy: SessionPolicy;
   private readonly onAgentRunComplete?: AgentRunCompleteListener;
@@ -600,10 +581,6 @@ export class AgentSessionWrapper {
     options: AgentSessionWrapperOptions = {},
   ) {
     this.exactSystemPrompt = options.exactSystemPrompt;
-    this.cloudTask = options.cloudTask;
-    this.cloudSwarm = options.cloudSwarm;
-    this.cloudSwarmMember = options.cloudSwarmMember === true;
-    this.cloudSwarmMemberSignal = options.cloudSwarmMemberSignal;
     this.policy = deriveSessionPolicy(options);
     this.onAgentRunComplete = options.onAgentRunComplete;
     this.onAttentionNeeded = options.onAttentionNeeded;
@@ -641,43 +618,11 @@ export class AgentSessionWrapper {
     if (compact) inner.compact = (...args) => this.trackManualCompactionWork(compact(...args));
     const prompt = inner.prompt?.bind(inner);
     if (prompt) {
-      const task = this.cloudTask;
       inner.prompt = (...args) => {
         // A completion callback can submit a prompt whose async input/auth preflight
         // has not set isStreaming yet. Follow that promise as well as active runs.
         const duringCompaction = this.manualCompactionWork.size > 0 && !inner.isCompacting;
-        // Initial, parked and outbox prompts share this last boundary before SDK admission.
-        const stop = this.extensionUiAbortController.signal;
-        const operation = task === undefined ? prompt(...args) : readCloudTaskBinding(task).then(async (binding) => {
-          if (binding.paused) throw new Error("The cloud task is paused. Resume it before sending a message.");
-          if (!this.isAlive()) throw new Error("The cloud task session has closed.");
-          this.cloudSwarmMemberSignal?.throwIfAborted();
-          assertCloudPromptText(args[0]);
-          const literalOptions = { ...args[1], expandPromptTemplates: false };
-          const swarmTask = cloudSwarmTask(args[0]);
-          if (this.swarmPromptActive) throw new Error("Wait for the cloud swarm to finish before sending another message.");
-          if (swarmTask === null) return prompt(args[0], literalOptions);
-          if (!this.cloudSwarm) throw new Error("Only a cloud leader can start a swarm.");
-          if (literalOptions.streamingBehavior || inner.isIdle === false || inner.isStreaming || inner.isCompacting) {
-            throw new Error("Send /swarm <task> as a new prompt while the cloud session is idle.");
-          }
-          stop.throwIfAborted();
-          const swarmSignal = this.cloudSwarm.begin(inner.sessionId, swarmTask, () => { void inner.abort().catch(() => undefined); });
-          const base = inner.getActiveToolNames();
-          const unsubscribe = inner.subscribe((event) => {
-            if (event.type === "agent_start" && swarmSignal.aborted) void inner.abort().catch(() => undefined);
-          });
-          this.swarmPromptActive = true;
-          try {
-            inner.setActiveToolsByName([...base, `remote_${CLOUD_SWARM_RUN}`, `remote_${CLOUD_SWARM_BOARD}`]);
-            await prompt(args[0], literalOptions);
-          } finally {
-            unsubscribe();
-            this.cloudSwarm.finish();
-            inner.setActiveToolsByName(base);
-            this.swarmPromptActive = false;
-          }
-        });
+        const operation = prompt(...args);
         return duringCompaction ? this.trackManualCompactionWork(operation) : operation;
       };
     }
@@ -844,7 +789,7 @@ export class AgentSessionWrapper {
   }
 
   isCloudSession(): boolean {
-    return this.cloudTask !== undefined;
+    return false;
   }
 
   isChatOnly(): boolean {
@@ -1265,7 +1210,6 @@ export class AgentSessionWrapper {
   }
 
   beginExtensionBinding(): void {
-    if (this.isCloudSession()) return;
     void this.ensureExtensionsBound().catch((err) => {
       console.error("[pi-web] failed to dispatch session_start to extensions:", err instanceof Error ? err.message : err);
     });
@@ -1465,7 +1409,6 @@ export class AgentSessionWrapper {
 
   /** Apply a coding tool selection; `carry` defaults to the tools active now. */
   setActiveToolSelection(toolNames: string[], carry: readonly string[] = this.inner.getActiveToolNames()): void {
-    if (this.isCloudSession()) assertCloudRpcCommand("set_tools");
     const names = resolveActiveToolNames(this.inner, toolNames, carry);
     this.inner.setActiveToolsByName(this.legacyChat ? restrictToChatTools(this.inner, names) : names);
   }
@@ -1595,7 +1538,7 @@ export class AgentSessionWrapper {
       this.idleDeadlineAt = null;
       // A subagent run that waits for a slot (or its MCP servers) holds this SDK session and will
       // prompt it: disposing it now would leave that run on a dead session that records nothing (#1590).
-      if (!this.forceShutdownOnIdle && (this.isRunning() || this.cloudSwarmMemberSignal?.aborted === false || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
+      if (!this.forceShutdownOnIdle && (this.isRunning() || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
         sessionId: this.sessionId,
         sessionFile: this.sessionFile || undefined,
       }))) {
@@ -1682,7 +1625,7 @@ export class AgentSessionWrapper {
    * disk yet is never a candidate: shutting it down would lose it.
    */
   idleCapCandidate(now: number = Date.now()): IdleSessionCandidate | null {
-    if (!this.isAlive() || this.isRunning() || this.forceShutdownOnIdle || this.cloudSwarmMemberSignal?.aborted === false) return null;
+    if (!this.isAlive() || this.isRunning() || this.forceShutdownOnIdle) return null;
     if (this.listeners.size > 0 || this.pendingUiRequests.size > 0 || this.activeCustomUis.size > 0) return null;
     if (this.composerQueue.snapshot().length > 0) return null;
     if (now - this.lastUsedAt < IDLE_SESSION_CAP_GRACE_MS) return null;
@@ -1748,21 +1691,6 @@ export class AgentSessionWrapper {
 
   async send(command: Record<string, unknown>): Promise<unknown> {
     const type = command.type as string;
-    const cloud = this.isCloudSession();
-    if (cloud) {
-      assertCloudRpcCommand(type, this.cloudSwarmMember);
-      if (type === "prompt" || type === "steer" || type === "follow_up" || type === "queue_composer") {
-        assertCloudPromptText(command.message);
-        const error = cloudSwarmSubmissionError(command.message as string);
-        if (error) throw new Error(error);
-        if (type !== "prompt" && cloudSwarmTask(command.message as string) !== null) {
-          throw new Error("Send /swarm <task> as a new prompt, not a queued message.");
-        }
-      }
-      if (type === "compact" && command.customInstructions !== undefined) {
-        assertCloudPromptText(command.customInstructions);
-      }
-    }
     // A status read (the chat's reconciliation, every few seconds while it runs) would hide the
     // last command that did something; it never resets the idle timer either.
     if (type !== "get_state") {
@@ -1793,19 +1721,13 @@ export class AgentSessionWrapper {
       if (type === "prompt" || type === "steer" || type === "follow_up" || type === "queue_composer") {
         const imageError = validateAgentImages(command.images);
         if (imageError) throw new Error(imageError);
-        // Cloud prompts must not silently drop images when submitted to a text-only
-        // model (also rechecked when an outbox message eventually calls prompt).
-        if (cloud && Array.isArray(command.images) && command.images.length
-          && this.inner.model?.input && !this.inner.model.input.includes("image")) {
-          throw new Error("Select an available model that supports images");
-        }
       }
       // A session whose folder was deleted outside pi-web stays readable, but a
       // run there would reach the model only for its tools to fail (and `write`
       // to recreate the folder). The pi CLI does not resume such a session
       // either; refuse as /api/agent/new does. (A `!` command already refuses.)
       // Typed, so the route names the folder for the composer (#1422).
-      if (type === "prompt" && !cloud && !existsSync(this.cwd)) {
+      if (type === "prompt" && !existsSync(this.cwd)) {
         throw cwdMissingError(this.cwd);
       }
 
@@ -2013,7 +1935,6 @@ export class AgentSessionWrapper {
         return null;
 
       case "abort": {
-        this.cloudSwarm?.cancel();
         this.composerQueue.pause();
         this.forceShutdownOnIdle = true;
         // Arm the forced cleanup now: the reset above ran before this flag,
@@ -2047,7 +1968,16 @@ export class AgentSessionWrapper {
 
       case "get_state": {
         const model = this.inner.model;
-        const contextUsage = this.inner.getContextUsage();
+        let contextUsage;
+        try {
+          contextUsage = this.inner.getContextUsage();
+        } catch (error) {
+          // SDK 1.10 assumes every assistant after compaction has usage. Older
+          // transcripts can omit it. Leave the meter unknown, never rewrite history.
+          if (!(error instanceof TypeError) || !error.message.includes("totalTokens") ||
+            !this.inner.sessionManager.getBranch().some(entry => entry.type === "message" &&
+              entry.message.role === "assistant" && !entry.message.usage)) throw error;
+        }
         return {
           sessionId: this.inner.sessionId,
           sessionFile: this.inner.sessionFile ?? "",
@@ -2082,7 +2012,7 @@ export class AgentSessionWrapper {
           // so a session that has not sent anything yet falls back to the session getter, which
           // renders the prompt from the current options. The getter alone would drop those
           // per-run changes again once the run ends.
-          systemPrompt: cloud ? this.inner.systemPrompt : this.exactSystemPrompt?.() ?? (this.inner.agent.state?.systemPrompt || this.inner.systemPrompt || ""),
+          systemPrompt: this.exactSystemPrompt?.() ?? (this.inner.agent.state?.systemPrompt || this.inner.systemPrompt || ""),
           thinkingLevel: this.inner.agent.state?.thinkingLevel ?? "off",
           extensionStatuses: this.getExtensionStatuses(),
           extensionWidgets: this.getExtensionWidgets(),
@@ -2229,7 +2159,6 @@ export class AgentSessionWrapper {
       }
 
       case "compact": {
-        if (this.swarmPromptActive) throw new Error("Stop the cloud swarm before compacting.");
         try {
           return await this.withFinalIdleReset(() =>
             (this.compactWithoutContinuation ?? this.inner.compact.bind(this.inner))(command.customInstructions as string | undefined)
@@ -2282,7 +2211,7 @@ export class AgentSessionWrapper {
       case "steer": {
         // Legacy queue commands also use prompt admission for file-bearing
         // submissions: steer()/followUp() always expand templates in the SDK.
-        if (cloud || splitAttachedFiles(command.message as string).files.length > 0) {
+        if (splitAttachedFiles(command.message as string).files.length > 0) {
           await this.send({ ...command, type: "prompt", streamingBehavior: "steer" });
           return null;
         }
@@ -2292,7 +2221,7 @@ export class AgentSessionWrapper {
       }
 
       case "follow_up": {
-        if (cloud || splitAttachedFiles(command.message as string).files.length > 0) {
+        if (splitAttachedFiles(command.message as string).files.length > 0) {
           await this.send({ ...command, type: "prompt", streamingBehavior: "followUp" });
           return null;
         }
@@ -2306,7 +2235,7 @@ export class AgentSessionWrapper {
         // never lists the coding tools it blocks.
         const active = new Set<string>(this.inner.getActiveToolNames());
         const all: ToolInfo[] = this.inner.getAllTools().filter((t) => (
-          (!cloud || active.has(t.name)) && t.exposure !== "hidden" && !(this.legacyChat && CHAT_BLOCKED_TOOL_NAMES.has(t.name))
+          t.exposure !== "hidden" && !(this.legacyChat && CHAT_BLOCKED_TOOL_NAMES.has(t.name))
         ));
         // The definition's description is not always what the model gets: `prepareLoadout`
         // hooks rewrite the declared ones (codemode adds what a script's call resolves to).
@@ -2486,7 +2415,6 @@ export class AgentSessionWrapper {
   destroy(): void {
     if (!this._alive) return;
     this._alive = false;
-    this.cloudSwarm?.cancel();
     this.composerQueue.dispose();
     this.closingAt ??= Date.now();
     this.disposeMcpHost();
@@ -2552,7 +2480,6 @@ export class AgentSessionWrapper {
     // Closing starts before the first await, so a request that arrives while
     // extensions shut down starts a fresh wrapper instead of prompting this one.
     this.closing = true;
-    this.cloudSwarm?.cancel();
     this.closingAt ??= Date.now();
 
     this.shutdownPromise = (async () => {
@@ -3649,7 +3576,7 @@ export async function setRpcSessionTools(
       throw Object.assign(new Error("Session not found"), { status: 404 });
     }
     const manager = SessionManager.open(sessionFile, undefined);
-    if (cloudCwdIdentity(manager.getCwd())) assertCloudRpcCommand("set_tools");
+    if (cloudCwdIdentity(manager.getCwd())) rejectRemoteSession();
     if (isChatWorkspacePath(manager.getCwd())) {
       throw new Error("Tool presets are unavailable in chats.");
     }
@@ -3666,7 +3593,7 @@ export async function setRpcSessionTools(
     return { session: started.session, sessionId: started.realSessionId, recreated: false };
   }
 
-  if (existing.isCloudSession?.() || cloudCwdIdentity(existing.cwd)) assertCloudRpcCommand("set_tools");
+  if (existing.isCloudSession?.() || cloudCwdIdentity(existing.cwd)) rejectRemoteSession();
   if (existing.isRunning()) throw new Error("Cannot change tools while the session is running");
   if (existing.isChat()) {
     throw new Error("Tool presets are unavailable in chats.");
@@ -4071,9 +3998,7 @@ export async function startRpcSession(
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   if (parseWorkerSessionId(sessionId) || isWorkerCloudPath(sessionFile) || isWorkerCloudPath(cwd)) throw new Error("Worker session");
   const reservation = !sessionFile && cwd ? cloudCwdIdentity(cwd) : undefined;
-  if (!sessionFile && options.cloudTask !== reservation?.task) {
-    throw new Error("New cloud task sessions require a matching cloud task binding");
-  }
+  if (options.cloudTask !== undefined || reservation) rejectRemoteSession();
   const locks = getLocks();
 
   const existing = getRpcSession(sessionId);
@@ -4096,7 +4021,7 @@ export async function startRpcSession(
   // Hold the lock from here on: the start awaits (a chat's folder) before it can
   // publish its own promise, and a second request for the same id in that gap
   // (the page's event stream and a send) would otherwise build a second wrapper.
-  const reserved = startUnlockedRpcSession(sessionId, sessionFile, cwd, options, reservation);
+  const reserved = startUnlockedRpcSession(sessionId, sessionFile, cwd, options);
   locks.set(sessionId, reserved);
   reserved.catch(() => {
     if (locks.get(sessionId) === reserved) locks.delete(sessionId);
@@ -4110,7 +4035,6 @@ async function startUnlockedRpcSession(
   sessionFile: string,
   cwd: string | undefined,
   options: RpcSessionStartOptions,
-  reservation: ReturnType<typeof cloudCwdIdentity> | undefined,
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
   const locks = getLocks();
@@ -4128,8 +4052,7 @@ async function startUnlockedRpcSession(
   } else {
     if (!cwd) throw new Error("cwd is required for a new session");
     // A new chat is requested with the chat root; it gets a folder of its own.
-    // Preserve a cloud reservation in the header, including a real-cwd alias.
-    const targetCwd = reservation?.cwd ?? (isChatRootPath(cwd) ? await createChatFolder() : cwd);
+    const targetCwd = isChatRootPath(cwd) ? await createChatFolder() : cwd;
     sessionManager = SessionManager.create(
       targetCwd,
       undefined,
@@ -4137,22 +4060,17 @@ async function startUnlockedRpcSession(
     );
   }
   const sessionCwd = sessionManager.getCwd();
-  const cloudTask = cloudCwdIdentity(sessionCwd)?.task;
-  if (!sessionFile && options.cloudTask !== cloudTask) {
-    throw new Error("New cloud task sessions require a matching cloud task binding");
-  }
-  const cloud = cloudTask !== undefined;
-  const requestedToolNames = cloud || options.toolNames === undefined
+  if (cloudCwdIdentity(sessionCwd) || isWorkerCloudPath(sessionCwd)) rejectRemoteSession();
+  const requestedToolNames = options.toolNames === undefined
     ? undefined
     : validateSessionToolSelection(options.toolNames);
   const sessionEntries = sessionManager.getEntries() as unknown as SessionEntry[];
-  const cloudMember = isCloudSwarmMember(sessionEntries, cloudTask);
-  const chatWorkspace = isChatWorkspacePath(sessionCwd) && !cloud;
-  const chatFolder = !cloud && isChatFolderPath(sessionCwd);
+  const chatWorkspace = isChatWorkspacePath(sessionCwd);
+  const chatFolder = isChatFolderPath(sessionCwd);
   if (chatWorkspace) await ensureChatCwd(sessionCwd);
   const legacyChat = chatWorkspace && !chatFolder;
   // A child shares the chat cwd, but its profile snapshot owns its tools and prompt.
-  const hasPersistedSubagentSnapshot = sessionFile && !cloud && !legacyChat && hasSubagentResourceSnapshot(sessionEntries);
+  const hasPersistedSubagentSnapshot = sessionFile && !legacyChat && hasSubagentResourceSnapshot(sessionEntries);
   const subagentResources = hasPersistedSubagentSnapshot ? readSubagentSessionResources(sessionEntries) : null;
   if (hasPersistedSubagentSnapshot && !subagentResources) {
     throw new Error("Invalid subagent resource snapshot");
@@ -4163,7 +4081,7 @@ async function startUnlockedRpcSession(
   const parentModelRuntime = subagentResources
     ? options.parentModelRuntime ?? openParentModelRuntime(sessionEntries)
     : undefined;
-  const persistedToolNames = cloud || subagentResources
+  const persistedToolNames = subagentResources
     ? undefined
     : readSessionToolSelection(sessionEntries);
   // Ignore old chat pins, including an empty selection, without discarding child profiles.
@@ -4182,7 +4100,7 @@ async function startUnlockedRpcSession(
   const chatOnly = sessionPolicy.kind === "chat-only";
   // A side chat (ADR 0007) starts as a normal session, or as Chat only, with fewer tools.
   // A chat folder never holds one.
-  const isSideChat = !cloud && !chatWorkspace && hasSideMetadata(sessionEntries);
+  const isSideChat = !chatWorkspace && hasSideMetadata(sessionEntries);
   if (isSideChat && !readSideRelation(sessionEntries)) throw new Error("Invalid side chat metadata");
   const sideChatTools = isSideChat && !chatOnly;
   const selectedToolNames = sideChatTools
@@ -4192,11 +4110,8 @@ async function startUnlockedRpcSession(
     : pinnedToolNames;
   const finishStartingSession = trackStartingSession(sessionCwd);
   const starting = (async () => {
-    // Opening a paused task still permits history, status and events. Prompt
-    // admission and the bridge each check its state again before doing work.
-    if (cloudTask !== undefined) await readCloudTaskBinding(cloudTask);
     // Some extensions access the SDK's global theme even outside the terminal UI.
-    if (!cloud && !chatOnly) initTheme();
+    if (!chatOnly) initTheme();
     const agentDir = getAgentDir();
 
     // Determine which tools to pass based on requested toolNames.
@@ -4218,7 +4133,7 @@ async function startUnlockedRpcSession(
     // before the SDK restores the saved model from the session file.
     // Gate untrusted project extensions so opening a repository does not run
     // its .pi/extensions code automatically (see lib/project-trust.ts, #236).
-    const trustReloadOptions = cloud || chatOnly || chatWorkspace || (subagentResources && !subagentLoadsResources)
+    const trustReloadOptions = chatOnly || chatWorkspace || (subagentResources && !subagentLoadsResources)
       ? undefined
       : projectTrustReloadOptions(sessionCwd, agentDir);
     // The chat policy reads the session's own skills and cwd, which exist only once the
@@ -4233,8 +4148,7 @@ async function startUnlockedRpcSession(
     // Trusted only by the folder's decision, as `syncProjectTrust()` reads it: created trusted
     // by default, a session that resolves no trust on load (a subagent that loads no
     // resources, Chat only) read the project settings of a folder never trusted.
-    const cloudServices = cloud ? await createCloudSessionServices(sessionCwd, agentDir, cloudMember ? {} : undefined) : undefined;
-    const settingsManager = cloudServices?.settingsManager ?? SettingsManager.create(sessionCwd, agentDir, {
+    const settingsManager = SettingsManager.create(sessionCwd, agentDir, {
       projectTrusted: getProjectTrustStatus(sessionCwd, agentDir).trusted,
     });
     // Here the allow-list is the point: extensions stay loaded, their tools and what
@@ -4248,7 +4162,7 @@ async function startUnlockedRpcSession(
     const exactSystemPromptExtension = createExactSystemPromptExtension(() => exactSystemPromptRef.current?.());
     // codemode, tool-search, and mcp, as the pi CLI loads them, and the host that decides
     // which MCP servers the session connects (ADR 0006).
-    const builtins = cloud || subagentResources || chatOnly || sideChatTools
+    const builtins = subagentResources || chatOnly || sideChatTools
       ? undefined
       : await createPiWebBuiltinExtensions({ agentDir });
     const subagentCodemode = subagentResources?.codemode
@@ -4284,7 +4198,7 @@ async function startUnlockedRpcSession(
         : []),
       ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
     ];
-    const services = cloudServices ?? await createAgentSessionServices({
+    const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
       modelRuntime: parentModelRuntime ?? await createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") }),
@@ -4348,7 +4262,7 @@ async function startUnlockedRpcSession(
     const scope = await resolveVisibleModels(services.modelRuntime, enabledModels);
     // A provider an extension registers only at session_start (lib/deferred-provider-models.ts)
     // has no model in this runtime yet: build on the default, switch once extensions are bound.
-    const deferredInitialModel = !cloud && initialModel && !services.modelRuntime.getModel(initialModel.provider, initialModel.modelId)
+    const deferredInitialModel = initialModel && !services.modelRuntime.getModel(initialModel.provider, initialModel.modelId)
       ? findDeferredModel(services.modelRuntime, initialModel.provider, initialModel.modelId)
       : undefined;
     // Chat only loads no extensions, so that switch never comes: refuse the model the browser chose.
@@ -4357,10 +4271,6 @@ async function startUnlockedRpcSession(
     }
     // A model outside `enabledModels` is a valid explicit choice, as pi's --model with --models.
     const availableModels = await services.modelRuntime.getAvailable();
-    if (cloud && initialModel && !allowInitialModelFallback
-      && !services.modelRuntime.getModel(initialModel.provider, initialModel.modelId)) {
-      throw new Error(`Model not available without extensions: ${initialModel.provider}/${initialModel.modelId}`);
-    }
     const effectiveInitialModel = initialModel && !deferredInitialModel && (
       !allowInitialModelFallback
       || availableModels.some((model) => model.provider === initialModel.provider && model.id === initialModel.modelId)
@@ -4412,12 +4322,12 @@ async function startUnlockedRpcSession(
     // pi's pick with deferred providers counted in, as /api/models shows it (#1240): a deferred
     // model asked for gets its enabledModels pin; with no usable model asked for, the browser shows
     // that pick and sends none, so a deferred pick is switched to as well.
-    const deferredStartup = !hasExistingMessages && !cloud && !chatOnly && (deferredInitialModel || (!effectiveInitialModel && !startsOnDefault))
+    const deferredStartup = !hasExistingMessages && !chatOnly && (deferredInitialModel || (!effectiveInitialModel && !startsOnDefault))
       ? await findDeferredStartupModel(services.modelRuntime, enabledModels, deferredInitialModel
         ? { requestedModel: { provider: deferredInitialModel.provider, modelId: deferredInitialModel.id } }
         : defaultModel ? { defaultModel } : {})
       : undefined;
-    const deferredModel = cloud ? undefined : hasExistingMessages
+    const deferredModel = hasExistingMessages
       ? savedModel && !restoredModel
         ? findDeferredModel(services.modelRuntime, savedModel.provider, savedModel.modelId)
         : undefined
@@ -4452,27 +4362,7 @@ async function startUnlockedRpcSession(
       ...(initial?.thinkingLevel ? { thinkingLevel: initial.thinkingLevel } : {}),
       ...(scope.scopedModels.length > 0 ? { scopedModels: [...scope.scopedModels] } : {}),
     };
-    const cloudSwarm = cloudTask === undefined || cloudMember
-      ? undefined
-      : new CloudSwarm((member): ReturnType<typeof openCloudSwarmMember> => openCloudSwarmMember(inner, cloudTask, member, (child, signal) => {
-          const childWrapper = new AgentSessionWrapper(child, {
-            cloudTask,
-            cloudSwarmMember: true,
-            cloudSwarmMemberSignal: signal,
-            suppressCompletionNotifications: true,
-          });
-          registerRpcWrapper(childWrapper);
-          return {
-            close: () => childWrapper.shutdown(),
-            changed: () => { invalidateSessionListCache(); notifyRunningChange(); },
-          };
-        }));
-    const cloudBridge = cloudTask !== undefined ? createCloudTools(cloudTask) : undefined;
-    const { session: inner, modelFallbackMessage } = cloudBridge
-      ? await createCloudAgentSession(sessionOptions,
-          cloudMember ? cloudSwarmFileTools(cloudBridge) : [...cloudBridge, ...cloudSwarm!.tools()],
-          cloudMember ? [] : [`remote_${CLOUD_SWARM_RUN}`, `remote_${CLOUD_SWARM_BOARD}`])
-      : await createAgentSessionFromServices({
+    const { session: inner, modelFallbackMessage } = await createAgentSessionFromServices({
           ...sessionOptions,
           ...(subagentResources
             ? subagentToolOptions(subagentResources)
@@ -4486,7 +4376,7 @@ async function startUnlockedRpcSession(
     // `defaultTools` names (such as `+codemode`), so installed extensions stay usable in
     // Pi Web just like in the `pi` CLI. Restore the full coding tools even when the
     // transcript of an older standalone chat omitted the shell.
-    if (!cloud && !subagentResources && !chatOnly) {
+    if (!subagentResources && !chatOnly) {
       const initialToolNames = inner.getActiveToolNames();
       // Old branches can explicitly remove delegation. Only registered tools survive resolution.
       const activeToolNames = resolveActiveToolNames(
@@ -4542,9 +4432,6 @@ async function startUnlockedRpcSession(
       : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
       exactSystemPrompt,
-      cloudTask,
-      cloudSwarm,
-      cloudSwarmMember: cloudMember,
       chatOnly,
       chatWorkspace: chatWorkspace && !subagentResources,
       chatFolder,
@@ -4566,7 +4453,7 @@ async function startUnlockedRpcSession(
           console.error("[pi-web] failed to send attention push:", error instanceof Error ? error.message : error);
         });
       },
-      suppressCompletionNotifications: Boolean(subagentResources) || isSideChat || cloudMember,
+      suppressCompletionNotifications: Boolean(subagentResources) || isSideChat,
       ...(subagentResources
         ? { onDirectTurnSettled: (aborted: boolean) => SUBAGENT_CONTROLLER.settleDirectTurn(inner.sessionId, aborted) }
         : {}),
@@ -4587,7 +4474,7 @@ async function startUnlockedRpcSession(
     recordStartRegisteredId(sessionId, realSessionId);
 
     if (!switchToDeferredModel) reportRestoreFallback();
-    if (!cloud && !chatOnly) {
+    if (!chatOnly) {
       // The start answers with the deferred model switched to, unless session_start waits on a dialog.
       if (switchToDeferredModel) await wrapper.waitForStateRead().catch(() => undefined);
       // Bound extensions may have registered providers a later model listing will not see. A

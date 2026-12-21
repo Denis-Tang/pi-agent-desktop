@@ -57,7 +57,7 @@ test("archived projects sit in a folded Archive group and need a restore before 
   assert.match(source, /if \(archivedProjectRoots\.has\(projectRoot\)\) \{\s*appNotify\.info\([^;]*sidebar\.projectArchivedNewSession[\s\S]*?return;/);
   // The archived row has no "+" and opens the restore menu, from "…" or a right-click.
   assert.match(source, /\{!archived && \(\s*<button[\s\S]*?handleNewSession\(group\.projectRoot\)/);
-  assert.match(source, /onContextMenu=\{cloudGroup \? undefined : \(e\) => openProjectMenu\(e, group\.projectRoot, archived\)\}/);
+  assert.match(source, /onContextMenu=\{\(e\) => openProjectMenu\(e, group\.projectRoot, archived\)\}/);
   assert.match(source, /onRestore=\{\(\) => restoreProject\(projectMenu\.root\)\}/);
   // The group sits after the project list and unfolds for a search.
   assert.match(source, /activeProjects\.map\(\(group\) => renderProjectGroup\(group\)\)\)\}\s*\{!projectsSectionFolded && archivedProjects\.length > 0 && \(\s*<ArchivedProjectsSection/);
@@ -154,8 +154,9 @@ test("Chats sit beside Projects and never enter project grouping", () => {
   );
   assert.match(source, /const allChatFamilies = listSessionFamilies\(chatSessions\)/);
   assert.match(source, /const sessionFamilies = listSessionFamilies\(projectSessions\)/);
-  assert.match(source, /groupByProject\(projectSessions\.map\(\(session\)/);
-  assert.match(source, /getRecentProjects\(allSessions\.filter\(\(session\) => !isCloudWorkspaceHint\(session\.cwd\)\)\)/);
+  assert.match(source, /groupByProject\(projectSessions,/);
+  assert.match(source, /getRecentProjects\(allSessions\)/);
+  assert.match(source, /setAllSessions\(data\.sessions\.filter\(isLocalSession\)\)/);
   assert.match(source, /sidebar-project-tree-header sidebar-chats-header/);
   assert.match(source, /handleNewSession\(chatWorkspaceCwd \?\? undefined, "chat"\)/);
 });
@@ -286,7 +287,7 @@ test("a chat's row menu can continue it in a project", () => {
 });
 
 test("a chat cwd skips worktree lookup and stays out of project pickers", () => {
-  assert.match(source, /if \(!selectedCwd \|\| selectedCwdIsChat \|\| isCloudWorkspaceHint\(selectedCwd\)\) \{\s*setWorktreeState\(null\)/);
+  assert.match(source, /if \(!selectedCwd \|\| selectedCwdIsChat \|\| isRemoteProjectRoot\(selectedCwd\)\) \{\s*setWorktreeState\(null\)/);
   assert.match(source, /const selectedProjectRoot = selectedProjectObject\?\.kind === "project"/);
   assert.match(source, /selectedCwd=\{selectedCwdProp && !isChatCwd\(selectedCwdProp\) \? selectedCwdProp : null\}/);
   assert.match(source, /if \(isChatCwd\(cwd\)\) return projectSelection\(cwd, cwd, "chat"\)/);
@@ -328,8 +329,7 @@ test("folded project keeps status chips without a session count", () => {
   // The rendered path replaces the native tooltip; the accessible label keeps the branch.
   assert.doesNotMatch(source, /className="sidebar-project-tree-branch"/);
   assert.match(source, /const rowTitle = branchSubtitle \? `\$\{group\.projectRoot\} · \$\{branchSubtitle\}` : group\.projectRoot/);
-  assert.match(source, /const accessibleRowTitle = cloudGroup .* : rowTitle;/);
-  assert.match(source, /aria-label=\{accessibleRowTitle \? `\$\{displayName\} · \$\{accessibleRowTitle\}` : displayName\}/);
+  assert.match(source, /aria-label=\{`\$\{displayName\} · \$\{rowTitle\}`\}/);
   assert.doesNotMatch(source, /title=\{rowTitle\}/);
 });
 

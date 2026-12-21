@@ -1,7 +1,6 @@
 import { configureHttpDispatcher, readHttpIdleTimeoutMs } from "@/lib/http-dispatcher";
 import { initializeNetworkProxy } from "@/lib/network-proxy";
 import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
-import { restartRelayFromConfig } from "@/lib/relay/runtime";
 import { applyCodemodeWorkerDefault } from "@/lib/codemode-workers";
 import { recordErrorValue, recordUsage } from "@/lib/telemetry/store";
 import { startTelemetryUploader, stopTelemetryForShutdown } from "@/lib/telemetry/uploader";
@@ -28,15 +27,6 @@ export function registerNodeInstrumentation(): void {
   // configured. Without it the built-in five minutes aborts a provider stream
   // that stays quiet for longer, which a CLI session tolerates.
   configureHttpDispatcher(readHttpIdleTimeoutMs());
-
-
-  // The relay connection (Settings › Remote relay) must also come up without a page:
-  // a phone reaches this computer through it.
-  if (process.env.PI_WEB_DISABLE_RELAY !== "1") {
-    void restartRelayFromConfig().catch((error) => {
-      console.error("[relay] could not start:", error instanceof Error ? error.message : error);
-    });
-  }
 
   // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits
   // for every connection to end, without a timeout. SSE streams only end when

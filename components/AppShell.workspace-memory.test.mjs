@@ -8,8 +8,7 @@ import { createJiti } from "jiti";
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const draftStore = await jiti.import("@/lib/draft-store");
-const { isCloudProjectHint: isCloudWorkspaceHint } = await jiti.import("@/lib/cloud-workspace-hint");
-const { remoteWorkspaceKey } = await jiti.import("./remote-workspaces.ts");
+const { isLocalSession, isLocalWorkspaceSelection, isRemoteProjectRoot } = await jiti.import("./local-session-catalog.ts");
 
 function callbackBody(name, nextName) {
   const start = source.indexOf(`const ${name} = useCallback`);
@@ -25,7 +24,6 @@ test("explicit context changes invalidate a pending workspace restore", () => {
     ["handleCwdChange", "handleSelectSession"],
     ["handleSelectSession", "handleNewSession"],
     ["handleNewSession", "hydrateSelectedSession"],
-    ["handleNewRemoteSession", "handleInitialRemoteTargetChange"],
     ["handleSessionCreated", "handleAgentEnd"],
     ["handleSessionForked", "handleInitialRestoreDone"],
     ["handleSessionDeleted", "handleOpenFile"],
@@ -34,6 +32,21 @@ test("explicit context changes invalidate a pending workspace restore", () => {
   for (const [name, nextName] of callbacks) {
     assert.match(callbackBody(name, nextName), /invalidateWorkspaceRestore\(\);/);
   }
+});
+
+test("desktop reads saved workspace only when its session and cwd are local", () => {
+  const setup = source.slice(source.indexOf("  const [persistedWorkspace]"), source.indexOf("  const [initialNavigation,"));
+  const cwd = "D:/projects/local";
+  const local = { sessionId: "local", cwd, fileTabs: [{ filePath: `${cwd}/README.md` }] };
+  const workerId = "worker.6ba7b810-9dad-41d1-80b4-00c04fd430c8.00000000-0000-4000-8000-000000000001";
+  const read = (saved) => vm.runInNewContext(stripTypeScriptTypes(`${setup}\npersistedWorkspace`), {
+    desktopMode: true, getPrefJson: () => saved, APP_PREF_KEYS: { workspace: "workspace" },
+    useState: (init) => [init()], isLocalWorkspaceSelection,
+  });
+  assert.equal(read(local), local);
+  assert.equal(read({ ...local, sessionId: workerId }), null);
+  assert.equal(read({ ...local, cwd: "D:/agent/cloud-workspaces/0123456789abcdef" }), null);
+  assert.equal(read({ ...local, cwd: "D:/agent/pi-web/cloud/6ba7b810-9dad-41d1-80b4-00c04fd430c8/repos/owner/repo" }), null);
 });
 
 test("all active-session transitions share one persistence effect", () => {
@@ -63,8 +76,7 @@ test("New restores the draft after session navigation and workspace auto-restore
     callbackBody("restoreWorkspaceContext", "handleCwdChange"),
     callbackBody("handleCwdChange", "handleSelectSession"),
     callbackBody("handleSelectSession", "handleNewSession"),
-    callbackBody("handleNewSession", "handleNewRemoteSession"),
-    callbackBody("handleNewRemoteSession", "handleInitialRemoteTargetChange"),
+    callbackBody("handleNewSession", "handleProjectsChange"),
   ].join("\n");
   const parkedKeyHelper = source.slice(source.indexOf("function parkedNewSessionDraftKey"), source.indexOf("export function AppShell"));
   const hookSource = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
@@ -77,8 +89,9 @@ test("New restores the draft after session navigation and workspace auto-restore
       const session = { id: "remembered", cwd: rememberedCwd, projectKey: cwd };
       const response = Promise.withResolvers();
       const context = vm.createContext({
-        isCloudWorkspaceHint,
-        remoteWorkspaceKey,
+        isRemoteProjectRoot,
+        isLocalSession,
+        isLocalWorkspaceSelection,
         ...draftStore,
         crypto: globalThis.crypto,
         queueMicrotask,
@@ -120,7 +133,6 @@ test("New restores the draft after session navigation and workspace auto-restore
         chatWorkspaceCwd: null,
         newSessionCwd: cwd,
         newSessionDraftId: "initial",
-        remoteDraft: null,
         newSessionWorkspaceKind: "project",
         selectedSession: null,
         sessionCatalog: [],
@@ -134,7 +146,7 @@ test("New restores the draft after session navigation and workspace auto-restore
         };
       }
       vm.runInContext(stripTypeScriptTypes(`${parkedKeyHelper}\n${callbacks}
-        globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession, handleNewRemoteSession };
+        globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession };
       `), context);
       // Run the actual hook cleanup with the outgoing mount's captured draft key.
       const makeCleanup = vm.runInContext(stripTypeScriptTypes(`((isNew, newSessionDraftKey, keepNewDraft = false) => {
@@ -160,9 +172,9 @@ test("New restores the draft after session navigation and workspace auto-restore
           cleanup();
           mountedKey = context.sessionKey;
           const activeCwd = context.newSessionCwd ?? context.activeCwd;
-          const key = context.remoteDraft?.key ?? (context.selectedSession ? null : `new:${context.newSessionDraftId}:${activeCwd}`);
+          const key = context.selectedSession ? null : `new:${context.newSessionDraftId}:${activeCwd}`;
           context.activeNewSessionDraftKeyRef.current = key;
-          cleanup = context.remoteDraft ? () => {} : makeCleanup(!context.selectedSession, key);
+          cleanup = makeCleanup(!context.selectedSession, key);
         }
         await new Promise((resolve) => setImmediate(resolve));
       }
@@ -197,20 +209,14 @@ test("New restores the draft after session navigation and workspace auto-restore
       await commit();
       assert.deepEqual(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), draft);
 
-      const remoteTarget = { server: { id: "usb", name: "Linux", enabled: true }, repo: "example/remote", branch: "" };
-      context.navigate.handleNewRemoteSession(remoteTarget);
+      const draftBeforeRestore = context.activeNewSessionDraftKeyRef.current;
+      const remoteCwd = "D:/agent/cloud-workspaces/0123456789abcdef";
+      context.navigate.handleCwdChange(remoteCwd, remoteCwd, remoteCwd);
+      context.navigate.handleSelectSession({ ...session, cwd: remoteCwd }, true);
       await commit();
-      const remoteKey = context.activeNewSessionDraftKeyRef.current;
-      assert.match(remoteKey, /^remote:/);
-      assert.equal(context.remoteDraft.target, remoteTarget);
-      assert.equal(context.newSessionCwd, null);
-      context.navigate.handleCwdChange(cwd, cwd, cwd);
-      context.navigate.handleSelectSession(session, true);
-      assert.equal(context.selectedSession, null, "a sidebar restore cannot take over the remote draft");
-      assert.equal(context.activeNewSessionDraftKeyRef.current, remoteKey);
-      context.navigate.handleNewSession("back-from-remote", cwd);
-      await commit();
-      assert.equal(context.remoteDraft, null);
+      assert.equal(context.selectedSession, null, "an old cloud session cannot replace the local draft");
+      assert.equal(context.activeCwd, cwd);
+      assert.equal(context.activeNewSessionDraftKeyRef.current, draftBeforeRestore);
       assert.deepEqual(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), draft);
       draftStore.clearDraft(context.activeNewSessionDraftKeyRef.current);
     });

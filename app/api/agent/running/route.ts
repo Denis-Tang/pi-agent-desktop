@@ -1,4 +1,3 @@
-import { pollWorkers, runningIds } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { getSessionListVersion } from "@/lib/session-reader";
 import {
@@ -16,13 +15,11 @@ export const dynamic = "force-dynamic";
 // archive changed elsewhere; it costs one stat while the file is unchanged.
 // subagentsActiveSessionIds: sessions whose subagents can still start a run
 // there, so the sidebar announces their completion only after the last one.
-// Next's route type check requires a non-optional Request; tests may still call GET() bare.
-export async function GET(req: Request) {
-  pollWorkers(req);
+export async function GET() {
   return NextResponse.json(
     {
       sessionListVersion: getSessionListVersion(),
-      runningSessionIds: runningIds(req, getRunningRpcSessionIds()),
+      runningSessionIds: getRunningRpcSessionIds(),
       awaitingInputSessionIds: getAwaitingInputRpcSessionIds(),
       completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
       subagentsActiveSessionIds: getSessionIdsWithUnsettledSubagentRuns(),

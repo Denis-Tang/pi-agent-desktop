@@ -2,18 +2,14 @@
 
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { parseWorkerSessionId } from "@/lib/worker-chat";
-import { WorkerProjectSessions } from "./WorkerTaskPanel";
-import type { WorkerSection } from "./WorkerSessionBar";
-import { isCloudProjectHint as isCloudWorkspaceHint } from "@/lib/cloud-workspace-hint";
+import { isLocalSession, isLocalWorkspaceSelection, isRemoteProjectRoot } from "./local-session-catalog";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useNativeAppMenu } from "@/hooks/useNativeAppMenu";
 import { selectProjectDirectoryNative } from "./ProjectPicker";
 import { SessionSidebar } from "./SessionSidebar";
-import type { OpenComposerGitPage, RemoteTarget } from "./ComposerWorkLocation";
-import { remoteWorkspaceKey } from "./remote-workspaces";
+import type { OpenComposerGitPage } from "./ComposerWorkLocation";
 import { ChatWindow } from "./ChatWindow";
 import { AppNoticeShelf } from "./AppNoticeShelf";
 import { AtelierIcon } from "./AtelierIcon";
@@ -156,18 +152,20 @@ function parkedNewSessionDraftKey(cwd: string): string {
   return `parked-new:${cwd}`;
 }
 
-function parkedRemoteDraftKey({ server, repo }: RemoteTarget): string {
-  return `parked-remote:${remoteWorkspaceKey({ serverId: server.id, repo })}`;
-}
-
 export function AppShell() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [desktopMode] = useState(() => isTauriDesktop());
-  const [persistedWorkspace] = useState(() => (
-    desktopMode ? getPrefJson<PersistedWorkspace>(APP_PREF_KEYS.workspace) : null
-  ));
-  const [initialNavigation, setInitialNavigation] = useState(() => resolveInitialNavigation(searchParams, persistedWorkspace));
+  const [persistedWorkspace] = useState(() => {
+    const saved = desktopMode ? getPrefJson<PersistedWorkspace>(APP_PREF_KEYS.workspace) : null;
+    // Do not give remote workspaces to navigation or to the saved file-tab restore.
+    return saved && isLocalWorkspaceSelection(saved.sessionId, saved.cwd) ? saved : null;
+  });
+  const [initialNavigation, setInitialNavigation] = useState(() => {
+    const next = resolveInitialNavigation(searchParams, persistedWorkspace);
+    return isLocalWorkspaceSelection(next.sessionId, next.requestedCwd)
+      ? next : { ...next, sessionId: null, requestedCwd: null };
+  });
   // Subscribed for its side effects only: this hook installs the shared theme
   // store's listener for the app's lifetime, so an "auto" preference keeps
   // following OS scheme changes and the resolved palette keeps being mirrored
@@ -265,7 +263,6 @@ export function AppShell() {
     setSelectedSession((current) => {
       if (!current) return current;
       const refreshed = sessions.find((session) => session.id === current.id);
-      if (refreshed?.worker) return refreshed;
       return refreshed ? mergeCatalogRow(current, refreshed) : current;
     });
   }, []);
@@ -290,7 +287,6 @@ export function AppShell() {
   // The temporary id distinguishes consecutive fresh composers in one cwd.
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
   const [newSessionDraftId, setNewSessionDraftId] = useState("initial");
-  const [remoteDraft, setRemoteDraft] = useState<{ key: string; target: RemoteTarget } | null>(null);
   const activeNewSessionDraftKeyRef = useRef<string | null>(null);
   const [initialCwdStatus, setInitialCwdStatus] = useState<"idle" | "validating" | "ready" | "error">(
     () => initialNavigation.requestedCwd ? "validating" : "idle",
@@ -762,10 +758,7 @@ export function AppShell() {
   const isChatWorkspaceActive = activeWorkspaceKind === "chat";
   // Project-scoped chrome (trust, pickers, file tree, window title) must never
   // receive the hidden chat workspace path.
-  const isWorker = selectedSession?.source === "worker" || !!parseWorkerSessionId(selectedSession?.id);
-  const [workerSection, setWorkerSection] = useState<WorkerSection>("changes");
-  const [workerSlot, setWorkerSlot] = useState<HTMLDivElement | null>(null);
-  const isRemoteTask = Boolean(remoteDraft) || isWorker || isCloudWorkspaceHint(selectedSession?.cwd ?? activeCwd);
+  const isRemoteTask = isRemoteProjectRoot(selectedSession?.cwd ?? activeCwd);
   const terminalsAllowed = !isChatWorkspaceActive && !isRemoteTask;
 
   // Files unmount when inactive; workspace terminals stay mounted until closed.
@@ -989,7 +982,7 @@ export function AppShell() {
   // server HTML (sidebar "select project" vs ""). Restore after mount instead.
   useLayoutEffect(() => {
     const next = withTabOpen(initialNavigation, getTabOpen());
-    if (next === initialNavigation) return;
+    if (next === initialNavigation || !isLocalWorkspaceSelection(next.sessionId, next.requestedCwd)) return;
     setInitialNavigation(next);
     if (next.sessionId) setInitialSessionRestored(false);
   }, [initialNavigation]);
@@ -1042,7 +1035,7 @@ export function AppShell() {
           error?: string;
           workspaceKind?: SessionWorkspaceKind;
         };
-        if (!response.ok || !data.cwd) {
+        if (!response.ok || !data.cwd || isRemoteProjectRoot(data.cwd)) {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
 
@@ -1078,7 +1071,7 @@ export function AppShell() {
   const restoreWorkspaceContext = useCallback((projectKey: string, cwd: string) => {
     const token = ++workspaceRestoreTokenRef.current;
     const lastOpenSessionId = getLastOpenSession(projectKey);
-    if (!lastOpenSessionId) return;
+    if (!lastOpenSessionId || !isLocalWorkspaceSelection(lastOpenSessionId)) return;
     const adopt = (d: { sessions: SessionInfo[] } | null) => {
       if (token !== workspaceRestoreTokenRef.current) return; // stale switch
       const s = d?.sessions.find((x) => x.id === lastOpenSessionId);
@@ -1089,6 +1082,7 @@ export function AppShell() {
         if (d) clearLastOpen(projectKey);
         return;
       }
+      if (!isLocalSession(s)) return;
       if (workspaceKeyOf(s) !== projectKey) {
         // Defensive: the remembered session drifted out of this workspace.
         clearLastOpen(projectKey);
@@ -1135,12 +1129,10 @@ export function AppShell() {
     projectKey?: string | null,
     workspaceKind?: SessionWorkspaceKind,
   ) => {
+    if (isRemoteProjectRoot(cwd) || isRemoteProjectRoot(projectRoot)) return;
     invalidateWorkspaceRestore();
     const currentFreshCwd = newSessionCwd ?? activeCwd;
     setActiveCwd(cwd);
-    // An initial/sidebar refresh can still publish the last local folder while
-    // the standalone remote draft is open. It must not replace that draft.
-    if (remoteDraft || isCloudWorkspaceHint(cwd)) return;
     if (workspaceKind) setNewSessionWorkspaceKind(workspaceKind);
     // Skip if cwd is null (initial mount).
     if (!cwd) return;
@@ -1225,10 +1217,10 @@ export function AppShell() {
     if (!pageOpenRef.current) {
       router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
     }
-  }, [activeCwd, activeFileTabId, invalidateWorkspaceRestore, newSessionCwd, remoteDraft, router, selectedSession, restoreWorkspaceContext]);
+  }, [activeCwd, activeFileTabId, invalidateWorkspaceRestore, newSessionCwd, router, selectedSession, restoreWorkspaceContext]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number) => {
-    if (isRestore && remoteDraft) return;
+    if (!isLocalSession(session)) return;
     // Picking a session means leaving Scheduled / Artifacts; a cold-start restore must not.
     if (!isRestore) setWorkspaceView(null);
     setNewSessionWorkspaceKind(
@@ -1239,10 +1231,7 @@ export function AppShell() {
     invalidateWorkspaceRestore();
     const activeDraftKey = activeNewSessionDraftKeyRef.current;
     const activeDraftCwd = newSessionCwd ?? (selectedSession === null ? activeCwd : null);
-    if (remoteDraft) {
-      if (activeDraftKey) rekeyDraft(activeDraftKey, parkedRemoteDraftKey(remoteDraft.target));
-      setRemoteDraft(null);
-    } else if (activeDraftKey && activeDraftCwd) {
+    if (activeDraftKey && activeDraftCwd) {
       rekeyDraft(activeDraftKey, parkedNewSessionDraftKey(activeDraftCwd));
     }
     activeNewSessionDraftKeyRef.current = null;
@@ -1304,7 +1293,7 @@ export function AppShell() {
     } else if (!isRestore || new URLSearchParams(window.location.search).get("session") !== session.id) {
       router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
     }
-  }, [activeCwd, activeFileTabId, chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, remoteDraft, selectedSession]);
+  }, [activeCwd, activeFileTabId, chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, selectedSession]);
 
   const handleNewSession = useCallback((
     sessionId: string,
@@ -1312,11 +1301,7 @@ export function AppShell() {
     workspaceKind?: SessionWorkspaceKind,
   ) => {
     // A cloud session's cwd is a local bookkeeping directory, not a project.
-    if (isCloudWorkspaceHint(cwd)) return;
-    if (remoteDraft) {
-      rekeyDraft(remoteDraft.key, parkedRemoteDraftKey(remoteDraft.target));
-      setRemoteDraft(null);
-    }
+    if (isRemoteProjectRoot(cwd)) return;
     const resolvedWorkspaceKind = workspaceKind
       ?? (chatWorkspaceCwd && cwd === chatWorkspaceCwd ? "chat" : newSessionWorkspaceKind);
     setWorkspaceView(null);
@@ -1355,58 +1340,7 @@ export function AppShell() {
     }
     if (isMobile) setSidebarOpen(false);
     router.replace(`?cwd=${encodeURIComponent(cwd)}`, { scroll: false });
-  }, [chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionWorkspaceKind, remoteDraft]);
-
-  const handleNewRemoteSession = useCallback((target: RemoteTarget) => {
-    const previousKey = activeNewSessionDraftKeyRef.current;
-    const previousCwd = newSessionCwd ?? activeCwd;
-    if (remoteDraft && previousKey) rekeyDraft(previousKey, parkedRemoteDraftKey(remoteDraft.target));
-    else if (previousKey && previousCwd && !isCloudWorkspaceHint(previousCwd)) {
-      rekeyDraft(previousKey, parkedNewSessionDraftKey(previousCwd));
-    }
-    if (selectedSession) clearTabOpenSession(selectedSession.id);
-    const key = `remote:${crypto.randomUUID()}`;
-    rekeyDraft(parkedRemoteDraftKey(target), key);
-    activeNewSessionDraftKeyRef.current = key;
-    invalidateWorkspaceRestore();
-    setWorkspaceView(null);
-    setSelectedSession(null);
-    setNewSessionCwd(null);
-    setNewSessionWorkspaceKind("project");
-    setRemoteDraft({ key, target });
-    setSessionKey((value) => value + 1);
-    setSearchTarget(null);
-    setBranchTree([]);
-    setBranchActiveLeafId(null);
-    setBranchSwitchLocked(false);
-    branchLeafChangeFnRef.current = null;
-    setSystemPrompt(null);
-    setSystemTools(null);
-    setSystemInfoLoading(false);
-    setSessionStats(null);
-    setContextUsage(null);
-    setActiveTopPanel(null);
-    setTopMoreOpen(false);
-    setInitialSessionRestored(true);
-    if (isMobile) setSidebarOpen(false);
-    router.replace(window.location.pathname, { scroll: false });
-  }, [activeCwd, invalidateWorkspaceRestore, isMobile, newSessionCwd, remoteDraft, router, selectedSession]);
-
-  const handleInitialRemoteTargetChange = useCallback((target: RemoteTarget | null) => {
-    if (!remoteDraft) return;
-    if (target) { setRemoteDraft({ key: remoteDraft.key, target }); return; }
-    // Local is an explicit choice. Use a known local root or the server-owned
-    // Chat root; the Worker's bookkeeping directory is never a local fallback.
-    const cwd = activeCwd && !isCloudWorkspaceHint(activeCwd) ? activeCwd : availableProjectRoots[0] ?? chatWorkspaceCwd;
-    if (cwd) {
-      const id = crypto.randomUUID();
-      handleNewSession(id, cwd, cwd === chatWorkspaceCwd ? "chat" : "project");
-      rekeyDraft(parkedRemoteDraftKey(remoteDraft.target), `new:${id}:${cwd}`);
-    } else {
-      rekeyDraft(remoteDraft.key, parkedRemoteDraftKey(remoteDraft.target));
-      setRemoteDraft(null);
-    }
-  }, [activeCwd, availableProjectRoots, chatWorkspaceCwd, handleNewSession, remoteDraft]);
+  }, [chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionWorkspaceKind]);
 
   const handleProjectsChange = useCallback((projectRoots: string[]) => {
     setAvailableProjectRoots((previous) => (
@@ -1569,6 +1503,7 @@ export function AppShell() {
   }, []);
 
   const handleOpenSession = useCallback(async (sessionId: string, entryId?: string) => {
+    if (!isLocalWorkspaceSelection(sessionId)) return;
     // Prefer the catalogue the sidebar already delivered: selecting from it
     // avoids a full detail round trip just to obtain the SessionInfo.
     const catalogued = sessionCatalog.find((s) => s.id === sessionId);
@@ -2113,15 +2048,15 @@ export function AppShell() {
   }, [selectedSession]);
 
   // Show chat area if a session is selected, or if we have a cwd to start a new session in
-  const effectiveNewSessionCwd = remoteDraft ? null : newSessionCwd
-    ?? (selectedSession === null && activeCwd && !isCloudWorkspaceHint(activeCwd) ? activeCwd : null);
-  const newSessionDraftKey = remoteDraft?.key ?? (selectedSession === null && effectiveNewSessionCwd
+  const effectiveNewSessionCwd = newSessionCwd
+    ?? (selectedSession === null && activeCwd && !isRemoteProjectRoot(activeCwd) ? activeCwd : null);
+  const newSessionDraftKey = selectedSession === null && effectiveNewSessionCwd
     ? `new:${newSessionDraftId}:${effectiveNewSessionCwd}`
-    : null);
+    : null;
   useLayoutEffect(() => {
     activeNewSessionDraftKeyRef.current = newSessionDraftKey;
   }, [newSessionDraftKey]);
-  const showChat = selectedSession !== null || effectiveNewSessionCwd !== null || remoteDraft !== null;
+  const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
   const projectTrustCwd = isChatWorkspaceActive || isRemoteTask
     ? null
     : selectedSession?.cwd ?? effectiveNewSessionCwd;
@@ -2256,7 +2191,7 @@ export function AppShell() {
       : showChat
         ? translate(isChatWorkspaceActive ? "sidebar.newChatTitle" : "appshell.newTask")
         : PRODUCT_NAME;
-  const topBarSubtitle = pageOpen || isWorker
+  const topBarSubtitle = pageOpen
     ? ""
     : isChatWorkspaceActive
       ? translate("workspace.chatTitle")
@@ -2298,11 +2233,8 @@ export function AppShell() {
     <>
       <SessionSidebar
         selectedSessionId={selectedSession?.id ?? null}
-        transientWorker={selectedSession?.worker && selectedSession.transient ? selectedSession : undefined}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
-        onNewRemoteSession={handleNewRemoteSession}
-        initialRemoteTarget={remoteDraft?.target}
         initialSessionId={initialSessionId}
         skipInitialProjectSelection={initialNavigation.requestedCwd !== null}
         onInitialRestoreDone={handleInitialRestoreDone}
@@ -2414,12 +2346,7 @@ export function AppShell() {
   };
 
   return (
-    <WorkerProjectSessions current={selectedSession?.worker} sessions={sessionCatalog}
-      onCreated={session => {
-        setRefreshKey(k => k + 1);
-        handleSelectSession(session);
-        hydrateSelectedSession(session.id);
-      }}>
+    <>
     <style>{`
       @keyframes session-info-pop {
         from {
@@ -2623,7 +2550,7 @@ export function AppShell() {
               {!isMobile && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{translate("trust.resourcesNotLoaded")}</span>}
             </button>
           )}
-          {showChat && !pageOpen && !isWorker && (
+          {showChat && !pageOpen && (
             <div className="app-topbar-actions" style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
               {/* Branches opens from the More menu; this instance only hosts its dropdown. */}
               {!isChatWorkspaceActive && sessionHasBranches && (
@@ -3199,32 +3126,17 @@ export function AppShell() {
               sessionRunning={Boolean(selectedSession && runningSessionIds.has(selectedSession.id))}
               newSessionCwd={effectiveNewSessionCwd}
               newSessionDraftKey={newSessionDraftKey}
-              initialRemoteTarget={remoteDraft?.target}
-              onInitialRemoteTargetChange={handleInitialRemoteTargetChange}
               onAgentEnd={handleAgentEnd}
               onSessionEnded={handleSessionEnded}
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
-              onWorkerSessionCreated={(session) => {
-                setRefreshKey(k => k + 1);
-                if (newSessionDraftKey && activeNewSessionDraftKeyRef.current !== newSessionDraftKey) return;
-                const project = sessionCatalog.find(row => row.worker && row.worker.serverId === session.worker?.serverId
-                  && row.worker.repo === session.worker.repo);
-                handleSelectSession(project ? { ...session, cwd: project.cwd } : session);
-                hydrateSelectedSession(session.id);
-              }}
-              workerPanel={rightPanelOpen && workerSlot ? { slot: workerSlot, section: workerSection } : undefined}
-              onWorkerPanelOpen={section => {
-                setWorkerSection(section);
-                setRightPanelOpen(true);
-              }}
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               workspaceUnavailable={unavailableWorkspace}
               onRecheckWorkspace={recheckWorkspace}
               chatInputRef={chatInputRef}
               conversationNavigatorEnabled={!rightPanelOpen}
-              onBranchDataChange={isChatWorkspaceActive || isWorker ? undefined : handleBranchDataChange}
+              onBranchDataChange={isChatWorkspaceActive ? undefined : handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
               onSystemToolsChange={handleSystemToolsChange}
               onSystemInfoLoaderChange={handleSystemInfoLoaderChange}
@@ -3490,14 +3402,14 @@ export function AppShell() {
           {...desktopChrome.dragRegionProps}
         >
           <div className="file-tab-bar-slot">
-            {isWorker ? <span className="worker-panel-title">{translate(`worker.${workerSection}`)}</span> : <TabBar
+            <TabBar
               tabs={panelTabs}
               activeTabId={activeFileTabId ?? ""}
               onSelectTab={setActiveFileTabId}
               onCloseTab={handleCloseFileTab}
               onNewTerminal={visibleProjectCwd ? () => handleOpenTerminal(visibleProjectCwd) : undefined}
               onReorderTab={handleReorderTab}
-            />}
+            />
           </div>
           {workbenchCwd && (
             <button
@@ -3541,7 +3453,6 @@ export function AppShell() {
 
         {/* Only the active viewer is mounted. Lightweight per-tab state is restored on activation. */}
         <div ref={panelBodyRef} className="right-panel-body" style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
-        {isWorker ? <div className="worker-panel-slot" ref={setWorkerSlot} /> :
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
           {activeSideTab ? (
             <div className="session-chat-panel" key={activeSideTab.sessionId}>
@@ -3612,7 +3523,7 @@ export function AppShell() {
             </div>
           ) : null}
           <div ref={setPanelTerminalSlot} className="terminal-slot" hidden={!panelTerminalActive} />
-        </div>}
+        </div>
       
         {/* Explorer column — always-on project file tree */}
           {workbenchCwd && fileTreeShown && (
@@ -3752,6 +3663,6 @@ export function AppShell() {
       );
     })}
     </div>
-    </WorkerProjectSessions>
+    </>
   );
 }

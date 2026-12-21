@@ -1,6 +1,6 @@
 import { parseWorkerSessionId } from "@/lib/worker-chat";
 import { isWorkerCloudPath } from "@/lib/cloud-cwd";
-import { readWorker, rejectWorker, workerConflict, workerFailure } from "@/lib/worker-session-dispatch";
+import { rejectWorker, workerConflict } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
@@ -39,8 +39,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const worker = await readWorker(req, id);
-  if (worker instanceof Response) return worker;
+  const denied = rejectWorker(req, id);
+  if (denied) return denied;
   const perf = startServerPerf("GET /api/sessions/[id]");
   try {
     perf?.span("resolve");
@@ -52,19 +52,19 @@ export async function GET(
     // stays stale. Only probe on ?force=1 (session mount / page refresh): two
     // processes writing one JSONL is unsupported, so post-turn reads must not
     // scan disk. Eviction is idle-only; mid-run the wrapper owns the write path.
-    let liveWrapper = worker ? undefined : getLiveRpcSession(id);
+    let liveWrapper = getLiveRpcSession(id);
     let wrapperRebuilt = false;
     if (force && liveWrapper?.evictIfDiskAhead()) {
       wrapperRebuilt = true;
       liveWrapper = undefined;
     }
     const liveRpc = liveWrapper;
-    const resolvedPath = worker || liveRpc ? null : await resolveSessionPath(id);
-    if (!worker && !liveRpc && !resolvedPath) {
+    const resolvedPath = liveRpc ? null : await resolveSessionPath(id);
+    if (!liveRpc && !resolvedPath) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    const sm = worker?.sm ?? liveRpc?.inner.sessionManager ?? openSessionManager(resolvedPath!);
+    const sm = liveRpc?.inner.sessionManager ?? openSessionManager(resolvedPath!);
     perf?.span("open");
     const filePath = liveRpc?.sessionFile || sm.getSessionFile() || resolvedPath || "";
     const entries = sm.getEntries();
@@ -94,14 +94,6 @@ export async function GET(
     // keep monotonic token/cost counters across compaction and page reloads.
     const stats = computeSessionStats(entries as unknown as SessionEntry[]);
     perf?.span("stats");
-    if (worker) {
-      const info = { ...worker.info, messageCount: stats.totalMessages };
-      return jsonResponse(req, {
-        sessionId: id, filePath: info.path, info, worker: info.worker, offline: worker.offline,
-        leafId, tree, ...(summaryTree ? { treeFormat: "summary" } : {}),
-        snapshotRevision: null, context, stats, totalActiveMs,
-      });
-    }
     // Opaque freshness token for the session view cache. Derived from the
     // disk fingerprint and the actual read source; null tells the client the
     // snapshot is unstable and must not be cached as fresh.
@@ -185,7 +177,6 @@ export async function GET(
       },
     );
   } catch (error) {
-    if (worker) return workerFailure();
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }

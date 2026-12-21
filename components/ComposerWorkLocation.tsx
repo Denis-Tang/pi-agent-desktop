@@ -8,7 +8,7 @@ import { isImeComposing } from "@/lib/ime";
 import { getProjectDisplayName } from "@/lib/project-display";
 import { workerWorkspaceKind } from "@/lib/worker-projects";
 import { AtelierIcon } from "./AtelierIcon";
-import { LocalBranchChoices, RemoteBranchChoices, WorkLocationChoices, WorkProjectChoices } from "./ComposerWorkLocationChoices";
+import { LocalBranchChoices, LocalProjectChoices, RemoteBranchChoices, WorkLocationChoices, WorkProjectChoices } from "./ComposerWorkLocationChoices";
 import { useWorkLocationText } from "./ComposerWorkLocationText";
 import { getCloudJSON, rememberRemoteProject } from "./composer-cloud-projects";
 import { useRemoteWorkspaces } from "./remote-workspaces";
@@ -162,7 +162,7 @@ export interface ComposerGitPage {
 }
 export type OpenComposerGitPage = (page: ComposerGitPage, cwd: string) => (() => void) | undefined;
 
-export interface CloudLocationPicker {
+export interface LocalLocationPicker {
   cwd: string;
   projects: string[];
   changeProject?: (path: string) => void;
@@ -171,10 +171,27 @@ export interface CloudLocationPicker {
   selectNoProject?: () => void;
   branch?: string | null;
   openBranches?: OpenComposerGitPage;
+}
+
+export interface CloudLocationPicker extends LocalLocationPicker {
   catalog: CloudServerCatalog | null | undefined;
   openCatalog: () => void;
   choose: (target: RemoteTarget | null) => void;
   manageServers: () => void;
+}
+
+export function ComposerLocalLocation(picker: LocalLocationPicker) {
+  const { t } = useI18n();
+  const project = picker.noProject ? t("chat.locationNoProject") : getProjectDisplayName(picker.cwd, picker.projects);
+  return <>
+    <ComposerLocationMenu label={t("workspace.project")} icon="folder" value={project}>
+      {(close) => <LocalProjectChoices picker={picker} close={close} />}
+    </ComposerLocationMenu>
+    {!picker.noProject && <ComposerLocationMenu label={t("chat.workLocationBranch")} icon="branch"
+      value={picker.branch || t("chat.workLocationBranch")} disabled={!picker.openBranches}>
+      {(close) => <LocalBranchChoices picker={picker} close={close} />}
+    </ComposerLocationMenu>}
+  </>;
 }
 
 export function ComposerWorkLocation({ selected, disabled, ...picker }: CloudLocationPicker & { selected: RemoteTarget | null; disabled?: boolean }) {

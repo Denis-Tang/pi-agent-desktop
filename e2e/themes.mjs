@@ -15,8 +15,10 @@ function parseColor(value) {
   const text = value.trim();
   if (text === "transparent") return [0, 0, 0, 0];
   if (text.startsWith("#")) {
-    const digits = text.length === 4 ? [...text.slice(1)].map((digit) => digit + digit).join("") : text.slice(1);
-    return [...digits.match(/../g).map((part) => parseInt(part, 16)), 1];
+    // Next may serialize rgba() as #RRGGBBAA. Alpha is a fraction, not a byte.
+    const digits = text.length <= 5 ? [...text.slice(1)].map((digit) => digit + digit).join("") : text.slice(1);
+    const [r, g, b, alpha = 255] = digits.match(/../g).map((part) => parseInt(part, 16));
+    return [r, g, b, alpha / 255];
   }
   const match = text.match(/^rgba?\(([^)]+)\)$/);
   assert.ok(match, `Unsupported color token: ${value}`);

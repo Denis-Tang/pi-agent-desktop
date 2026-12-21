@@ -29,7 +29,6 @@ const nextConfig: NextConfig = {
     ? { output: "standalone" as const, distDir: ".next-desktop" }
     : {}),
   outputFileTracingRoot: configDir,
-  outputFileTracingIncludes: { "/api/cloud/worker": ["./worker/*.mjs", "./worker/package*.json"] },
   // Keep build output and this checkout's tool configuration out of the
   // standalone trace. `lib/branding.ts` imports a JSON file from `src-tauri/`, so
   // the tracer walks that directory, and `tauri build` copies

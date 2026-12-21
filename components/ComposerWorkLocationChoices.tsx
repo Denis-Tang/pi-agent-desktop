@@ -9,10 +9,10 @@ import { getProjectDisplayName } from "@/lib/project-display";
 import { workerWorkspaceKind as remoteWorkspaceKind } from "@/lib/worker-projects";
 import { AtelierIcon } from "./AtelierIcon";
 import {
-  bindRemoteProject, cachedGithubPage, getGithubPage, localProjectKey, newScratchRepo, readCloudProjectChoices,
+  cachedGithubPage, getGithubPage, localProjectKey, newScratchRepo, readCloudProjectChoices,
   rememberRemoteProject, type GithubPage,
 } from "./composer-cloud-projects";
-import type { CloudLocationPicker, ComposerGitPage, RemoteTarget } from "./ComposerWorkLocation";
+import type { CloudLocationPicker, ComposerGitPage, LocalLocationPicker, RemoteTarget } from "./ComposerWorkLocation";
 import { useWorkLocationText } from "./ComposerWorkLocationText";
 import { requestRemoteWorkspace, saveRemoteWorkspace, type RemoteWorkspace } from "./remote-workspaces";
 
@@ -307,17 +307,11 @@ function RemoteProjectChoices({ picker, target, workspaces, close }: {
   </div>;
 }
 
-function LocalProjectChoices({ picker, close }: { picker: CloudLocationPicker; close: () => void }) {
+export function LocalProjectChoices({ picker, close }: { picker: LocalLocationPicker; close: () => void }) {
   const { t } = useI18n();
   const tr = useWorkLocationText();
-  const [choices, setChoices] = useState(readCloudProjectChoices);
-  const [submenu, setSubmenu] = useState<SubmenuAnchor | null>(null);
-  const submenuId = useId();
   const projectKey = localProjectKey(picker.cwd);
-  const registered = !picker.noProject && picker.projects.some((path) => localProjectKey(path) === projectKey);
-  const bound = registered ? new Map(choices.bindings).get(projectKey) : undefined;
   const paths = picker.noProject ? picker.projects.filter((path) => localProjectKey(path) !== projectKey) : [picker.cwd, ...picker.projects];
-  const bindLabel = t(bound ? "chat.cloudChangeBinding" : "chat.cloudBindRepo");
   return <div className="workspace-pane">
     {[...new Map(paths.map((path) => [localProjectKey(path), path]))].map(([key, path]) => {
       const current = !picker.noProject && key === projectKey;
@@ -325,24 +319,11 @@ function LocalProjectChoices({ picker, close }: { picker: CloudLocationPicker; c
         aria-checked={current} disabled={!current && !picker.changeProject} title={path} onClick={() => {
           close(); if (!current) picker.changeProject?.(path);
         }}><WorkLocationIcon kind="folder" active={current} /><span className="app-menu-copy">{getProjectDisplayName(path, picker.projects)}</span>
-        {current && bound && <small title={bound}>{t("chat.cloudBoundRepo")}</small>}
       </button>;
     })}
     {picker.selectProject && <button type="button" className="app-menu-option" role="menuitem" onClick={() => { close(); picker.selectProject?.(); }}>
       <WorkLocationIcon kind="folder" /><span className="app-menu-copy">{tr("openFolder")}</span>
     </button>}
-    {registered && <>
-      <div className="composer-location-separator" role="separator" />
-      <button type="button" role="menuitem" className="app-menu-option" aria-haspopup="menu"
-        aria-expanded={Boolean(submenu)} aria-controls={submenu ? submenuId : undefined} onKeyDown={openWithArrow}
-        onClick={(event) => setSubmenu(submenu ? null : submenuAnchor(event.currentTarget))}>
-        <WorkLocationIcon kind="cloud" /><span className="app-menu-copy">{bindLabel}</span><AtelierIcon kind="right" size={12} />
-      </button>
-      {bound && <button type="button" role="menuitem" className="app-menu-option"
-        onClick={() => setChoices(bindRemoteProject(projectKey, null))}>{t("chat.cloudUnbindRepo")}</button>}
-      {submenu && <GithubRepoSubmenu id={submenuId} anchor={submenu} label={bindLabel} back={() => setSubmenu(null)}
-        close={close} active={bound} select={(repo) => { bindRemoteProject(projectKey, repo); close(); }} />}
-    </>}
     {(picker.selectNoProject || picker.noProject) && <>
       <div className="composer-location-separator" role="separator" />
       <button type="button" role="menuitemradio" aria-checked={Boolean(picker.noProject)} className="app-menu-option" onClick={() => {
@@ -354,7 +335,7 @@ function LocalProjectChoices({ picker, close }: { picker: CloudLocationPicker; c
   </div>;
 }
 
-export function LocalBranchChoices({ picker, close }: { picker: CloudLocationPicker; close: () => void }) {
+export function LocalBranchChoices({ picker, close }: { picker: LocalLocationPicker; close: () => void }) {
   const { t } = useI18n();
   const host = useRef<HTMLDivElement>(null);
   const release = useRef<(() => void) | undefined>(undefined);

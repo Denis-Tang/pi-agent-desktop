@@ -1,4 +1,5 @@
-import { isWorkerCloudPath } from "./cloud-cwd";
+import { isCloudCwd, isWorkerCloudPath } from "./cloud-cwd";
+import { isCloudProjectHint } from "./cloud-workspace-hint";
 import { parseWorkerSessionId } from "./worker-chat";
 import {
   CURRENT_SESSION_VERSION,
@@ -304,10 +305,13 @@ function mapScannedSession(
 // as artifact search read these paths directly, including stale cache hits.
 // One real-path probe per session directory, not per session: the sidebar polls
 // this list, and a probe per row cost ~100 ms for ~370 sessions (2026-12-18).
-function localSessions<T extends { id: string; path: string }>(rows: T[]): T[] {
+function localSessions<T extends { id: string; path: string; cwd?: string }>(rows: T[]): T[] {
   const byDir = new Map<string, boolean>();
   const blocked = (row: T) => {
     if (parseWorkerSessionId(row.id)) return true;
+    // Legacy Debian sessions were stored alongside local chats. Keep their
+    // files intact, but don't offer reserved placeholders as local projects.
+    if (isCloudProjectHint(row.cwd) && isCloudCwd(row.cwd)) return true;
     if (!row.path) return false;
     const dir = dirname(row.path);
     let hit = byDir.get(dir);

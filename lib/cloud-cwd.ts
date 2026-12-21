@@ -1,8 +1,39 @@
 import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { cloudRoot } from "./cloud-delivery";
-import { cloudTaskForCwd } from "./cloud-task";
+import { samePath } from "./paths";
+
+// Preserve the old namespace without loading the Debian controller or SSH.
+function workspacePathKey(path: string) {
+  return process.platform === "win32" ? path.replace(/^[\\/]{2}[?.][\\/]UNC[\\/]/i, "\\\\")
+    .replace(/^[\\/]{2}[?.][\\/]/, "") : path;
+}
+
+export function cloudTaskForCwd(cwd: string): string | undefined {
+  const windows = process.platform === "win32";
+  const root = workspacePathKey(resolve(getAgentDir(), "cloud-workspaces"));
+  const path = workspacePathKey(cwd);
+  const anchor = parse(path).root;
+  const parts = path.slice(anchor.length).split(windows ? /[\\/]+/ : /\/+/).filter(Boolean);
+  let prefix = resolve(anchor || ".");
+  for (let i = 0; i <= parts.length; i++) {
+    if (samePath(prefix, root)) {
+      const task = windows ? parts[i]?.toLowerCase() : parts[i];
+      if (!isAbsolute(path) || i !== parts.length - 1 || !task || !/^[a-f0-9]{16}$/.test(task)) {
+        throw new Error("Invalid reserved cloud workspace path");
+      }
+      return task;
+    }
+    if (i < parts.length) {
+      const part = parts[i];
+      // NTFS streams and trailing dots or spaces must not bypass the reservation.
+      prefix = resolve(prefix, windows && part !== ".."
+        ? part.split(":", 1)[0].replace(/[ .]+$/, "") : part);
+    }
+  }
+  return undefined;
+}
 
 function realpathOrSelf(absolute: string): string {
   try {

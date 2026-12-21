@@ -26,7 +26,7 @@ if (launchOptions.help) {
 }
 
 if (!loopbackHosts.has(launchOptions.hostname)) {
-  console.error("npm run web listens on 127.0.0.1. Use npm run dev:lan to bind another host.");
+  console.error("npm run web listens on 127.0.0.1. LAN access is disabled in the stable edition.");
   process.exit(1);
 }
 
