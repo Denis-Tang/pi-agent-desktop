@@ -1,10 +1,10 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { InlineExtension, LoadExtensionsResult } from "@earendil-works/pi-coding-agent";
 import { isMcpTool } from "./mcp-read-only-policy";
 import { isSensitivePath, type ChatFileGrants } from "./chat-file-access";
 import { SAVE_TO_DOWNLOADS_TOOL_NAME } from "./chat-downloads-tool";
-import { userHome } from "./user-home";
+import { resolvePiToolPath } from "./pi-tool-path";
 
 /** Skip SDK ancestor discovery entirely. Follow Pi's filename precedence in the agent directory. */
 export function chatContextOptions(agentDir: string) {
@@ -134,14 +134,6 @@ function safeRealpath(path: string): string | null {
   }
 }
 
-function expandPath(rawPath: string, cwd: string): string {
-  let value = rawPath.trim();
-  if (value.startsWith("@")) value = value.slice(1);
-  if (value === "~") value = userHome();
-  else if (value.startsWith("~/") || value.startsWith("~\\")) value = join(userHome(), value.slice(2));
-  return isAbsolute(value) ? resolve(value) : resolve(cwd, value);
-}
-
 function isInside(root: string, target: string): boolean {
   const rel = relative(root, target);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel) && !rel.startsWith(`..${sep}`));
@@ -162,7 +154,8 @@ export function chatReadBlockReason(
     ? "Chats can read skill files, files you saved, and files the user named by full path in their own message. Ask the user to give the file's full path or attach it, or open a project to read files."
     : "Chats can only read skill files. Ask the user to attach the file to the message, or open a project to read files.";
   if (typeof rawPath !== "string" || !rawPath.trim()) return refusal;
-  const real = safeRealpath(expandPath(rawPath, cwd));
+  const target = resolvePiToolPath(rawPath, cwd, "existing");
+  const real = target && safeRealpath(target);
   if (!real) return refusal;
   if (grants && isSensitivePath(real)) {
     return "Credentials and keys (such as ~/.ssh and Pi's own settings) are never readable in a chat, even when named.";
