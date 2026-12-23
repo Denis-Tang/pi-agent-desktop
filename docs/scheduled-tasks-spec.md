@@ -153,7 +153,6 @@ instrumentation.ts  服务启动时拉起 scheduler
 | `GET /api/scheduled-tasks/[id]/runs` | 运行历史(分页) |
 | `POST /api/scheduled-tasks/[id]/runs/[runId]/seen` | 标记已读 |
 | `POST /api/scheduled-tasks/preview` | `{ expr, timezone }` → 校验结果与未来 5 次时间 |
-| `GET /api/scheduled-tasks/events` | SSE:运行开始、结束、任务变更 |
 
 校验规则:
 - cron 必须能解析;**相邻两次触发间隔不得小于 5 分钟**(控制 LLM 成本,后续可放宽);
@@ -209,7 +208,7 @@ instrumentation.ts  服务启动时拉起 scheduler
 
 ## 6. 事件
 
-SSE 事件类型(`/api/scheduled-tasks/events`):
+SSE 事件类型(随 `/api/agent/running/events` 发送,见 `lib/app-event-stream.ts`):
 
 ```
 task_changed      { taskId }

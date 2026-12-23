@@ -34,9 +34,6 @@ import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import { readSideRelation } from "./side-session";
 import type { SessionEntry } from "./types";
 
-/** Most ids one POST /api/sessions/delete takes; the sidebar sends a bigger project in parts. */
-export const MAX_SESSION_DELETE_IDS = 500;
-
 export interface SessionDeleteResult {
   /** Every session removed: the named ones and the subagent sessions below them. */
   deleted: string[];

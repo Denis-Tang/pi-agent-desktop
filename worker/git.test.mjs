@@ -299,6 +299,42 @@ test('manualBranch tasks with local commits finish cleanly after publish and blo
   assert.deepEqual(await finishTask(folder, id), { id, finished: true, branch: 'topic/committed' });
 });
 
+test('a file committed and then deleted before publishing still blocks finish', async t => {
+  const { root } = await fixture(t);
+  const dir = join(root, 'repo');
+  const task = await checkout(dir, { ...fromMain, manualBranch: true });
+  const { head: startHead, tree: startTree } = await checkoutStart(dir);
+  const start = { startHead, startTree };
+  fixtureGit(dir, 'switch', '-c', 'topic/deleted');
+  await writeFile(join(dir, 'only-here'), 'Committed, never pushed\n');
+  fixtureGit(dir, 'add', 'only-here');
+  fixtureGit(dir, 'commit', '-m', 'Add a file');
+  await rm(join(dir, 'only-here'));
+  await writeFile(join(dir, 'other'), 'Pushed\n');
+  await publish(dir, task, await diff(dir, task));
+  assert.equal(await finishBlocker(dir, task, start), 'unpushed');
+
+  // Committing the deletion says it is meant; publishing that clears the blocker.
+  fixtureGit(dir, 'add', '-A');
+  fixtureGit(dir, 'commit', '-m', 'Delete it');
+  await publish(dir, task, await diff(dir, task));
+  assert.equal(await finishBlocker(dir, task, start), undefined);
+});
+
+test('files added without a commit do not block finish once published', async t => {
+  const { root } = await fixture(t);
+  const dir = join(root, 'repo');
+  const task = await checkout(dir, { ...fromMain, manualBranch: true });
+  const { head: startHead, tree: startTree } = await checkoutStart(dir);
+  fixtureGit(dir, 'switch', '-c', 'topic/added');
+  await writeFile(join(dir, 'committed'), 'Committed\n');
+  fixtureGit(dir, 'add', 'committed');
+  fixtureGit(dir, 'commit', '-m', 'Add a file');
+  await writeFile(join(dir, 'uncommitted'), 'Not committed, but pushed\n');
+  await publish(dir, task, await diff(dir, task));
+  assert.equal(await finishBlocker(dir, task, { startHead, startTree }), undefined);
+});
+
 test('abort interrupts a running clone subprocess', async t => {
   const { dir, remote } = await fixture(t);
   const controller = new AbortController();

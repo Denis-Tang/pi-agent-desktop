@@ -43,11 +43,12 @@ marker afterwards and show up in the project tree like any other session. Keepin
 would leave them hidden with no page that lists them, and a checkbox to choose between the two
 only made the bad option reachable. Nothing a user wrote is deleted by deleting a task.
 
-**One event stream per browser, not per tab.** A browser allows about six connections to one host
-over HTTP/1.1 and a tab here already holds several long-lived ones, so a stream for every tab
-would leave a few tabs unable to load anything. `lib/scheduled-tasks/shared-stream.ts` elects a
-leader tab through the Web Locks API; only it opens the `EventSource` and it forwards events to the
-others over a `BroadcastChannel`. A tab with neither API opens its own.
+**No event stream of its own.** A browser allows about six connections to one host over HTTP/1.1
+and a page already holds several long-lived ones; when streams use them all up, a click on Tasks or
+Scheduled waits for a connection that never comes free. Scheduled-task events are therefore frames of
+the page's one app-wide stream, `/api/agent/running/events` (`lib/app-event-stream.ts`). At first
+they had a stream shared between tabs through a leader election; `e2e/page-open.mjs` now holds the
+number of connections of a full page down.
 
 **Things a run cannot ask for are said up front, or reported.** A run has nobody to answer an
 extension dialog, so it waits for the time limit; the session stays open and a `run_attention`

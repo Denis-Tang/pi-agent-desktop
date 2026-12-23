@@ -21,13 +21,13 @@ const server = createServer((req, res) => {
   if (req.url === "/fixture.js") { res.setHeader("Content-Type", "text/javascript"); res.end(js); return; }
   if (req.url?.includes("/api/terminal")) {
     if (req.url === "/api/terminal") creations++;
-    if (req.method === "GET" && !req.url.endsWith("/events")) {
+    if (req.method === "GET" && !req.url.startsWith("/api/terminal/events?")) {
       res.writeHead(404, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Terminal session no longer exists" })); return;
     }
-    if (req.url.endsWith("/events")) {
+    if (req.url.startsWith("/api/terminal/events?")) {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
-      res.write(`data: ${JSON.stringify({type:"output",data:"Terminal ready / 终端就绪\r\n\x1b[31mError\x1b[0m \x1b[32mSuccess\x1b[0m\r\n> ",offset:100})}\n\n`);
+      res.write(`data: ${JSON.stringify({id:"a".repeat(32),type:"output",data:"Terminal ready / 终端就绪\r\n\x1b[31mError\x1b[0m \x1b[32mSuccess\x1b[0m\r\n> ",offset:100})}\n\n`);
       return;
     }
     res.setHeader("Content-Type", "application/json"); res.end("{}"); return;
