@@ -3,9 +3,9 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync } fro
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openWorkerFile, readBytes } from './history.mjs';
-import { active, directory, markFinished, readTaskFile, snapshot, taskUpdatedAt, textTail, writeTaskFile } from './tasks.mjs';
+import { active, directory, markFinished, readTaskFile, reservedWorkspaceRepo, snapshot, taskUpdatedAt, textTail, writeTaskFile } from './tasks.mjs';
 import {
-  MAX_PROJECT_CHECKOUTS, PROJECT_SCHEMA_VERSION, REPO_ENVIRONMENT_FILE, SETUP_LOG_TAIL_BYTES,
+  MAX_PROJECT_CHECKOUTS, MAX_SETUP_SCRIPT_BYTES, PROJECT_SCHEMA_VERSION, REPO_ENVIRONMENT_FILE, SETUP_LOG_TAIL_BYTES,
   projectDir, projectKey, projectLockPath, repoInstallCommand, validClearCacheRequest,
   validDeleteProjectRequest, validFinishRequest, validProjectSetRequest, validProjectsRequest, validSetupScript,
 } from './project.mjs';
@@ -196,7 +196,10 @@ function size(paths, deadline) {
 function hasInstall(work) {
   const file = openWorkerFile(work, ...REPO_ENVIRONMENT_FILE.split('/'));
   if (!file) return false;
-  try { return !!repoInstallCommand(readBytes(file.fd, 0, file.size).toString()); }
+  try {
+    if (file.size > MAX_SETUP_SCRIPT_BYTES * 4) return false;
+    return !!repoInstallCommand(readBytes(file.fd, 0, file.size).toString());
+  }
   finally { closeSync(file.fd); }
 }
 
@@ -209,7 +212,7 @@ async function list(root) {
       if (!owner.isDirectory()) continue;
       for (const entry of readdirSync(join(store, owner.name), { withFileTypes: true })) {
         const repo = owner.name + '/' + entry.name;
-        if (entry.isDirectory() && projectKey(repo)) groups.set(repo.toLowerCase(), []);
+        if (entry.isDirectory() && projectKey(repo) && !reservedWorkspaceRepo(repo)) groups.set(repo.toLowerCase(), []);
       }
     }
   }
@@ -240,9 +243,15 @@ async function list(root) {
 }
 
 function setupLog(root, id) {
-  const task = readTask(join(root, 'tasks', id), id);
+  const dir = join(root, 'tasks', id);
+  const task = readTask(dir, id);
   if (task.workspaceKind !== undefined) return { log: '' };
-  const file = openWorkerFile(root, 'tasks', id, 'runs', task.run.key, 'setup.log');
+  let runKey = task.run.key;
+  try {
+    const setup = readTaskFile(join(dir, 'setup.json'));
+    if (validId(setup?.runKey)) runKey = setup.runKey;
+  } catch { /* Fall back to the latest task run key when setup.json is absent or malformed. */ }
+  const file = openWorkerFile(root, 'tasks', id, 'runs', runKey, 'setup.log');
   if (!file) return { log: '' };
   try {
     const length = Math.min(file.size, SETUP_LOG_TAIL_BYTES);

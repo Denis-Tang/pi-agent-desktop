@@ -194,8 +194,11 @@ export async function finishBlocker(dir, task, checkout) {
     if (!oid(checkout?.startHead)) return 'unpushed';
     saved = await readPublication(join(dir, '.git', 'pi-worker-publication.json'), source(task));
     // A clean base tree can hide unpublished work on other local branches or
-    // at detached HEAD. Only count the original history and confirmed pushes.
-    const published = saved && saved.previous === saved.commit ? [saved.commit] : [];
+    // at detached HEAD. Count original history, confirmed pushes, and the local
+    // HEAD whose tree was packaged into that confirmed push.
+    const published = saved && saved.previous === saved.commit
+      ? [saved.commit, ...(oid(saved.head) ? [saved.head] : [])]
+      : [];
     if (await git(dir, ['rev-list', '--max-count=1', head, '--branches', '--not', checkout.startHead, ...published])) return 'unpushed';
   }
   if (tree === start) return;
@@ -240,6 +243,7 @@ async function readPublication(path, spec) {
     && branchName(data.branch) && !main(data.branch) && data.branch !== spec.target
     && (spec.branch === spec.target || data.branch === spec.branch)
     && (existingFeature(spec) ? oid(data.sourceTip) : data.sourceTip === null)
+    && (data.head === undefined || oid(data.head))
     && oid(data.commit) && (data.previous === null || oid(data.previous)), 'wrong_checkout');
   return data;
 }
@@ -332,7 +336,7 @@ async function publish(dir, spec, req, path, saved) {
   await checkedRepo(dir, spec);
   requireThat(await revision(dir, 'HEAD') === shot.head, 'stale_review');
   const data = { repo: spec.repo, base: spec.base, source: spec.branch, sourceTip: shot.sourceTip,
-    branch, reviewId: shot.reviewId, commit, previous };
+    branch, head: shot.head, reviewId: shot.reviewId, commit, previous };
   if (commit !== previous) {
     await savePublication(path, data); // Keep a recoverable intent if the push response is lost.
     await push(dir, branch, commit, previous);
