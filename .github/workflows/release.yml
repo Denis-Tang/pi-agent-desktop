@@ -117,9 +117,7 @@ jobs:
       - name: Verify bundled component releases
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          npm run release:manifest
-          npm run release:verify
+        run: npm run release:verify
 
       - name: Prepare packaged Next.js server
         env:

@@ -1,5 +1,7 @@
 import { isAbsolute } from "node:path";
 import { NextResponse } from "next/server";
+import { isWorkerCloudPath } from "@/lib/cloud-cwd";
+import { rejectWorker } from "@/lib/worker-session-dispatch";
 import { getFileOutput, getWrittenContent } from "@/lib/artifact-index";
 import { writeFileRoleOverride } from "@/lib/artifact-file-roles";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -19,10 +21,15 @@ export async function GET(request: Request) {
   const headers = { "Cache-Control": "no-store" };
   const toolCallId = params.get("toolCallId");
   try {
-    const sessions = await listAllSessions({ allowStale: true });
     if (toolCallId) {
-      const session = sessions.find((item) => item.id === params.get("session"));
-      const written = session && session.relation?.kind !== "subagent" ? await getWrittenContent(session, toolCallId) : null;
+      const sessionId = params.get("session") ?? "";
+      const denied = rejectWorker(request, sessionId);
+      if (denied) return denied.status === 403 ? denied : NextResponse.json({ error: "Write not found" }, { status: 404, headers });
+      const sessions = await listAllSessions({ allowStale: true });
+      const session = sessions.find((item) => item.id === sessionId);
+      const written = session && !isWorkerCloudPath(session.path) && session.relation?.kind !== "subagent"
+        ? await getWrittenContent(session, toolCallId)
+        : null;
       if (!written) return NextResponse.json({ error: "Write not found" }, { status: 404, headers });
       return NextResponse.json(written, { headers });
     }
@@ -30,6 +37,10 @@ export async function GET(request: Request) {
     if (!path || path.length > 4096) {
       return NextResponse.json({ error: "path is required" }, { status: 400, headers });
     }
+    if (isWorkerCloudPath(path)) {
+      return NextResponse.json({ error: "File not found" }, { status: 404, headers });
+    }
+    const sessions = await listAllSessions({ allowStale: true });
     const detail = await getFileOutput(sessions, path);
     if (!detail) return NextResponse.json({ error: "File not found" }, { status: 404, headers });
     return NextResponse.json(detail, { headers });
@@ -54,6 +65,9 @@ export async function PUT(request: Request) {
     }
     if (role !== "output" && role !== "process" && role !== null) {
       return NextResponse.json({ error: "role must be \"output\", \"process\" or null" }, { status: 400, headers });
+    }
+    if (isWorkerCloudPath(path)) {
+      return NextResponse.json({ error: "File not found" }, { status: 404, headers });
     }
     // Only files the page lists can be moved, so the file stays a list of real rows.
     const sessions = await listAllSessions({ allowStale: true });

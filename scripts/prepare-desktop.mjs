@@ -325,14 +325,16 @@ async function assembleServer() {
 
 /** Paths that would exceed Windows' MAX_PATH once staged on a runner. */
 async function findOverlongPaths() {
-  // Mirrors the checkout location on a windows-latest runner. Measured even on
-  // macOS so a long path fails the build here instead of inside makensis.
-  const windowsPrefix = "D:\\a\\pi-agent-desktop\\pi-agent-desktop\\src-tauri\\resources\\server";
+  // Mirrors the Tauri release resource staging directory on a windows-latest
+  // runner (covering server/, node/node_modules/npm/, etc.). Measured even on
+  // macOS/Linux so a long path fails here instead of inside makensis.
+  const resourcesDir = join(rootDir, "src-tauri", "resources");
+  const windowsPrefix = "D:\\a\\pi-agent-desktop\\pi-agent-desktop\\src-tauri\\target\\x86_64-pc-windows-msvc\\release\\resources";
   const overlong = [];
 
-  async function walk(dir, relative) {
+  async function walk(dir, relativePath) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const childRelative = relative ? `${relative}\\${entry.name}` : entry.name;
+      const childRelative = relativePath ? `${relativePath}\\${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         await walk(join(dir, entry.name), childRelative);
         continue;
@@ -342,7 +344,7 @@ async function findOverlongPaths() {
     }
   }
 
-  await walk(serverResourcesDir, "");
+  await walk(resourcesDir, "");
   return overlong;
 }
 
@@ -353,6 +355,7 @@ async function findNpmSource() {
   const candidates = [
     npmFromCurrentRun,
     join(dirname(process.execPath), "node_modules", "npm"),
+    join(dirname(dirname(process.execPath)), "lib", "node_modules", "npm"),
   ].filter(Boolean);
 
   for (const candidate of candidates) {
@@ -445,6 +448,8 @@ if (nestedPiScope.length > 0) {
   );
 }
 
+const { binaryPath: nodeBinary, triple } = await bundleNodeRuntime();
+
 // Fail here rather than inside makensis, which reports a bare "failed opening
 // file" and takes an entire signed release build down with it.
 const overlong = await findOverlongPaths();
@@ -455,8 +460,6 @@ if (overlong.length > 0) {
   );
   throw new Error("Staged paths would break the Windows installer.");
 }
-
-const { binaryPath: nodeBinary, triple } = await bundleNodeRuntime();
 
 // Last gate before `tauri build` runs: nothing in the staged payload may carry
 // this checkout's own configuration or credentials.

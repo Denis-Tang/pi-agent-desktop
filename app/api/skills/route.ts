@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "fs";
 import path from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { SkillToggleResult } from "@/lib/api-types";
+import { isCredentialPath } from "@/lib/credential-paths";
 import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
@@ -55,10 +56,17 @@ function toggleSkillFile(
   if (!isExistingFilePathAllowed(filePath, allowedRoots)) {
     return { status: 403, error: "Access denied" };
   }
-  const content = readFileSync(filePath, "utf8");
+  const realTarget = realpathSync(filePath);
+  if (path.extname(realTarget).toLowerCase() !== ".md" || !statSync(realTarget).isFile()) {
+    return { status: 400, error: "Not a skill file" };
+  }
+  if (isCredentialPath(filePath) || isCredentialPath(realTarget)) {
+    return { status: 403, error: "Access denied" };
+  }
+  const content = readFileSync(realTarget, "utf8");
   const updated = setDisableModelInvocation(content, disableModelInvocation);
   // A skill already in the requested state keeps its file and mtime.
-  if (updated !== content) replaceFileAtomicSync(filePath, updated);
+  if (updated !== content) replaceFileAtomicSync(realTarget, updated);
   return null;
 }
 

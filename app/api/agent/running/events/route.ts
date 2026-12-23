@@ -1,4 +1,8 @@
-import { getRunningRpcSessionIds, subscribeRunningSessions } from "@/lib/rpc-manager";
+import {
+  getCompletionNotificationSuppressedRpcSessionIds,
+  getRunningRpcSessionIds,
+  subscribeRunningSessions,
+} from "@/lib/rpc-manager";
 import { getSessionListVersion } from "@/lib/session-reader";
 import { getSessionUiStateRevision } from "@/lib/session-ui-state";
 
@@ -24,7 +28,11 @@ export async function GET(req: Request) {
         try { controller.close(); } catch { /* already closed/cancelled */ }
       };
       dispose = cleanup;
-      req.signal?.addEventListener("abort", cleanup);
+      if (req.signal?.aborted) {
+        cleanup();
+        return;
+      }
+      req.signal?.addEventListener("abort", cleanup, { once: true });
       const encode = (data: unknown) => {
         if (closed) return false;
         const text = `data: ${JSON.stringify(data)}\n\n`;
@@ -46,6 +54,7 @@ export async function GET(req: Request) {
       const frame = (ids: string[]) => ({
         type: "running",
         runningSessionIds: ids,
+        completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
         sessionListVersion: getSessionListVersion(),
         sessionUiStateRevision: getSessionUiStateRevision(),
       });

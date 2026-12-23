@@ -26,6 +26,9 @@ test("compares stable and prerelease versions", () => {
   assert.equal(compareVersions("0.81", "0.81.0"), 0);
   assert.equal(compareVersions("1.0.0-rc.2", "1.0.0-rc.10"), -1);
   assert.equal(compareVersions("1.0.0", "1.0.0-rc.10"), 1);
+  assert.equal(compareVersions("1.0.0-alpha-1", "1.0.0-alpha-2"), -1);
+  assert.equal(compareVersions("1.0.0-alpha-2", "1.0.0-alpha-1"), 1);
+  assert.equal(compareVersions("1.0.0-alpha", "1.0.0-alpha-1"), -1);
 });
 
 test("Pi Agent uses stable desktop-v tags without a new minimum version", () => {

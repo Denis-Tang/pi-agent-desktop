@@ -17,7 +17,7 @@ test("the local composer picker routes all picked files through ChatWindow", () 
   assert.match(chatInputSource, /onAttachFiles\?: \(files: File\[\]\) => void;/);
   assert.match(chatInputSource, /accept=\{remoteTask \|\| remoteStart \|\| !onAttachFiles \? "image\/\*" : undefined\}/);
   assert.match(chatInputSource, /if \(onAttachFiles && !remoteTask && !remoteStart\) onAttachFiles\(files\);\s*else processImageFiles\(files\);/);
-  assert.match(chatWindowSource, /<ChatInput[\s\S]*?onAttachFiles=\{remoteTask \? undefined : onAttachFiles\}/);
+  assert.match(chatWindowSource, /<ChatInput[\s\S]*?onAttachFiles=\{onAttachFiles\}/);
 });
 
 test("plus picks split images from project imports in ChatWindow", () => {
@@ -30,23 +30,23 @@ test("plus picks split images from project imports in ChatWindow", () => {
   assert.match(source, /importProjectFiles\(projectFiles\)/);
 });
 
-test("dropping a mix of files into an existing cloud conversation attaches only images, including during a run", () => {
+test("dropping a mix of files into a local conversation splits images from project imports", () => {
   const start = chatWindowSource.indexOf("const onDrop = useCallback(") + "const onDrop = useCallback(".length;
   const end = chatWindowSource.indexOf("}, [", start) + 1;
   const body = stripTypeScriptTypes(chatWindowSource.slice(start, end));
   const picture = new File(["fixture"], "example.png", { type: "image/png" });
   const localDocument = new File(["private"], "private.txt", { type: "text/plain" });
-  for (const [remoteTask, sessionBusy] of [[true, true], [true, false], [false, false], [false, true]]) {
+  for (const sessionBusy of [false, true]) {
     const images = [];
     const imports = [];
     const drop = runInNewContext(`(${body})`, {
-      remoteTask, sessionBusy, partitionChatDroppedFiles,
+      sessionBusy, partitionChatDroppedFiles,
       importProjectFiles: files => imports.push(...files),
       chatInputRef: { current: { addImages: files => images.push(...files) } },
     });
     drop([picture, localDocument]);
-    assert.deepEqual(images, !sessionBusy || remoteTask ? [picture] : []);
-    assert.deepEqual(imports, remoteTask ? [] : [localDocument]);
+    assert.deepEqual(images, !sessionBusy ? [picture] : []);
+    assert.deepEqual(imports, [localDocument]);
   }
 });
 

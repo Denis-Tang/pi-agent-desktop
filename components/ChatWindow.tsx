@@ -605,6 +605,9 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
   // A side chat's tab leaves it to the main chat (C1).
   useEffect(() => {
     if (!panel) registerAbortHandler(sessionBusy && !extensionUiWaiting ? handleAbort : null);
+    return () => {
+      if (!panel) registerAbortHandler(null);
+    };
   }, [panel, sessionBusy, extensionUiWaiting, handleAbort]);
 
   // --- Lazy-load historical messages ---
@@ -770,10 +773,13 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
         loadingOlderRef.current = true;
         const container = scrollContainerRef.current;
         if (container) prevScrollDistanceRef.current = captureScrollDistance(container.scrollHeight, container.scrollTop);
-        // ponytail: one extra page of 200 entries; deeper or other-branch hits just open the session.
-        const context = await loadContext(searchTarget.sessionId, activeLeafId, history.historyCursor, { tail: 200, signal: controller.signal });
-        loadingOlderRef.current = false;
-        found = Boolean(context && context.entryIds.includes(searchTarget.entryId));
+        try {
+          // ponytail: one extra page of 200 entries; deeper or other-branch hits just open the session.
+          const context = await loadContext(searchTarget.sessionId, activeLeafId, history.historyCursor, { tail: 200, signal: controller.signal });
+          found = Boolean(context && context.entryIds.includes(searchTarget.entryId));
+        } finally {
+          loadingOlderRef.current = false;
+        }
       }
       if (controller.signal.aborted) return;
       if (found) {
@@ -1847,6 +1853,8 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
             <button
               type="button"
               className={`chat-scroll-to-bottom${showScrollToBottom && !pendingScrollRestore ? " is-visible" : ""}`}
+              tabIndex={showScrollToBottom && !pendingScrollRestore ? 0 : -1}
+              aria-hidden={!(showScrollToBottom && !pendingScrollRestore)}
               title={t("chat.scrollToLatest")}
               aria-label={t("chat.scrollToLatest")}
               onClick={() => scrollToBottom("smooth")}

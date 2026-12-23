@@ -207,8 +207,8 @@ test("forking stays available during a run while in-session branch switches wait
 
   // Fork copies an existing local session into a new file, so streaming does
   // not block it; the in-session edit still waits for navigate_tree.
-  assert.match(chatWindowSource, /onFork=\{remoteTask \|\| bashRunning \|\| isNew \? undefined : handleFork\}/);
-  assert.match(chatWindowSource, /onEditContent=\{readOnlyCloudChild \? undefined : handleEditContent\}/);
+  assert.match(chatWindowSource, /onFork=\{bashRunning \|\| isNew \? undefined : handleFork\}/);
+  assert.match(chatWindowSource, /onEditContent=\{handleEditContent\}/);
   assert.match(chatWindowSource, /editDisabled=\{sessionBusy\}/);
   assert.match(messageViewSource, /disabled=\{editBlocked\}/);
   assert.match(messageViewSource, /t\("i18n\.editFromHereBusyTitle"\)/);
@@ -232,7 +232,7 @@ test("first user messages in local sessions expose both branch actions and edit 
     source.indexOf("  const handleLeafChange = useCallback"),
   );
 
-  assert.match(chatWindowSource, /onFork=\{remoteTask \|\| bashRunning \|\| isNew \? undefined : handleFork\}/);
+  assert.match(chatWindowSource, /onFork=\{bashRunning \|\| isNew \? undefined : handleFork\}/);
   assert.doesNotMatch(chatWindowSource, /idx === 0 && msg\.role === "user"/);
   assert.doesNotMatch(chatWindowSource, /prevAssistantEntryId/);
   assert.match(navigateSource, /type: "navigate_tree",\s*targetId: entryId/);

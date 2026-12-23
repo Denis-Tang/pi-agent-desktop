@@ -21,17 +21,23 @@ export async function GET(req: Request) {
         try { controller.close(); } catch { /* already closed */ }
       };
       dispose = cleanup;
-      req.signal?.addEventListener("abort", cleanup);
+      if (req.signal?.aborted) {
+        cleanup();
+        return;
+      }
+      req.signal?.addEventListener("abort", cleanup, { once: true });
       const send = (data: unknown) => {
         if (closed) return;
         try { controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`)); } catch { cleanup(); }
       };
       unsubscribe = subscribeScheduledTaskEvents(send);
       send({ type: "scheduler_owner", owner: getScheduler().isOwner() });
-      heartbeat = setInterval(() => {
-        if (closed) return;
-        try { controller.enqueue(encoder.encode(":\n\n")); } catch { cleanup(); }
-      }, 30_000);
+      if (!closed) {
+        heartbeat = setInterval(() => {
+          if (closed) return;
+          try { controller.enqueue(encoder.encode(":\n\n")); } catch { cleanup(); }
+        }, 30_000);
+      }
     },
     cancel() { dispose(); },
   });

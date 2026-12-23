@@ -993,8 +993,11 @@ function countTurnsBefore(entries: SessionEntry[], page: SessionEntry[]): number
   const byId = new Map<string, SessionEntry>();
   for (const e of entries) byId.set(e.id, e);
   const above: TurnAnchorMessage[] = [];
+  const visited = new Set<string>();
   let current = page[0]?.parentId ? byId.get(page[0].parentId) : undefined;
   while (current) {
+    if (visited.has(current.id)) break;
+    visited.add(current.id);
     const shape = turnAnchorShape(current);
     if (shape) above.push(shape);
     current = current.parentId ? byId.get(current.parentId) : undefined;

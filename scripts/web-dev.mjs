@@ -43,6 +43,14 @@ function resolveNextBin() {
   }
 }
 
+const childEnv = {
+  ...process.env,
+  PI_WEB_HOSTNAME: "127.0.0.1",
+  PI_WEB_VERBOSE: launchOptions.verbose ? "1" : "0",
+};
+delete childEnv.__NEXT_PRIVATE_STANDALONE_CONFIG;
+delete childEnv.__NEXT_PRIVATE_ORIGIN;
+
 const nextBin = resolveNextBin();
 const child = spawn(
   process.execPath,
@@ -50,11 +58,7 @@ const child = spawn(
   {
     cwd: pkgDir,
     stdio: ["inherit", "pipe", "inherit"],
-    env: {
-      ...process.env,
-      PI_WEB_HOSTNAME: "127.0.0.1",
-      PI_WEB_VERBOSE: launchOptions.verbose ? "1" : "0",
-    },
+    env: childEnv,
   },
 );
 

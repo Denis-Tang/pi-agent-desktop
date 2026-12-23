@@ -30,6 +30,7 @@ import {
   inspectUploadTargets,
   isInsideGitDirectory,
   parseUploadConflictStrategy,
+  replaceImportedFile,
   replaceUploadFile,
   validateUploadFileNames,
 } from "@/lib/file-upload";
@@ -301,16 +302,12 @@ export async function POST(
           errors.push({ name: source.fileName, error: "Cannot replace a directory or symbolic link" });
           continue;
         }
-        if (conflictSet.has(source.fileName)) {
-          try {
-            fs.unlinkSync(destination);
-          } catch (error) {
-            errors.push({ name: source.fileName, error: error instanceof Error ? error.message : String(error) });
-            continue;
-          }
-        }
         try {
-          fs.copyFileSync(source.sourcePath, destination);
+          if (conflictSet.has(source.fileName)) {
+            replaceImportedFile(source.sourcePath, destination);
+          } else {
+            fs.copyFileSync(source.sourcePath, destination, fs.constants.COPYFILE_EXCL);
+          }
           uploaded.push(source.fileName);
         } catch (error) {
           errors.push({ name: source.fileName, error: error instanceof Error ? error.message : String(error) });
@@ -513,7 +510,7 @@ function streamFile(filePath: string, stat: fs.Stats, contentType: string, range
   }
 
   const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
-  if (!match) {
+  if (!match || (!match[1] && !match[2])) {
     return new Response(null, {
       status: 416,
       headers: {
@@ -878,8 +875,7 @@ export async function GET(
       if (!stat?.isDirectory()) {
         return NextResponse.json({ error: "Not a directory" }, { status: 400 });
       }
-      let watcher: fs.FSWatcher | null = null;
-      let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+      let dispose = () => {};
       const isIgnoredEventPath = (eventPath: string | Buffer | null | undefined): boolean => {
         if (typeof eventPath !== "string" || eventPath.length === 0) return false;
         return eventPath
@@ -889,25 +885,51 @@ export async function GET(
       };
       const stream = new ReadableStream({
         start(controller) {
+          let watcher: fs.FSWatcher | null = null;
+          let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+          let closed = false;
+          const cleanup = () => {
+            if (closed) return;
+            closed = true;
+            if (debounceTimer) {
+              clearTimeout(debounceTimer);
+              debounceTimer = null;
+            }
+            if (watcher) {
+              const current = watcher;
+              watcher = null;
+              try { current.close(); } catch { /* ignore */ }
+            }
+            request.signal?.removeEventListener("abort", cleanup);
+            try { controller.close(); } catch { /* already closed/cancelled */ }
+          };
+          dispose = cleanup;
+          if (request.signal?.aborted) {
+            cleanup();
+            return;
+          }
+          request.signal?.addEventListener("abort", cleanup, { once: true });
           const send = (eventName: string, data: Record<string, unknown>) => {
+            if (closed) return;
             const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
             try {
               controller.enqueue(new TextEncoder().encode(payload));
             } catch {
-              // client disconnected
+              cleanup();
             }
           };
           send("connected", { path: filePath });
+          if (closed) return;
           // Coalesce bursts (builds, git operations) into a single change event.
           const scheduleChange = () => {
-            if (debounceTimer) return;
+            if (closed || debounceTimer) return;
             debounceTimer = setTimeout(() => {
               debounceTimer = null;
               send("change", { timestamp: new Date().toISOString() });
             }, 400);
           };
           const handleEvent = (_event: string, filename: string | Buffer | null) => {
-            if (isIgnoredEventPath(filename)) return;
+            if (closed || isIgnoredEventPath(filename)) return;
             scheduleChange();
           };
           try {
@@ -919,23 +941,16 @@ export async function GET(
             // top-level entry events are enough; navigation re-lists as needed.
             watcher = fs.watch(filePath, handleEvent);
           } catch {
-            // Recursive watching may be unavailable on some platforms; fall
-            // back to watching only the top-level directory.
-            try {
-              watcher = fs.watch(filePath, handleEvent);
-            } catch {
-              send("error", { message: "Failed to watch directory" });
-              controller.close();
-              return;
-            }
+            send("error", { message: "Failed to watch directory" });
+            cleanup();
+            return;
           }
           watcher.on("error", () => {
-            try { controller.close(); } catch { /* ignore */ }
+            cleanup();
           });
         },
         cancel() {
-          if (debounceTimer) clearTimeout(debounceTimer);
-          try { watcher?.close(); } catch { /* ignore */ }
+          dispose();
         },
       });
       return new Response(stream, {

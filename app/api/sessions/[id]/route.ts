@@ -26,6 +26,7 @@ import { startServerPerf } from "@/lib/perf";
 import { computeSessionRevision } from "@/lib/session-revision";
 import type { SessionEntry } from "@/lib/types";
 import { readSubagentRun, readSubagentSessionResources, SUBAGENT_META_TYPE } from "@/lib/subagents";
+import { readSideRelation } from "@/lib/side-session";
 import { readSessionToolSelection } from "@/lib/session-tool-selection";
 import { jsonResponse } from "@/lib/json-response";
 import { isChatFolderPath } from "@/lib/chat-workspace";
@@ -273,7 +274,7 @@ export async function DELETE(
     );
     const childrenByParent = new Map<string, string[]>();
     for (const session of sessions) {
-      if (session.relation?.kind !== "subagent") continue;
+      if (session.relation?.kind !== "subagent" && session.relation?.kind !== "side") continue;
       const children = childrenByParent.get(session.relation.parentSessionId) ?? [];
       children.push(session.id);
       childrenByParent.set(session.relation.parentSessionId, children);
@@ -293,11 +294,20 @@ export async function DELETE(
             try { return [JSON.parse(line) as SessionEntry]; } catch { return []; }
           });
           const subagent = readSubagentRun(entries, header.id, childPath);
-          if (!subagent) continue;
-          const children = childrenByParent.get(subagent.parentSessionId) ?? [];
-          children.push(header.id);
-          childrenByParent.set(subagent.parentSessionId, children);
-          sessionPaths.set(header.id, childPath);
+          if (subagent) {
+            const children = childrenByParent.get(subagent.parentSessionId) ?? [];
+            children.push(header.id);
+            childrenByParent.set(subagent.parentSessionId, children);
+            sessionPaths.set(header.id, childPath);
+            continue;
+          }
+          const side = readSideRelation(entries);
+          if (side) {
+            const children = childrenByParent.get(side.parentSessionId) ?? [];
+            children.push(header.id);
+            childrenByParent.set(side.parentSessionId, children);
+            sessionPaths.set(header.id, childPath);
+          }
         } catch { /* skip malformed or concurrently removed sessions */ }
       }
     } catch { /* skip if dir unreadable */ }

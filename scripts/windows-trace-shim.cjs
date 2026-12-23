@@ -8,6 +8,8 @@
 "use strict";
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- a --require preload must be CommonJS
 const fs = require("fs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- a --require preload must be CommonJS
+const util = require("util");
 function enoent(p) {
   const e = new Error(`ENOENT: no such file or directory, readlink '${p}'`);
   e.code = "ENOENT";
@@ -19,8 +21,19 @@ function enoent(p) {
 const origSync = fs.readlinkSync;
 fs.readlinkSync = function (p, ...a) {
   try { return origSync.call(fs, p, ...a); }
-  catch (e) { if (e.code === "EPERM") throw enoent(p); throw e; }
+  catch (e) { if (e && e.code === "EPERM") throw enoent(p); throw e; }
 };
+const origPromises = fs.promises && typeof fs.promises.readlink === "function"
+  ? fs.promises.readlink
+  : null;
+if (origPromises) {
+  fs.promises.readlink = function (p, ...a) {
+    return origPromises.call(fs.promises, p, ...a).catch((e) => {
+      if (e && e.code === "EPERM") throw enoent(p);
+      throw e;
+    });
+  };
+}
 const origA = fs.readlink;
 fs.readlink = function (p, ...a) {
   const cb = a[a.length - 1];
@@ -29,10 +42,9 @@ fs.readlink = function (p, ...a) {
       if (e && e.code === "EPERM") return cb(enoent(p), r);
       return cb(e, r);
     };
-    return origA.call(fs, p, ...a);
   }
-  return origA.call(fs, p, ...a).then((r) => r, (e) => {
-    if (e && e.code === "EPERM") throw enoent(p);
-    throw e;
-  });
+  return origA.call(fs, p, ...a);
 };
+if (origPromises) {
+  fs.readlink[util.promisify.custom] = fs.promises.readlink;
+}

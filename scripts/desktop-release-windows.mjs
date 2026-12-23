@@ -21,7 +21,14 @@ import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { validateUpdaterPublicKey } from "./configure-updater-public-key.mjs";
-import { compareVersions, desktopReleaseTag, readLocalDesktopVersionFiles, rootDir } from "./release-components.mjs";
+import {
+  compareVersions,
+  createComponentManifest,
+  desktopReleaseTag,
+  readLocalComponentVersions,
+  readLocalDesktopVersionFiles,
+  rootDir,
+} from "./release-components.mjs";
 import {
   buildWindowsUpdaterManifest,
   repositoryFromUpdaterEndpoint,
@@ -112,7 +119,8 @@ const payloadRequiredFiles = [
   "node_modules/next/dist/server/lib/start-server.js",
 ];
 async function assertStagedPayloadMatches() {
-  const server = join(rootDir, "src-tauri", "resources", "server");
+  const resources = join(rootDir, "src-tauri", "resources");
+  const server = join(resources, "server");
   const source = JSON.parse(await readFile(join(rootDir, "src-tauri", "pi-agent-desktop-package.json"), "utf8"));
   const stagedPath = join(server, "src-tauri", "pi-agent-desktop-package.json");
   let staged;
@@ -126,6 +134,44 @@ async function assertStagedPayloadMatches() {
   }
   const missing = payloadRequiredFiles.filter((file) => !existsSync(join(server, file)));
   if (missing.length) fail(`staged payload is missing ${missing.join(", ")}; run without --skip-prepare`);
+  const expectedManifest = createComponentManifest(await readLocalComponentVersions());
+  const manifestPath = join(resources, "component-versions.json");
+  let actualManifest;
+  try {
+    actualManifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch (error) {
+    fail(`component manifest is unreadable (${manifestPath}: ${error.code ?? error.message}); run npm run release:manifest`);
+  }
+  if (JSON.stringify(actualManifest) !== JSON.stringify(expectedManifest)) {
+    fail("src-tauri/resources/component-versions.json does not match the bundled package versions; run npm run release:manifest");
+  }
+}
+
+function toAsciiLowerByte(byte) {
+  return byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
+}
+
+function containsAsciiCaseInsensitive(haystack, lowerNeedle) {
+  const len = lowerNeedle.length;
+  if (len === 0) return true;
+  if (haystack.length < len) return false;
+  const first = lowerNeedle[0];
+  const limit = haystack.length - len;
+  outer: for (let i = 0; i <= limit; i++) {
+    if (toAsciiLowerByte(haystack[i]) !== first) continue;
+    for (let j = 1; j < len; j++) {
+      if (toAsciiLowerByte(haystack[i + j]) !== lowerNeedle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+function homePathNeedles(home) {
+  // As written, with forward slashes (traces), and JSON-escaped (`C:\\Users\\x`),
+  // matched ASCII-case-insensitively so drive-letter casing (`c:\` vs `C:\`) cannot slip through.
+  return [...new Set([home, home.replace(/\\/g, "/"), home.replace(/\\/g, "\\\\")])]
+    .map((needle) => Buffer.from(needle.toLowerCase(), "utf8"));
 }
 
 // Next's `*.nft.json` build traces are not read at runtime (1.0.x shipped
@@ -135,9 +181,7 @@ async function assertStagedPayloadMatches() {
 async function scrubStagedPayload() {
   const resources = join(rootDir, "src-tauri", "resources");
   const home = homedir();
-  // As written, with forward slashes (traces), and JSON-escaped (`C:\\Users\\x`).
-  const needles = [home, home.replace(/\\/g, "/"), home.replace(/\\/g, "\\\\")]
-    .map((needle) => Buffer.from(needle, "utf8"));
+  const needles = homePathNeedles(home);
   let removed = 0;
   const leaks = [];
   for (const entry of await readdir(resources, { recursive: true, withFileTypes: true })) {
@@ -149,7 +193,7 @@ async function scrubStagedPayload() {
       continue;
     }
     const bytes = await readFile(path);
-    if (needles.some((needle) => bytes.includes(needle))) leaks.push(path);
+    if (needles.some((needle) => containsAsciiCaseInsensitive(bytes, needle))) leaks.push(path);
   }
   console.log(`\nRemoved ${removed} build trace(s) from the staged payload.`);
   if (leaks.length) fail(`staged payload names ${home}:\n  ${leaks.slice(0, 20).join("\n  ")}`);
@@ -224,7 +268,7 @@ const appExeBytes = await readFile(appExe);
 if (!appExeBytes.includes(Buffer.from(publicKey, "utf8"))) {
   fail(`${appExe} does not embed the updater public key from ${keyPath}.pub; the installed app could not update itself`);
 }
-if (appExeBytes.includes(Buffer.from(homedir(), "utf8"))) {
+if (homePathNeedles(homedir()).some((needle) => containsAsciiCaseInsensitive(appExeBytes, needle))) {
   fail(`${appExe} still contains the builder's home directory; rebuild without --skip-build`);
 }
 
