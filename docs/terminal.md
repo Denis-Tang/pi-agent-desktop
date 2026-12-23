@@ -67,15 +67,21 @@ it opens one for the current project.
   clients. Explicitly terminating a tab waits for creation and in-flight input
   before deleting the PTY. Restart waits for termination before creating a new
   ID. Failed termination leaves the tab available to retry.
-- A shell exit closes the SSE stream and retains its output and exit code in
+- A shell exit ends that terminal's part of the SSE stream and retains its output and exit code in
   the browser. Unobserved server records expire after the same grace period.
 - Explicit termination and expiry signal the shell, escalating to SIGKILL after
   two seconds if it ignores SIGHUP. Server shutdown force-kills shells immediately.
 
 ## Transport
 
-Output events carry a monotonically increasing UTF-16 offset in SSE `id`.
-Reconnections use `Last-Event-ID` (or `after` on an explicit reconnect) and send
+All terminals of a page share one SSE stream, `GET /api/terminal/events?t=<id>[:<offset>]&…`
+(`lib/terminal-stream.ts`); each frame names its terminal. Panels stay mounted, so a stream
+each would use up the browser's six connections and keep other pages from loading.
+Opening or closing a terminal reopens the stream. An exit, a termination or an id the
+server no longer has (`missing`) ends only that terminal's part.
+
+Output events carry a monotonically increasing UTF-16 `offset`. A reconnection names the
+last offset each terminal received (`t=<id>:<offset>`) and the server sends
 only the missing suffix. The server keeps at most 128 KiB of UTF-16 code units;
 an older cursor triggers a terminal reset and bounded history replay. This is
 bounded output history, not a serialized full-screen terminal snapshot. Slow

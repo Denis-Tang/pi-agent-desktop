@@ -15,7 +15,7 @@ import {
   type TerminalModifier,
   type TerminalModifiers,
 } from "@/lib/terminal-extra-keys";
-import type { TerminalEvent } from "@/lib/terminal-manager";
+import { openTerminalStream } from "@/lib/terminal-stream";
 import { AtelierIcon } from "./AtelierIcon";
 import { TerminalExtraKeys, useTerminalExtraKeysVisible } from "./TerminalExtraKeys";
 import { TerminalMenu } from "./TerminalMenu";
@@ -77,7 +77,7 @@ export function TerminalPanel({ tab, active, focusRequest = 0, position = "right
     const container = containerRef.current;
     if (!container) return;
     let disposed = false;
-    let events: EventSource | null = null;
+    let stopEvents: (() => void) | null = null;
     let offset: number | undefined;
     let connected = false;
     let exited = false;
@@ -148,39 +148,38 @@ export function TerminalPanel({ tab, active, focusRequest = 0, position = "right
 
     const connect = () => {
       if (disposed || exited || !navigator.onLine) return;
-      events?.close();
-      events = new EventSource(`/api/terminal/${encodeURIComponent(id)}/events${offset === undefined ? "" : `?after=${offset}`}`);
-      events.onmessage = (message) => {
-        const event = JSON.parse(message.data) as TerminalEvent;
-        if (event.type === "output") {
-          if (event.reset) terminal.reset();
-          else if (offset !== undefined && event.offset <= offset) return;
-          terminal.write(event.data);
-          offset = event.offset;
-        } else {
-          exited = true;
+      stopEvents?.();
+      stopEvents = openTerminalStream(id, {
+        offset: () => offset,
+        onEvent: (event) => {
+          if (event.type === "output") {
+            if (event.reset) terminal.reset();
+            else if (offset !== undefined && event.offset <= offset) return;
+            terminal.write(event.data);
+            offset = event.offset;
+          } else {
+            exited = true;
+            connected = false;
+            terminal.options.disableStdin = true;
+            setExitCode(event.type === "exit" ? event.exitCode : null);
+            setStatus("exited");
+          }
+        },
+        onOpen: () => {
+          connected = true;
+          if (inputFailed) return;
+          terminal.options.disableStdin = false;
+          setStatus("ready");
+          fitAndResize();
+          writer.resize(terminal.cols, terminal.rows);
+          if (container.offsetWidth && container.offsetHeight) terminal.focus();
+        },
+        onError: (fatal) => {
           connected = false;
           terminal.options.disableStdin = true;
-          events?.close();
-          setExitCode(event.type === "exit" ? event.exitCode : null);
-          setStatus("exited");
-        }
-      };
-      events.onopen = () => {
-        connected = true;
-        if (inputFailed) return;
-        terminal.options.disableStdin = false;
-        setStatus("ready");
-        fitAndResize();
-        writer.resize(terminal.cols, terminal.rows);
-        if (container.offsetWidth && container.offsetHeight) terminal.focus();
-      };
-      events.onerror = () => {
-        if (disposed || exited) return;
-        connected = false;
-        terminal.options.disableStdin = true;
-        setStatus(events?.readyState === EventSource.CLOSED ? "error" : "connecting");
-      };
+          setStatus(fatal ? "error" : "connecting");
+        },
+      });
     };
 
     startRef.current = (async () => {
@@ -205,7 +204,7 @@ export function TerminalPanel({ tab, active, focusRequest = 0, position = "right
     const pageHide = () => {
       connected = false;
       terminal.options.disableStdin = true;
-      events?.close();
+      stopEvents?.();
       if (!exited && !inputFailed) setStatus("connecting");
     };
     const pageShow = (event: PageTransitionEvent) => { if (event.persisted) connect(); };
@@ -215,7 +214,7 @@ export function TerminalPanel({ tab, active, focusRequest = 0, position = "right
     window.addEventListener("online", connect);
     return () => {
       disposed = true;
-      events?.close();
+      stopEvents?.();
       void writer.stop();
       resizeObserver.disconnect();
       themeObserver.disconnect();

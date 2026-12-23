@@ -19,7 +19,7 @@ export async function runTerminalDockChecks({ browser, base, artifacts, otherWor
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     if (path === "/api/terminal" && request.method() === "POST") created.push(request.postDataJSON().id);
-    if (/^\/api\/terminal\/[^/]+\/events$/.test(path)) streams.push(path);
+    if (path === "/api/terminal/events") streams.push(path);
   });
 
   const dock = page.locator("#terminal-dock");

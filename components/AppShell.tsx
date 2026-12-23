@@ -28,8 +28,10 @@ import { LazyTerminalPanel as TerminalPanel, preloadTerminalPanel } from "./Lazy
 // syntax highlighting a second time and only matters once a file tab opens.
 const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false });
 const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false });
-const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false });
-const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false });
+const loadTasksView = () => import("./tasks/TasksView").then((m) => m.TasksView);
+const loadScheduledView = () => import("./scheduled/ScheduledView").then((m) => m.ScheduledView);
+const TasksView = dynamic(loadTasksView, { ssr: false });
+const ScheduledView = dynamic(loadScheduledView, { ssr: false });
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { SettingsPanel } from "./SettingsPanel";
 import { keepDocumentTitle } from "@/lib/document-title";
@@ -329,6 +331,20 @@ export function AppShell() {
   useEffect(() => { if (settingsSection) trackUsage(`settings.${settingsSection}`); }, [settingsSection]);
   useEffect(() => { if (rightPanelOpen) trackUsage("panel.right"); }, [rightPanelOpen]);
   const rightPanelFullWidth = rightPanelOpen && rightPanelExpanded && !isMobile;
+  useEffect(() => {
+    // Fetch the sidebar's two pages once the app is idle, so a click on them never
+    // waits for code. A failed speculative load is retried by the click itself.
+    const preload = () => {
+      void loadTasksView().catch(() => {});
+      void loadScheduledView().catch(() => {});
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(preload, { timeout: 3_000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = window.setTimeout(preload, 1_500);
+    return () => window.clearTimeout(id);
+  }, []);
   useEffect(() => {
     const preload = () => {
       // A failed speculative load must not make the on-demand loader's state

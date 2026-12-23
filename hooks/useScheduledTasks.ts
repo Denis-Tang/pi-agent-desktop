@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { scheduledApi } from "@/lib/scheduled-tasks/client";
 import type { SchedulerOwnerInfo } from "@/lib/scheduled-tasks/client";
-import { openSharedEventStream } from "@/lib/scheduled-tasks/shared-stream";
+import { subscribeAppEvents } from "@/lib/app-event-stream";
 import type { ScheduledTaskEvent, ScheduledTaskView } from "@/lib/scheduled-tasks/types";
 
 export interface ScheduledTasksState {
@@ -28,8 +28,8 @@ const INITIAL: ScheduledTasksState = {
 };
 
 /**
- * One store and one EventSource shared by the sidebar badge and the Scheduled
- * view. The stream only says that something changed; the list is refetched
+ * One store shared by the sidebar badge and the Scheduled view, fed by the page's
+ * app-wide event stream. The stream only says that something changed; the list is refetched
  * (debounced) rather than patched from event payloads.
  */
 let state = INITIAL;
@@ -99,10 +99,8 @@ function handleEvent(event: ScheduledTaskEvent): void {
 
 function connect(): void {
   if (stopStream) return;
-  stopStream = openSharedEventStream<ScheduledTaskEvent>({
-    url: "/api/scheduled-tasks/events",
-    name: "pi-web:scheduled-events",
-    onEvent: handleEvent,
+  stopStream = subscribeAppEvents({
+    onFrame: (frame) => { if (frame.type !== "running") handleEvent(frame); },
     onOpen: () => { void refreshScheduledTasks(); },
   });
 }

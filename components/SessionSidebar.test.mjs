@@ -38,10 +38,11 @@ test("the sidebar tree supports row-level keyboard navigation", () => {
 });
 
 test("streams running sessions and reconnects after visibility or network changes", () => {
-  assert.match(source, /new EventSource\("\/api\/agent\/running\/events"\)/);
+  // The connection itself, its reconnects included, is lib/app-event-stream.ts (tested there).
+  assert.match(source, /const unsubscribe = subscribeAppEvents\(\{/);
+  assert.match(source, /setRunningSessionIds\(new Set\(data\.runningSessionIds \?\? \[\]\)\)/);
   assert.match(source, /document\.addEventListener\("visibilitychange", onVisible\)/);
-  assert.match(source, /window\.addEventListener\("online", connect\)/);
-  assert.match(source, /source\?\.close\(\)/);
+  assert.match(source, /unsubscribe\(\);/);
 });
 
 test("re-adding an archived project restores it to the list", () => {
@@ -130,7 +131,7 @@ test("lifecycle refreshes bypass the cache while cross-window polling reuses it"
   // First paint uses the cheap summary listing, then hydrates after a delay.
   assert.match(source, /loadSessions\(true, false, true\)/);
   assert.match(source, /setTimeout\(\(\) => \{[\s\S]*?void loadSessions\(false, true\)/);
-  assert.match(source, /data\.sessionListVersion !== sessionListVersionRef\.current[\s\S]*?await loadSessions\(\)/);
+  assert.match(source, /data\.sessionListVersion !== sessionListVersionRef\.current[\s\S]*?void loadSessions\(\)/);
   assert.doesNotMatch(source, /sessionRefreshDone|sessionRefreshTimerRef|title=\{t\("sidebar\.refresh"\)\}/);
   assert.match(source, /loadSessions\(false, true\);[\s\S]*?onBackgroundTaskDone/);
 });
@@ -431,8 +432,12 @@ test("a project's sessions can all be deleted, keeping the running ones (S6)", a
   // Subagent runs go with their parent; scheduled runs and chats are not the project's list.
   assert.match(helper, /session\.relation\?\.kind === "subagent" \|\| session\.relation\?\.kind === "scheduled"/);
   assert.match(helper, /if \(runningSessionIds\.has\(session\.id\)\) kept \+= 1;\s*else ids\.push\(session\.id\);/);
-  // One by one through the session delete route, then the list reloads.
-  assert.match(helper, /for \(const id of target\.ids\)[\s\S]*?fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(id\)\}`, \{ method: "DELETE" \}\)/);
+  // Through the bulk route, which keeps a parent whose side chat or subagent runs;
+  // one DELETE per session would stop and remove that run. Then the list reloads.
+  assert.match(helper, /fetch\("\/api\/sessions\/delete", \{\s*method: "POST"/);
+  assert.doesNotMatch(helper, /method: "DELETE"/);
+  assert.match(helper, /target\.ids\.slice\(start, start \+ MAX_SESSION_DELETE_IDS\)/);
+  assert.match(helper, /if \(keptRunning > 0\) appNotify\.info/);
   assert.match(helper, /void loadSessions\(\);/);
   // A confirmation first, naming the running sessions it keeps.
   assert.match(source, /title=\{t\("sidebar\.deleteProjectSessionsHeading", \{ name: projectSessionsDelete\.name \}\)\}/);

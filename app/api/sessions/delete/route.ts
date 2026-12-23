@@ -2,8 +2,8 @@ import { parseWorkerSessionId } from "@/lib/worker-chat";
 import { workerConflict } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
-import { deleteSessions, MAX_SESSION_DELETE_IDS, type SessionDeleteResult } from "@/lib/session-delete";
-import { SESSION_ID_PATTERN } from "@/lib/session-ui-state-shared";
+import { deleteSessions, type SessionDeleteResult } from "@/lib/session-delete";
+import { MAX_SESSION_DELETE_IDS, SESSION_ID_PATTERN } from "@/lib/session-ui-state-shared";
 
 export const dynamic = "force-dynamic";
 

@@ -136,7 +136,9 @@ export async function executeRun(
     const promptDone = new Promise<void>((resolve) => { resolveDone = resolve; });
     let lastAssistant: Record<string, unknown> | undefined;
     let promptError: string | undefined;
-    let sessionEnded = false;
+    /** The run was cut short: its session closed, or the prompt was stopped, before a finished reply. */
+    let cutShort = false;
+    let settled = false;
     const askedFor = new Set<string>();
     unsubscribe = session.onEvent((event) => {
       if (event.type === "extension_ui_request") {
@@ -151,9 +153,15 @@ export async function executeRun(
       } else if (event.type === "prompt_error") {
         promptError = typeof event.errorMessage === "string" ? event.errorMessage : "Prompt failed";
       } else if (event.type === "prompt_done") {
+        settled = true;
+        if (event.aborted === true) cutShort = true;
         resolveDone();
       } else if (event.type === "session_shutdown" || event.type === "session_ended") {
-        sessionEnded = true;
+        // Closing after prompt_done says nothing about the run. Before it, only a
+        // complete last reply ("stop") counts as a finished run: a session closed
+        // between tool calls leaves a last reply that asked for a tool.
+        if (!settled && lastAssistant?.stopReason !== "stop") cutShort = true;
+        settled = true;
         resolveDone();
       }
     });
@@ -183,7 +191,7 @@ export async function executeRun(
       const message = typeof lastAssistant?.errorMessage === "string" ? lastAssistant.errorMessage : "Model request failed";
       return { status: "failed", error: message, sessionId, countsAsFailure: true };
     }
-    if (stopReason === "aborted" || (sessionEnded && !lastAssistant)) {
+    if (stopReason === "aborted" || cutShort) {
       return { status: "aborted", error: "Stopped by the user", errorCode: "stopped", sessionId, countsAsFailure: false };
     }
     return { status: "succeeded", sessionId, countsAsFailure: false };

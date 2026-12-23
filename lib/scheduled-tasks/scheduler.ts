@@ -181,7 +181,12 @@ export class Scheduler {
       if (!wasOwner) this.recoverOrphanedRuns();
       for (const task of this.dueTasks()) {
         if (this.stopping) break;
-        await this.handleTask(task);
+        try {
+          await this.handleTask(task);
+        } catch (error) {
+          // One task's files being locked or damaged must not hold back the others.
+          console.error(`[pi-web] scheduled task ${task.id} could not be started:`, error instanceof Error ? error.message : error);
+        }
       }
     } catch (error) {
       console.error("[pi-web] scheduled task tick failed:", error instanceof Error ? error.message : error);
@@ -200,13 +205,17 @@ export class Scheduler {
 
     if (decision.action === "drop") {
       if (!this.claimSlot(task, since, decision.scheduledFor)) return;
-      this.recordSkipped(task, decision.scheduledFor, "app-asleep", decision.skippedSlots);
+      this.orReleaseSlot(task, decision.scheduledFor, () => {
+        this.recordSkipped(task, decision.scheduledFor, "app-asleep", decision.skippedSlots);
+      });
       return;
     }
 
     if (this.hasLiveRun(task.id)) {
       if (!this.claimSlot(task, since, decision.scheduledFor)) return;
-      this.recordSkipped(task, decision.scheduledFor, "overlap", decision.skippedSlots);
+      this.orReleaseSlot(task, decision.scheduledFor, () => {
+        this.recordSkipped(task, decision.scheduledFor, "overlap", decision.skippedSlots);
+      });
       return;
     }
     // Over the cap: leave the slot unclaimed so a later tick picks it up.
@@ -214,11 +223,11 @@ export class Scheduler {
     const claimed = this.claimSlot(task, since, decision.scheduledFor);
     if (!claimed) return;
 
-    const started = this.begin(claimed, {
+    const started = this.orReleaseSlot(task, decision.scheduledFor, () => this.begin(claimed, {
       trigger: decision.trigger,
       scheduledFor: decision.scheduledFor.toISOString(),
       skippedSlots: decision.skippedSlots,
-    });
+    }));
     // The run outlives this tick; its outcome is recorded by begin().
     started.done.catch(() => undefined);
   }
@@ -248,6 +257,24 @@ export class Scheduler {
       next[index] = claimed;
       return { tasks: next, result: claimed };
     }, this.agentDir);
+  }
+
+  /**
+   * Run the step that follows a claim, and hand the slot back if it throws. The
+   * claim is stored before the run record, whose file has its own lock: without
+   * this, a lock held for a moment would lose the slot, and a one-time task,
+   * already switched off by the claim, would never run at all.
+   */
+  private orReleaseSlot<T>(task: ScheduledTask, slot: Date, step: () => T): T {
+    try {
+      return step();
+    } catch (error) {
+      const claimedAt = slot.toISOString();
+      updateTask(task.id, (current) => (current.lastScheduledFor === claimedAt
+        ? { ...current, lastScheduledFor: task.lastScheduledFor, enabled: task.schedule.kind === "once" ? task.enabled : current.enabled }
+        : current), this.agentDir);
+      throw error;
+    }
   }
 
   private recordSkipped(task: ScheduledTask, slot: Date, reason: "app-asleep" | "overlap", skippedSlots: number): void {
@@ -342,7 +369,12 @@ export class Scheduler {
           };
         } else {
           outcome = await executeRun(task, { runId, trigger: info.trigger, scheduledFor: info.scheduledFor }, this.options.runnerDeps, (sessionId) => {
-            const withSession = updateRun(task.id, runId, (run) => ({ ...run, sessionId }), this.agentDir) ?? { ...record, sessionId };
+            let withSession: ScheduledRun = { ...record, sessionId };
+            try {
+              withSession = updateRun(task.id, runId, (run) => ({ ...run, sessionId }), this.agentDir) ?? withSession;
+            } catch {
+              // The final update stores the session id too; a held lock must not fail the run.
+            }
             emitScheduledTaskEvent({ type: "run_started", taskId: task.id, taskName: task.name, runId, sessionId, trigger: info.trigger });
             announce(withSession);
           }, () => {

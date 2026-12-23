@@ -3,6 +3,7 @@ import {
   getRunningRpcSessionIds,
   subscribeRunningSessions,
 } from "@/lib/rpc-manager";
+import { getScheduler, subscribeScheduledTaskEvents } from "@/lib/scheduled-tasks";
 import { getSessionListVersion } from "@/lib/session-reader";
 import { getSessionUiStateRevision } from "@/lib/session-ui-state";
 
@@ -10,7 +11,8 @@ export const dynamic = "force-dynamic";
 
 // GET /api/agent/running/events - SSE stream of the set of currently-running
 // session ids. Pushes an update whenever any session starts or stops working,
-// so the sidebar never has to poll.
+// so the sidebar never has to poll. Scheduled-task events travel on it too: it is
+// the page's one app-wide stream (lib/app-event-stream.ts says why).
 export async function GET(req: Request) {
   let dispose = () => {};
   const stream = new ReadableStream({
@@ -61,12 +63,15 @@ export async function GET(req: Request) {
       const nextUnsubscribe = subscribeRunningSessions((ids) => {
         encode(frame(ids));
       });
-      if (closed) nextUnsubscribe();
-      else unsubscribe = nextUnsubscribe;
+      const unsubscribeScheduled = subscribeScheduledTaskEvents(encode);
+      const unsubscribeAll = () => { nextUnsubscribe(); unsubscribeScheduled(); };
+      if (closed) unsubscribeAll();
+      else unsubscribe = unsubscribeAll;
 
       // Initial snapshot so the client renders the correct state immediately.
       // (A duplicate frame here is harmless: the client just sets the same set.)
       encode(frame(getRunningRpcSessionIds()));
+      encode({ type: "scheduler_owner", owner: getScheduler().isOwner() });
 
       // Heartbeat to keep the connection alive through proxies/timeouts.
       if (!closed) heartbeat = setInterval(() => {
