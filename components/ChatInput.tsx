@@ -1492,28 +1492,33 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     };
   }, []);
 
-  const runBuiltinCommand = useCallback(async (msg: string): Promise<boolean> => {
-    if (attachedImages.length || attachedFilesRef.current.length || !msg.startsWith("/") || !onBuiltinCommand) return false;
-    if (builtinCommandPendingRef.current) return true;
-    builtinCommandPendingRef.current = true;
-    setBuiltinCommandPending(true);
-    try {
-      const result = await onBuiltinCommand(msg);
-      if (!result.handled) return false;
-      if (!result.error && canClearBuiltinCommandInput(valueRef.current, attachedImagesRef.current.length, msg)) clearInput();
-      return true;
-    } finally {
-      builtinCommandPendingRef.current = false;
-      setBuiltinCommandPending(false);
-    }
-  }, [attachedImages.length, clearInput, onBuiltinCommand]);
-
   const submissionPendingRef = useRef(false);
   const submissionGenerationRef = useRef(0);
   useEffect(() => () => {
     submissionGenerationRef.current += 1;
     submissionPendingRef.current = false;
   }, [draftKey]);
+
+  const runBuiltinCommand = useCallback(async (msg: string): Promise<boolean> => {
+    if (attachedImages.length || attachedFilesRef.current.length || !msg.startsWith("/") || !onBuiltinCommand) return false;
+    if (builtinCommandPendingRef.current) return true;
+    const generation = submissionGenerationRef.current;
+    builtinCommandPendingRef.current = true;
+    setBuiltinCommandPending(true);
+    try {
+      const result = await onBuiltinCommand(msg);
+      if (!result.handled) return false;
+      if (generation === submissionGenerationRef.current
+        && !result.error
+        && canClearBuiltinCommandInput(valueRef.current, attachedImagesRef.current.length, msg)) {
+        clearInput();
+      }
+      return true;
+    } finally {
+      builtinCommandPendingRef.current = false;
+      setBuiltinCommandPending(false);
+    }
+  }, [attachedImages.length, clearInput, onBuiltinCommand]);
 
   // Reference expansion can await network IO. One shared gate covers Send and
   // both queue actions, and an old request must never clear a newer draft.
@@ -1659,18 +1664,24 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (!needsServerSearch || !cwd || !atQueryText) return;
     const fetchCwd = cwd;
     const query = atQueryText;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}&q=${encodeURIComponent(query)}`)
+      fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}&q=${encodeURIComponent(query)}`, { signal: controller.signal })
         .then((res) => {
           if (!res.ok) throw new Error(`file search failed: ${res.status}`);
           return res.json() as Promise<{ matches?: FileIndexEntry[] }>;
         })
-        .then((data) => setAtServerResult({ cwd: fetchCwd, query, matches: data.matches ?? [] }))
+        .then((data) => {
+          if (!controller.signal.aborted) setAtServerResult({ cwd: fetchCwd, query, matches: data.matches ?? [] });
+        })
         .catch(() => {
           // Keep showing local matches; the next keystroke retries.
         });
     }, 150);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [needsServerSearch, atQueryText, cwd]);
 
   const serverResultInUse = needsServerSearch
@@ -1702,24 +1713,32 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (fileIndexFetchingRef.current === cwd) return;
     fileIndexFetchingRef.current = cwd;
     const fetchCwd = cwd;
+    const controller = new AbortController();
     setFileIndexLoading(true);
-    fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}`)
+    fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}`, { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error(`file index failed: ${res.status}`);
         return res.json() as Promise<{ files?: string[]; truncated?: boolean }>;
       })
       .then((data) => {
+        if (controller.signal.aborted) return;
         setFileIndex({ cwd: fetchCwd, entries: buildEntriesFromFiles(data.files ?? []), truncated: !!data.truncated });
         fileIndexMetaRef.current = { cwd: fetchCwd, fetchedAt: Date.now() };
       })
       .catch(() => {
+        if (controller.signal.aborted) return;
         // Leave any previous index in place; next open retries.
         fileIndexMetaRef.current = null;
       })
       .finally(() => {
-        fileIndexFetchingRef.current = null;
-        setFileIndexLoading(false);
+        if (fileIndexFetchingRef.current === fetchCwd) fileIndexFetchingRef.current = null;
+        if (!controller.signal.aborted) setFileIndexLoading(false);
       });
+    return () => {
+      controller.abort();
+      if (fileIndexFetchingRef.current === fetchCwd) fileIndexFetchingRef.current = null;
+      setFileIndexLoading(false);
+    };
   }, [atTokenActive, cwd]);
 
   const applyAtCompletion = useCallback((entry: FileIndexEntry) => {

@@ -585,6 +585,8 @@ test("locks built-in command submission until it settles", async () => {
     }
     return ts.forEachChild(node, findCallback);
   }
+  const submissionGenerationRef = { current: 0 };
+  let cleared = 0;
   const callback = new Script(ts.transpileModule(findCallback(source).getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText).runInNewContext({
@@ -592,8 +594,9 @@ test("locks built-in command submission until it settles", async () => {
     attachedFilesRef: { current: [] }, composeMessageWithAttachedFiles,
     attachedImagesRef: { current: [] },
     builtinCommandPendingRef: { current: false },
+    submissionGenerationRef,
     canClearBuiltinCommandInput,
-    clearInput() {},
+    clearInput() { cleared += 1; },
     onBuiltinCommand: async () => new Promise((resolve) => { callback.resolve = resolve; }),
     setBuiltinCommandPending(value) { callback.pendingStates.push(value); },
     valueRef: { current: "/reload" },
@@ -606,7 +609,16 @@ test("locks built-in command submission until it settles", async () => {
   assert.deepEqual(callback.pendingStates, [true]);
   callback.resolve({ handled: true });
   assert.equal(await first, true);
+  assert.equal(cleared, 1);
   assert.deepEqual(callback.pendingStates, [true, false]);
+
+  // Switching sessions while an async built-in is pending bumps the generation
+  // and must not wipe the new session's draft even if its text matches.
+  const second = callback("/reload");
+  submissionGenerationRef.current += 1;
+  callback.resolve({ handled: true });
+  assert.equal(await second, true);
+  assert.equal(cleared, 1);
   assert.match(sourceText, /<fieldset\s+disabled=\{builtinCommandPending \|\| remoteStart\?\.sending\}\s+aria-busy=\{builtinCommandPending \|\| remoteStart\?\.sending\}/);
 });
 

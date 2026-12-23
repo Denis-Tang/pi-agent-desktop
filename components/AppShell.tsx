@@ -684,7 +684,10 @@ export function AppShell() {
       if (!inside) setTopMoreOpen(false);
     };
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isImeComposing(event)) setTopMoreOpen(false);
+      if (event.key === "Escape" && !isImeComposing(event)) {
+        event.preventDefault();
+        setTopMoreOpen(false);
+      }
     };
 
     document.addEventListener("mousedown", handlePointerDown);
@@ -708,7 +711,10 @@ export function AppShell() {
       if (!topBarRef.current?.contains(event.target as Node)) setActiveTopPanel(null);
     };
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isImeComposing(event)) setActiveTopPanel(null);
+      if (event.key === "Escape" && !isImeComposing(event)) {
+        event.preventDefault();
+        setActiveTopPanel(null);
+      }
     };
 
     document.addEventListener("mousedown", handlePointerDown);
@@ -929,11 +935,10 @@ export function AppShell() {
     if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
   }, [isMobile]);
 
-  useEffect(() => {
-    if (desktopMode) {
-      void setCloseQuitsNative(getPrefBool(APP_PREF_KEYS.closeQuits, false));
-    }
-  }, [desktopMode]);
+  useEffect(() => () => {
+    if (autoNameTimerRef.current) clearTimeout(autoNameTimerRef.current);
+    if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
+  }, []);
 
   const { state: connectionState, retry: retryConnection } = useDesktopConnection(desktopMode);
 
@@ -1901,8 +1906,16 @@ export function AppShell() {
       if (!replacement && !remaining.length) setTerminalDockOpen(false);
       return;
     }
-    setActiveFileTabId((current) => current !== tab.id ? current : replacement?.id ?? remaining.at(-1)?.id ?? fileTabs.at(-1)?.id ?? null);
-    if (!replacement && !remaining.length && !fileTabs.length && !artifactTabs.length) setRightPanelOpen(false);
+    setActiveFileTabId((current) => (
+      current !== tab.id
+        ? current
+        : replacement?.id
+          ?? remaining.at(-1)?.id
+          ?? fileTabs.at(-1)?.id
+          ?? artifactTabs.at(-1)?.id
+          ?? (visibleSideTabs.at(-1) ? `agent:${visibleSideTabs.at(-1)!.sessionId}` : null)
+    ));
+    if (!replacement && !remaining.length && !fileTabs.length && !artifactTabs.length && !visibleSideTabs.length) setRightPanelOpen(false);
   };
 
   const handleCloseFileTab = useCallback((tabId: string) => {
@@ -2262,7 +2275,7 @@ export function AppShell() {
   );
 
   const renderProjectTrustWarning = (mobileBanner: boolean) => {
-    if (isChatWorkspaceActive || !showChat || !projectTrust?.requiresTrust || projectTrust.trusted) return null;
+    if (pageOpen || isChatWorkspaceActive || !showChat || !projectTrust?.requiresTrust || projectTrust.trusted) return null;
     return (
       <button
         type="button"
@@ -2528,28 +2541,6 @@ export function AppShell() {
             <span>{topBarTitle}</span>
             <small>{topBarSubtitle}</small>
           </div>
-          {showChat && !pageOpen && projectTrust?.requiresTrust && !projectTrust.trusted && (
-            <button
-              type="button"
-              onClick={() => {
-                setProjectTrustError(null);
-                setProjectTrustDialogOpen(true);
-              }}
-              title={translate("trust.resourcesNotLoaded")}
-              aria-label={translate("trust.resourcesNotLoaded")}
-              style={{
-                position: "relative",
-                display: "flex",
-                alignItems: "stretch",
-                flex: 1,
-                minWidth: 0,
-                height: "100%",
-              }}
-            >
-              <AtelierIcon kind="shield" size={13} />
-              {!isMobile && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{translate("trust.resourcesNotLoaded")}</span>}
-            </button>
-          )}
           {showChat && !pageOpen && (
             <div className="app-topbar-actions" style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
               {/* Branches opens from the More menu; this instance only hosts its dropdown. */}
