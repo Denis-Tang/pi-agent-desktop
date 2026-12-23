@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { lstatSync } from "fs";
 import path from "path";
+import { isCloudCwd, isWorkerCloudPath } from "@/lib/cloud-cwd";
+import { isCredentialPath } from "@/lib/credential-paths";
 import { getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isWindowsAbsolutePath } from "@/lib/file-access";
 import { getGitFileDiff } from "@/lib/git-changes";
 import { hasParentDirectorySegment } from "@/lib/path-security";
@@ -33,6 +35,16 @@ export async function GET(request: NextRequest) {
     }
     if (!filePath || (!filePath.startsWith("/") && !isWindowsAbsolutePath(filePath))) {
       return NextResponse.json({ error: "path must be an absolute path" }, { status: 400 });
+    }
+
+    if (
+      isCredentialPath(cwd)
+      || isCredentialPath(filePath)
+      || isCloudCwd(cwd)
+      || isWorkerCloudPath(cwd)
+      || isWorkerCloudPath(filePath)
+    ) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
     const allowedRoots = await getAllowedFileRoots();

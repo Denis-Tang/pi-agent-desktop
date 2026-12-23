@@ -63,6 +63,8 @@ test("pi's other secret stores are refused too", async () => {
     ".pi/agent/web-push.json",
     ".pi/agent/web-search.json",
     ".pi/agent/pi-web/relay-identity.json",
+    ".pi/agent/pi-web/relay.json",
+    ".pi/agent/pi-web/settings.json",
   ]) {
     const target = write(relative, "{\"apiKey\":\"sk-test\"}");
     const response = await get(target, "read");
@@ -71,6 +73,18 @@ test("pi's other secret stores are refused too", async () => {
   }
   // Settings that hold no secret stay viewable.
   assert.equal(isCredentialPath(path.join(home, ".pi", "agent", "settings.json"), home), false);
+
+  // Custom PI_CODING_AGENT_DIR outside ~/.pi/agent is protected too.
+  const customAgentDir = path.join(home, "custom-agent");
+  const prev = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = customAgentDir;
+  try {
+    assert.equal(isCredentialPath(path.join(customAgentDir, "auth.json"), home), true);
+    assert.equal(isCredentialPath(path.join(customAgentDir, "pi-web", "relay.json"), home), true);
+    assert.equal(isCredentialPath(path.join(customAgentDir, "settings.json"), home), false);
+  } finally {
+    process.env.PI_CODING_AGENT_DIR = prev;
+  }
 });
 
 test("ordinary files under the same root still open", async () => {
