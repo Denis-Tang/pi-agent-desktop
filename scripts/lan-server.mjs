@@ -23,9 +23,13 @@ if (exposure?.fatal) process.exit(1);
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const nextBin = path.join(root, "node_modules", "next", "dist", "bin", "next");
+const childEnv = { ...process.env, PI_WEB_HOSTNAME: HOSTNAME };
+delete childEnv.__NEXT_PRIVATE_STANDALONE_CONFIG;
+delete childEnv.__NEXT_PRIVATE_ORIGIN;
+
 const child = spawn(process.execPath, [nextBin, mode, "-H", HOSTNAME, "-p", "30141"], {
   cwd: root,
   stdio: "inherit",
-  env: { ...process.env, PI_WEB_HOSTNAME: HOSTNAME },
+  env: childEnv,
 });
 wireChildProcessLifecycle(child);

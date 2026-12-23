@@ -14,17 +14,25 @@ function stripComments(source) {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
 }
 
-function sourceFiles(dir) {
+function walkFiles(dir, extension) {
   const out = [];
   for (const entry of readdirSync(join(rootDir, dir), { withFileTypes: true })) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name !== "node_modules") out.push(...sourceFiles(path));
-    } else if (/\.tsx?$/.test(entry.name) && !/\.test\./.test(entry.name)) {
+      if (entry.name !== "node_modules") out.push(...walkFiles(path, extension));
+    } else if (extension.test(entry.name) && !/\.test\./.test(entry.name)) {
       out.push(path);
     }
   }
   return out;
+}
+
+function sourceFiles(dir) {
+  return walkFiles(dir, /\.tsx?$/);
+}
+
+function scriptAndSourceFiles(dir) {
+  return walkFiles(dir, /\.[cm]?[jt]sx?$/);
 }
 
 function homedirCalls(source) {
@@ -143,8 +151,13 @@ test("Windows paths open through explorer.exe, never cmd.exe /C start", () => {
   const rust = readdirSync(join(rootDir, "src-tauri", "src"), { recursive: true })
     .filter((name) => name.endsWith(".rs"))
     .map((name) => join("src-tauri", "src", name));
-  const offenders = [...rust, ...["lib", "app", "scripts"].flatMap(sourceFiles)]
-    .filter((path) => cmdStartCalls(read(path)).length > 0);
+  const scriptFiles = scriptAndSourceFiles("scripts");
+  assert.ok(scriptFiles.length > 0, "the scripts file scan found nothing: update this test");
+  const offenders = [
+    ...rust,
+    ...["lib", "app"].flatMap(scriptAndSourceFiles),
+    ...scriptFiles,
+  ].filter((path) => cmdStartCalls(read(path)).length > 0);
   assert.deepEqual(offenders, [], 'spawn "explorer.exe" with the path as its own argument');
   assert.match(read("src-tauri/src/lib.rs"), /Command::new\("explorer\.exe"\)/);
 });

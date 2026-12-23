@@ -6,12 +6,16 @@ const require = createRequire(import.meta.url);
 const tauriCli = require.resolve("@tauri-apps/cli/tauri.js");
 const desktopApiToken = randomBytes(32).toString("hex");
 
+const childEnv = {
+  ...process.env,
+  PI_DESKTOP_API_TOKEN: desktopApiToken,
+};
+delete childEnv.__NEXT_PRIVATE_STANDALONE_CONFIG;
+delete childEnv.__NEXT_PRIVATE_ORIGIN;
+
 const child = spawn(process.execPath, [tauriCli, "dev", ...process.argv.slice(2)], {
   stdio: "inherit",
-  env: {
-    ...process.env,
-    PI_DESKTOP_API_TOKEN: desktopApiToken,
-  },
+  env: childEnv,
 });
 
 child.once("error", (error) => {

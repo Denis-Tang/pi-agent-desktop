@@ -23,7 +23,9 @@ export function normalizeVersion(value) {
 function versionParts(value) {
   const normalized = normalizeVersion(value);
   const [withoutBuild] = normalized.split("+");
-  const [core, prerelease = ""] = withoutBuild.split("-");
+  const dash = withoutBuild.indexOf("-");
+  const core = dash === -1 ? withoutBuild : withoutBuild.slice(0, dash);
+  const prerelease = dash === -1 ? "" : withoutBuild.slice(dash + 1);
   const numbers = core.split(".").map(Number);
   while (numbers.length < 3) numbers.push(0);
   return { normalized, numbers, prerelease: prerelease ? prerelease.split(".") : [] };
