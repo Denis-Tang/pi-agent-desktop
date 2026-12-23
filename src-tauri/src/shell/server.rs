@@ -123,13 +123,26 @@ impl Drop for DesktopServer {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    fn spawn_exiting_child() -> Child {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd.exe")
+                .args(["/C", "exit", "0"])
+                .spawn()
+                .expect("spawn cmd.exe")
+        }
+        #[cfg(not(windows))]
+        {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("spawn /bin/sh")
+        }
+    }
+
     #[test]
     fn try_wait_child_clears_reaped_handle_so_stop_is_a_noop() {
-        let child = std::process::Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .spawn()
-            .expect("spawn /bin/sh");
+        let child = spawn_exiting_child();
         let server = DesktopServer::running(child);
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut status = None;
