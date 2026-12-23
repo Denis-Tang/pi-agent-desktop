@@ -7,8 +7,8 @@
 //   node scripts/inline-style-tokens.mjs           print current counts
 //   node scripts/inline-style-tokens.mjs update    lower the baseline to the current counts
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 export const BASELINE_PATH = join(root, "scripts/inline-style-baseline.json");
@@ -54,7 +54,7 @@ export function readBaseline() {
   return JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const counts = countComponents();
   if (process.argv[2] === "update") {
     const previous = readBaseline().files;

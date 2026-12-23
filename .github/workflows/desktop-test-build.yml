@@ -96,8 +96,8 @@ jobs:
         env:
           LABEL: ${{ inputs.label }}
         run: |
-          if ! [[ "$LABEL" =~ ^[A-Za-z0-9._-]{1,40}$ ]]; then
-            echo "::error::label must match ^[A-Za-z0-9._-]{1,40}$"
+          if [[ "${#LABEL}" -lt 1 || "${#LABEL}" -gt 40 ]] || ! [[ "$LABEL" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$ ]]; then
+            echo "::error::label must be 1-40 chars matching SemVer prerelease syntax ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$"
             exit 1
           fi
           base="$(node -p "require('./src-tauri/pi-agent-desktop-package.json').version")"
