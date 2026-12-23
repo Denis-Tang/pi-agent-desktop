@@ -1,8 +1,10 @@
-import { existsSync } from "fs";
-import { dirname, relative, resolve, isAbsolute } from "path";
+import { existsSync, realpathSync } from "fs";
+import { dirname, resolve } from "path";
 import { NextResponse } from "next/server";
 import { chatDownloadsDir, isNetworkExposedServer } from "@/lib/chat-file-access";
 import { isFileManagerSupported, launchFileManager } from "@/lib/open-in-file-manager";
+import { isExistingPathWithinRoots, isPathWithinRoots } from "@/lib/path-security";
+import { samePath } from "@/lib/paths";
 import { isLocalRequest } from "@/lib/remote-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
@@ -33,12 +35,17 @@ export async function POST(request: Request) {
     }
     const target = resolve(body.path);
     const downloads = resolve(chatDownloadsDir());
-    const rel = relative(downloads, target);
-    if (rel.startsWith("..") || isAbsolute(rel)) {
+    const allowedRoots = new Set([downloads]);
+    if (!isPathWithinRoots(target, allowedRoots)) {
       return NextResponse.json({ error: "access-denied" }, { status: 403 });
     }
     if (!existsSync(target)) return NextResponse.json({ error: "not-found" }, { status: 404 });
-    await launchFileManager(rel === "" ? target : dirname(target));
+    if (!isExistingPathWithinRoots(target, allowedRoots)) {
+      return NextResponse.json({ error: "access-denied" }, { status: 403 });
+    }
+    const realTarget = realpathSync(target);
+    const realDownloads = realpathSync(downloads);
+    await launchFileManager(samePath(realTarget, realDownloads) ? realTarget : dirname(realTarget));
     return NextResponse.json({ opened: true });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
