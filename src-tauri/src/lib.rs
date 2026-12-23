@@ -184,6 +184,15 @@ fn explorer_select_arg(path: &Path) -> Result<std::ffi::OsString, String> {
     Ok(arg)
 }
 
+#[cfg(unix)]
+fn reap_child(mut child: Child) {
+    let _ = thread::Builder::new()
+        .name("reap-file-opener".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}
+
 fn open_path_with_default_app(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("Path does not exist: {}", path.display()));
@@ -191,10 +200,11 @@ fn open_path_with_default_app(path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("/usr/bin/open")
+        let child = Command::new("/usr/bin/open")
             .arg(path)
             .spawn()
             .map_err(|error| error.to_string())?;
+        reap_child(child);
         return Ok(());
     }
 
@@ -214,10 +224,11 @@ fn open_path_with_default_app(path: &Path) -> Result<(), String> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Command::new("xdg-open")
+        let child = Command::new("xdg-open")
             .arg(path)
             .spawn()
             .map_err(|error| error.to_string())?;
+        reap_child(child);
         return Ok(());
     }
 
@@ -232,11 +243,12 @@ fn reveal_path_in_file_manager(path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("/usr/bin/open")
+        let child = Command::new("/usr/bin/open")
             .args(["-R"])
             .arg(path)
             .spawn()
             .map_err(|error| error.to_string())?;
+        reap_child(child);
         return Ok(());
     }
 
@@ -265,10 +277,11 @@ fn reveal_path_in_file_manager(path: &Path) -> Result<(), String> {
         } else {
             path.parent().unwrap_or(path)
         };
-        Command::new("xdg-open")
+        let child = Command::new("xdg-open")
             .arg(parent)
             .spawn()
             .map_err(|error| error.to_string())?;
+        reap_child(child);
         return Ok(());
     }
 
@@ -309,13 +322,20 @@ const LAUNCHABLE_EXTENSIONS: &[&str] = &[
     "cmd",
     "msi",
     "msp",
+    "msix",
+    "appx",
+    "appinstaller",
+    "msc",
+    "chm",
     "scr",
     "pif",
     "cpl",
     "hta",
+    "vb",
     "vbs",
     "vbe",
     "jse",
+    "ws",
     "wsf",
     "wsh",
     "ps1",
@@ -328,42 +348,69 @@ const LAUNCHABLE_EXTENSIONS: &[&str] = &[
     "desktop",
     "appimage",
     "run",
-    // Java archives start a program on every platform with a JRE.
+    // Java archives and Web Start descriptors start a program on every platform with a JRE.
     "jar",
+    "jnlp",
 ];
+
+/// Extract the effective extension of a path, stripping trailing dots and ASCII
+/// whitespace that Windows ignores when matching file associations (`evil.exe.`).
+fn effective_extension(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    let trimmed = name.trim_end_matches(|ch: char| ch == '.' || ch.is_ascii_whitespace());
+    let dot = trimmed.rfind('.')?;
+    if dot == 0 {
+        return None;
+    }
+    let ext = &trimmed[dot + 1..];
+    (!ext.is_empty()).then_some(ext)
+}
 
 /// Whether opening `path` with the default application would run it.
 fn is_launchable_path(path: &Path) -> bool {
-    let by_extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            LAUNCHABLE_EXTENSIONS
-                .iter()
-                .any(|launchable| launchable.eq_ignore_ascii_case(extension))
-        });
+    let ext = effective_extension(path);
+    let by_extension = ext.is_some_and(|extension| {
+        LAUNCHABLE_EXTENSIONS
+            .iter()
+            .any(|launchable| launchable.eq_ignore_ascii_case(extension))
+    });
     // Windows Script Host runs `.js` files; elsewhere they open in an editor.
     #[cfg(target_os = "windows")]
-    let by_extension = by_extension
-        || path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("js"));
+    let by_extension =
+        by_extension || ext.is_some_and(|extension| extension.eq_ignore_ascii_case("js"));
     // Only the extension decides, never the mode bits: exFAT / FAT / NTFS
     // volumes report every file as 0777, so an execute-bit check would refuse
     // every PDF on a USB drive.
     by_extension
 }
 
-#[tauri::command]
-fn open_path(path: String) -> Result<(), String> {
-    let path = Path::new(&path);
+fn validate_openable_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("An absolute path is required".into());
+    }
     if is_launchable_path(path) {
         return Err(format!(
             "Not opening a program with the default app: {}. Reveal it in the file manager instead.",
             path.display()
         ));
     }
+    // Check the resolved target too so a benign-looking symlink (`notes.txt -> evil.app`)
+    // cannot bypass the launchable-extension guard.
+    if let Ok(canonical) = fs::canonicalize(path) {
+        if is_launchable_path(&canonical) {
+            return Err(format!(
+                "Not opening a program with the default app: {}. Reveal it in the file manager instead.",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    let path = Path::new(&path);
+    validate_openable_path(path)?;
     open_path_with_default_app(path)
 }
 
@@ -382,7 +429,11 @@ fn open_log_dir(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn reveal_item_in_dir(path: String) -> Result<(), String> {
-    reveal_path_in_file_manager(Path::new(&path))
+    let path = Path::new(&path);
+    if !path.is_absolute() {
+        return Err("An absolute path is required".into());
+    }
+    reveal_path_in_file_manager(path)
 }
 
 /// Launch Services' answer to Finder's "Open With": every application that can
@@ -600,18 +651,60 @@ fn parse_login_shell_env(stdout: &str) -> LoginShellEnv {
 }
 
 #[cfg(all(feature = "custom-protocol", unix))]
+const LOGIN_SHELL_ENV_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[cfg(all(feature = "custom-protocol", unix))]
 fn login_shell_env() -> LoginShellEnv {
+    let fallback_path = || env::var("PATH").ok().filter(|path| !path.is_empty());
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-    let Ok(output) = Command::new(shell)
+    let Ok(mut child) = Command::new(shell)
         .args(["-l", "-c", "/usr/bin/env"])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
     else {
-        return LoginShellEnv::default();
+        return LoginShellEnv {
+            path: fallback_path(),
+            forwarded: Vec::new(),
+        };
     };
-    if !output.status.success() {
-        return LoginShellEnv::default();
+    let reader = child.stdout.take().map(|mut stdout| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            bytes
+        })
+    });
+    let deadline = Instant::now() + LOGIN_SHELL_ENV_TIMEOUT;
+    let exited_ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break false,
+        }
+    };
+    let stdout = reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if !exited_ok {
+        return LoginShellEnv {
+            path: fallback_path(),
+            forwarded: Vec::new(),
+        };
     }
-    parse_login_shell_env(&String::from_utf8_lossy(&output.stdout))
+    let mut parsed = parse_login_shell_env(&String::from_utf8_lossy(&stdout));
+    if parsed.path.is_none() {
+        parsed.path = fallback_path();
+    }
+    parsed
 }
 
 #[cfg(all(feature = "custom-protocol", windows))]
@@ -667,7 +760,7 @@ fn child_process_compatible_path(path: &Path) -> PathBuf {
 #[cfg(feature = "custom-protocol")]
 fn server_process_path(node_path: &Path, inherited: &str) -> Option<std::ffi::OsString> {
     let mut paths = vec![node_path.parent()?.to_path_buf()];
-    paths.extend(env::split_paths(&inherited));
+    paths.extend(env::split_paths(inherited).filter(|segment| !segment.as_os_str().is_empty()));
     env::join_paths(paths).ok()
 }
 
@@ -1098,7 +1191,7 @@ fn start_packaged_server(
 
 #[cfg(test)]
 mod launch_guard_tests {
-    use super::is_launchable_path;
+    use super::{is_launchable_path, validate_openable_path};
     use std::path::Path;
 
     #[test]
@@ -1114,6 +1207,13 @@ mod launch_guard_tests {
             "/tmp/x/a.AppImage",
             "/tmp/x/a.jar",
             "/tmp/x/a.pkg",
+            "/tmp/x/a.msc",
+            "/tmp/x/a.chm",
+            "/tmp/x/a.msix",
+            "/tmp/x/a.jnlp",
+            "/tmp/x/evil.exe.",
+            "/tmp/x/evil.bat   ",
+            "/tmp/x/evil.cmd. .",
         ] {
             assert!(is_launchable_path(Path::new(name)), "{name}");
         }
@@ -1127,9 +1227,30 @@ mod launch_guard_tests {
             "/tmp/x/image.png",
             "/tmp/x/page.html",
             "/tmp/x/data.json",
+            "/tmp/x/.exe",
         ] {
             assert!(!is_launchable_path(Path::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn relative_paths_are_rejected_for_open_path() {
+        assert!(validate_openable_path(Path::new("notes.md")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_to_launchable_file_is_rejected() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("pi-launch-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("payload.command");
+        std::fs::write(&target, "#!/bin/sh\n").unwrap();
+        let link = dir.join("harmless.txt");
+        symlink(&target, &link).unwrap();
+        assert!(validate_openable_path(&link).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -1150,6 +1271,8 @@ mod launch_guard_tests {
 #[cfg(test)]
 mod login_shell_env_tests {
     use super::{parse_login_shell_env, LoginShellEnv};
+    #[cfg(feature = "custom-protocol")]
+    use std::{env, path::Path};
 
     #[test]
     fn reads_path_and_github_tokens_last_assignment_wins() {
@@ -1170,6 +1293,20 @@ mod login_shell_env_tests {
     fn empty_and_missing_values_are_not_forwarded() {
         let env = parse_login_shell_env("PATH=\nGITHUB_TOKEN=\nMY_GITHUB_TOKEN=x\n");
         assert_eq!(env, LoginShellEnv::default());
+    }
+
+    #[cfg(feature = "custom-protocol")]
+    #[test]
+    fn server_process_path_filters_empty_segments() {
+        let node = Path::new("/opt/pi/node/node");
+        let joined = super::server_process_path(node, "").unwrap();
+        let parts: Vec<_> = env::split_paths(&joined).collect();
+        assert_eq!(parts, vec![Path::new("/opt/pi/node").to_path_buf()]);
+
+        let joined_colons = super::server_process_path(node, ":/usr/bin::/bin:").unwrap();
+        let parts_colons: Vec<_> = env::split_paths(&joined_colons).collect();
+        assert!(parts_colons.iter().all(|p| !p.as_os_str().is_empty()));
+        assert_eq!(parts_colons.first().unwrap(), Path::new("/opt/pi/node"));
     }
 }
 
@@ -1732,11 +1869,7 @@ pub fn run() {
             // A popup menu's click: hand it to the command waiting on it.
             if event.id().as_ref().starts_with(POPUP_ID_PREFIX) {
                 if let Some(state) = app.try_state::<PopupMenuSelection>() {
-                    if let Ok(slot) = state.0.lock() {
-                        if let Some(sender) = slot.as_ref() {
-                            let _ = sender.send(event.id().as_ref().to_string());
-                        }
-                    }
+                    state.deliver(event.id().as_ref());
                 }
                 return;
             }

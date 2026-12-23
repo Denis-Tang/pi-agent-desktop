@@ -100,6 +100,7 @@ static MAIN_URL: Mutex<Option<Url>> = Mutex::new(None);
 /// Set from the moment the dead window is destroyed until its replacement is
 /// built, so the "last window closed" exit request in between is refused.
 static REBUILDING: AtomicBool = AtomicBool::new(false);
+static REBUILD_SPAWNED: AtomicBool = AtomicBool::new(false);
 static WAS_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn remember_main_url(url: &Url) {
@@ -118,11 +119,12 @@ pub fn is_rebuilding_main_window() -> bool {
 /// only free after `Destroyed`). Built from a worker thread: on Windows,
 /// building a window inside an event handler deadlocks (wry#583).
 pub fn on_main_window_destroyed(app: &AppHandle) {
-    if !is_rebuilding_main_window() {
+    if !is_rebuilding_main_window() || REBUILD_SPAWNED.swap(true, Ordering::SeqCst) {
         return;
     }
+    let app_for_log = app.clone();
     let app = app.clone();
-    let _ = thread::Builder::new()
+    let spawned = thread::Builder::new()
         .name("rebuild-main-window".into())
         .spawn(move || {
             let url = MAIN_URL.lock().ok().and_then(|slot| slot.clone());
@@ -139,8 +141,17 @@ pub fn on_main_window_destroyed(app: &AppHandle) {
                 }
                 None => desktop_log(&app, "webview recovery: rebuild skipped, no window URL"),
             }
+            REBUILD_SPAWNED.store(false, Ordering::SeqCst);
             REBUILDING.store(false, Ordering::SeqCst);
         });
+    if let Err(error) = spawned {
+        REBUILD_SPAWNED.store(false, Ordering::SeqCst);
+        REBUILDING.store(false, Ordering::SeqCst);
+        desktop_log(
+            &app_for_log,
+            &format!("webview recovery: could not spawn rebuild thread: {error}"),
+        );
+    }
 }
 
 /// Logs one failure and starts the recovery its kind calls for.
