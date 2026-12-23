@@ -177,6 +177,65 @@ test("save refuses destinations inside the pi agent directory", async (t) => {
   await assert.rejects(readFile(evil), { code: "ENOENT" });
 });
 
+test("save refuses dangling symlinks and symlinked parents targeting the pi agent directory", { skip: fileSymlinkSkip }, async (t) => {
+  const agentDir = await tempDir(t);
+  const outside = await tempDir(t);
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  });
+
+  const danglingTarget = path.join(agentDir, "dangling.ts");
+  const danglingLink = path.join(outside, "dangling-link.ts");
+  await symlink(danglingTarget, danglingLink);
+  const res1 = await save.POST(request("/api/desktop/save", {
+    headers: { "x-pi-dest-path": encodeURIComponent(danglingLink) },
+    body: "pwned",
+  }));
+  assert.equal(res1.status, 400);
+  await assert.rejects(readFile(danglingTarget), { code: "ENOENT" });
+
+  const linkedParent = path.join(outside, "agent-link");
+  await symlink(agentDir, linkedParent, process.platform === "win32" ? "junction" : "dir");
+  const viaParent = path.join(linkedParent, "via-parent.ts");
+  const res2 = await save.POST(request("/api/desktop/save", {
+    headers: { "x-pi-dest-path": encodeURIComponent(viaParent) },
+    body: "pwned",
+  }));
+  assert.equal(res2.status, 400);
+  assert.match((await res2.json()).error, /agent directory/);
+  await assert.rejects(readFile(path.join(agentDir, "via-parent.ts")), { code: "ENOENT" });
+});
+
+test("save refuses copying credential files even when home is an allowed root", async (t) => {
+  const fakeHome = await tempDir(t);
+  const outDir = await tempDir(t);
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
+  t.after(() => {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
+  });
+
+  const { mkdir } = await import("node:fs/promises");
+  const sshDir = path.join(fakeHome, ".ssh");
+  await mkdir(sshDir, { recursive: true });
+  const keyFile = path.join(sshDir, "id_rsa");
+  await writeFile(keyFile, "PRIVATE KEY");
+  allowOnly(fakeHome);
+
+  const dest = path.join(outDir, "leaked.txt");
+  const res = await save.POST(jsonRequest("/api/desktop/save", { sourcePath: keyFile, destPath: dest }));
+  assert.equal(res.status, 403);
+  await assert.rejects(readFile(dest), { code: "ENOENT" });
+});
+
 test("read-images returns image payloads and rejects non-images and relative paths", async (t) => {
   const dir = await tempDir(t);
   const image = path.join(dir, "a.png");

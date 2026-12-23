@@ -109,3 +109,43 @@ export function replaceUploadFile(destination: string, bytes: Buffer): void {
     fs.rmSync(stagingDirectory, { recursive: true, force: true });
   }
 }
+
+function isSameExistingFile(sourcePath: string, destination: string, destStat: fs.Stats): boolean {
+  try {
+    const sourceStat = fs.statSync(sourcePath);
+    if (destStat.ino !== 0 && sourceStat.ino === destStat.ino && sourceStat.dev === destStat.dev) {
+      return true;
+    }
+    return fs.realpathSync.native(sourcePath) === fs.realpathSync.native(destination);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Replace an existing file from a local source path without ever unlinking the
+ * destination first: importing a file onto itself (or a hardlink/case alias of
+ * itself) becomes a safe no-op, and copy failures leave the original intact.
+ */
+export function replaceImportedFile(sourcePath: string, destination: string): void {
+  const destStat = fs.lstatSync(destination);
+  if (!destStat.isFile() || destStat.isSymbolicLink()) {
+    throw new Error("Cannot replace a directory or symbolic link");
+  }
+  if (isSameExistingFile(sourcePath, destination, destStat)) {
+    return;
+  }
+
+  const stagingDirectory = fs.mkdtempSync(path.join(path.dirname(destination), ".pi-upload-"));
+  const stagingFile = path.join(stagingDirectory, "upload");
+  try {
+    fs.copyFileSync(sourcePath, stagingFile, fs.constants.COPYFILE_EXCL);
+    const current = fs.lstatSync(destination);
+    if (!current.isFile() || current.isSymbolicLink()) {
+      throw new Error("Cannot replace a directory or symbolic link");
+    }
+    fs.renameSync(stagingFile, destination);
+  } finally {
+    fs.rmSync(stagingDirectory, { recursive: true, force: true });
+  }
+}

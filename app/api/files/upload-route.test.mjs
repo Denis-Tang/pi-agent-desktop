@@ -147,3 +147,74 @@ test("an upload into .git, by any spelling Git reads as .git, is refused (#1867)
   assert.deepEqual(fs.readdirSync(hooks), []);
   assert.equal(fs.readFileSync(path.join(directory, ".git", "config"), "utf8"), "[core]\n");
 });
+
+test("importing a file onto itself with overwrite preserves the file intact", async (t) => {
+  const { directory, destination } = fixture();
+  const prevToken = process.env.PI_DESKTOP_API_TOKEN;
+  const token = "i".repeat(48);
+  process.env.PI_DESKTOP_API_TOKEN = token;
+  t.after(() => {
+    if (prevToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevToken;
+  });
+
+  const encoded = encodeFilePathForApi(directory);
+  const response = await POST(new NextRequest(`http://127.0.0.1/api/files/${encoded}?type=import&conflict=overwrite`, {
+    method: "POST",
+    headers: { host: "127.0.0.1", "content-type": "application/json", "x-pi-desktop-token": token },
+    body: JSON.stringify({ sourcePaths: [destination] }),
+  }), { params: Promise.resolve({ path: encoded.split("/").map(decodeURIComponent) }) });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { uploaded: ["important.txt"], skipped: [], errors: [] });
+  assert.equal(fs.readFileSync(destination, "utf8"), "original contents");
+});
+
+test("failed import overwrite preserves the original file and cleans up staging", async (t) => {
+  const { directory, destination } = fixture();
+  const external = fs.mkdtempSync(path.join(base, "import-src-"));
+  const sourceFile = path.join(external, "important.txt");
+  fs.writeFileSync(sourceFile, "new imported contents");
+
+  const prevToken = process.env.PI_DESKTOP_API_TOKEN;
+  const token = "j".repeat(48);
+  process.env.PI_DESKTOP_API_TOKEN = token;
+  t.after(() => {
+    if (prevToken === undefined) delete process.env.PI_DESKTOP_API_TOKEN;
+    else process.env.PI_DESKTOP_API_TOKEN = prevToken;
+  });
+
+  const origCopy = fs.copyFileSync;
+  let injected = false;
+  t.mock.method(fs, "copyFileSync", (src, dest, ...rest) => {
+    if (src === sourceFile) {
+      injected = true;
+      throw Object.assign(new Error("simulated EIO"), { code: "EIO" });
+    }
+    return origCopy(src, dest, ...rest);
+  });
+
+  const encoded = encodeFilePathForApi(directory);
+  const response = await POST(new NextRequest(`http://127.0.0.1/api/files/${encoded}?type=import&conflict=overwrite`, {
+    method: "POST",
+    headers: { host: "127.0.0.1", "content-type": "application/json", "x-pi-desktop-token": token },
+    body: JSON.stringify({ sourcePaths: [sourceFile] }),
+  }), { params: Promise.resolve({ path: encoded.split("/").map(decodeURIComponent) }) });
+
+  assert.equal(injected, true);
+  assert.equal(response.status, 207);
+  assert.equal(fs.readFileSync(destination, "utf8"), "original contents");
+  assert.deepEqual(fs.readdirSync(directory), ["important.txt"]);
+});
+
+test("Range: bytes=- returns 416 instead of 206", async () => {
+  const { GET } = await jiti.import("./[...path]/route.ts");
+  const { directory } = fixture();
+  const video = path.join(directory, "clip.mp4");
+  fs.writeFileSync(video, Buffer.from("0123456789"));
+  const encoded = encodeFilePathForApi(video);
+  const response = await GET(new NextRequest(`http://localhost/api/files/${encoded}?type=read`, {
+    headers: { host: "localhost", range: "bytes=-" },
+  }), { params: Promise.resolve({ path: encoded.split("/").map(decodeURIComponent) }) });
+  assert.equal(response.status, 416);
+});

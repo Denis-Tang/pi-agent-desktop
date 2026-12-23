@@ -30,6 +30,7 @@ import {
   inspectUploadTargets,
   isInsideGitDirectory,
   parseUploadConflictStrategy,
+  replaceImportedFile,
   replaceUploadFile,
   validateUploadFileNames,
 } from "@/lib/file-upload";
@@ -301,16 +302,12 @@ export async function POST(
           errors.push({ name: source.fileName, error: "Cannot replace a directory or symbolic link" });
           continue;
         }
-        if (conflictSet.has(source.fileName)) {
-          try {
-            fs.unlinkSync(destination);
-          } catch (error) {
-            errors.push({ name: source.fileName, error: error instanceof Error ? error.message : String(error) });
-            continue;
-          }
-        }
         try {
-          fs.copyFileSync(source.sourcePath, destination);
+          if (conflictSet.has(source.fileName)) {
+            replaceImportedFile(source.sourcePath, destination);
+          } else {
+            fs.copyFileSync(source.sourcePath, destination, fs.constants.COPYFILE_EXCL);
+          }
           uploaded.push(source.fileName);
         } catch (error) {
           errors.push({ name: source.fileName, error: error instanceof Error ? error.message : String(error) });
@@ -513,7 +510,7 @@ function streamFile(filePath: string, stat: fs.Stats, contentType: string, range
   }
 
   const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
-  if (!match) {
+  if (!match || (!match[1] && !match[2])) {
     return new Response(null, {
       status: 416,
       headers: {
