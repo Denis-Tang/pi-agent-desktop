@@ -72,6 +72,7 @@ import { isScheduledRunSession } from "@/hooks/useScheduledTasks";
 import { prefetchSessionData } from "@/lib/session-data-cache";
 import { isImeComposing } from "@/lib/ime";
 import { listenForPanelEscape } from "@/lib/stacked-dialog";
+import { subscribeAppEvents } from "@/lib/app-event-stream";
 import { appNotify } from "@/lib/notification-store";
 import { shortenPath } from "@/lib/display-path";
 import { forkFailureMessage } from "@/lib/session-fork-client";
@@ -83,7 +84,7 @@ import {
   readLegacySessionUiFlags,
   type LegacySessionUiFlags,
 } from "@/lib/session-ui-legacy";
-import { MAX_SESSION_UI_IDS_PER_REQUEST, projectUiIdentity, type ProjectMovePosition, type SessionUiStateRequest } from "@/lib/session-ui-state-shared";
+import { MAX_SESSION_DELETE_IDS, MAX_SESSION_UI_IDS_PER_REQUEST, projectUiIdentity, type ProjectMovePosition, type SessionUiStateRequest } from "@/lib/session-ui-state-shared";
 import {
   archiveProjectRoot,
   bindArchivedProjects,
@@ -736,65 +737,30 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   useEffect(() => {
     // Live running status via SSE — no polling. The server pushes the current
     // set of running session ids whenever any session starts/stops working.
-    let source: EventSource | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let closed = false;
-
-    const connect = () => {
-      if (closed) return;
-      source?.close();
-      source = new EventSource("/api/agent/running/events");
-      source.onmessage = async (e) => {
-        try {
-          const data = JSON.parse(e.data) as {
-            type?: string;
-            runningSessionIds?: string[];
-            completionNotificationSuppressedSessionIds?: string[];
-            sessionListVersion?: number;
-            sessionUiStateRevision?: number | null;
-          };
-          if (data.type === "running") {
-            sseAuthoritativeRef.current = true;
-            setRunningSessionIds(new Set(data.runningSessionIds ?? []));
-            setSuppressedCompletionSessionIds(new Set(data.completionNotificationSuppressedSessionIds ?? []));
-            sessionUiRef.current.noteRevision(data.sessionUiStateRevision);
-          }
-          if (typeof data.sessionListVersion === "number"
-            && data.sessionListVersion !== sessionListVersionRef.current) {
-            // Another window/process changed the list; reuse the invalidated
-            // server cache instead of forcing a fresh scan.
-            await loadSessions();
-          }
-        } catch {
-          // ignore malformed frames
+    const unsubscribe = subscribeAppEvents({
+      onFrame: (data) => {
+        if (data.type !== "running") return;
+        sseAuthoritativeRef.current = true;
+        setRunningSessionIds(new Set(data.runningSessionIds ?? []));
+        setSuppressedCompletionSessionIds(new Set(data.completionNotificationSuppressedSessionIds ?? []));
+        sessionUiRef.current.noteRevision(data.sessionUiStateRevision);
+        if (typeof data.sessionListVersion === "number"
+          && data.sessionListVersion !== sessionListVersionRef.current) {
+          // Another window/process changed the list; reuse the invalidated
+          // server cache instead of forcing a fresh scan.
+          void loadSessions();
         }
-      };
-      source.onerror = () => {
-        // Force a fresh connection after prolonged failures; EventSource alone
-        // can stall after local server restarts in the desktop shell.
-        if (source?.readyState === EventSource.CLOSED) {
-          if (reconnectTimer) clearTimeout(reconnectTimer);
-          reconnectTimer = setTimeout(connect, 1_500);
-        }
-      };
-    };
-
-    connect();
+      },
+    });
     const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      connect();
       // Pins/archive may have changed in another window while this one was hidden.
-      void sessionUiRef.current.refresh();
+      if (document.visibilityState === "visible") void sessionUiRef.current.refresh();
     };
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", connect);
 
     return () => {
-      closed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", connect);
-      source?.close();
+      unsubscribe();
     };
   }, [loadSessions]);
 
@@ -1407,8 +1373,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const projectSessionsToDelete = useCallback((projectRoot: string): { ids: string[]; kept: number } => {
     const ids: string[] = [];
     let kept = 0;
+    const known = new Set(allSessions.map((session) => session.id));
     for (const session of allSessions) {
       if (isWorkerRow(session)) continue;
+      // A side chat goes, or stays, with its parent.
+      if (session.relation?.kind === "side" && known.has(session.relation.parentSessionId)) continue;
       if (session.transient || session.relation?.kind === "subagent" || session.relation?.kind === "scheduled") continue;
       if (session.workspaceKind === "chat" || isChatCwd(session.cwd)) continue;
       if ((session.projectRoot || session.cwd) !== projectRoot) continue;
@@ -1431,22 +1400,27 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     setProjectSessionsDeleting(true);
     setProjectSessionsDeleteError(null);
     let failure: string | null = null;
-    // One at a time: each delete rewrites the session index the next one reads.
-    for (const id of target.ids) {
+    let keptRunning = 0;
+    // The bulk route, not one DELETE per row: it leaves a session alone when it, a
+    // side chat or a subagent of it runs, also when that began since the confirmation.
+    for (let start = 0; start < target.ids.length && !failure; start += MAX_SESSION_DELETE_IDS) {
       try {
-        const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
-        if (!res.ok && res.status !== 404) {
-          const d = await res.json().catch(() => ({})) as { error?: string };
-          throw new Error(d.error ?? `HTTP ${res.status}`);
-        }
-        onSessionDeleted?.(id);
+        const res = await fetch("/api/sessions/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: target.ids.slice(start, start + MAX_SESSION_DELETE_IDS) }),
+        });
+        const d = await res.json().catch(() => ({})) as { deleted?: string[]; missing?: string[]; running?: string[]; error?: string };
+        if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`);
+        for (const id of [...d.deleted ?? [], ...d.missing ?? []]) onSessionDeleted?.(id);
+        keptRunning += d.running?.length ?? 0;
       } catch (e) {
         failure = t("sidebar.deleteFailed", { error: e instanceof Error ? e.message : String(e) });
-        break;
       }
     }
     setProjectSessionsDeleting(false);
     void loadSessions();
+    if (keptRunning > 0) appNotify.info({ message: t("sidebar.deleteProjectSessionsRunning", { count: keptRunning }) });
     if (failure) setProjectSessionsDeleteError(failure);
     else setProjectSessionsDelete(null);
   }, [loadSessions, onSessionDeleted, projectSessionsDelete, t]);

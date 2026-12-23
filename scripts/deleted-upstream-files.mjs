@@ -31,4 +31,6 @@ export const DELETED_UPSTREAM_FILES = [
   "e2e/session-navigation.mjs",
   "e2e/project-navigation.mjs",
   "e2e/streaming-metrics.mjs",
+  // One stream carries every terminal (app/api/terminal/events, lib/terminal-stream.ts).
+  "app/api/terminal/[id]/events/route.ts",
 ];
