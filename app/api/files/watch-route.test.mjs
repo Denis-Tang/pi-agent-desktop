@@ -82,3 +82,37 @@ test("a watch whose watcher fails is let go once, before the stream ends", async
   await reader.cancel();
   assert.equal(countFileWatches(), baseline);
 });
+
+test("watch-dir closes its FSWatcher when the request is aborted without reader cancel", async (t) => {
+  const dir = path.join(root, "watched-dir");
+  fs.mkdirSync(dir, { recursive: true });
+  let closed = 0;
+  const watch = fs.watch;
+  fs.watch = (...args) => {
+    const watcher = watch(...args);
+    const originalClose = watcher.close.bind(watcher);
+    watcher.close = () => {
+      closed += 1;
+      return originalClose();
+    };
+    return watcher;
+  };
+  t.after(() => { fs.watch = watch; });
+
+  const client = new AbortController();
+  const segments = dir.replace(/\\/g, "/").split("/").filter(Boolean);
+  const response = await GET(
+    new NextRequest("http://localhost/api/files/x?type=watch-dir", { signal: client.signal }),
+    { params: Promise.resolve({ path: segments }) },
+  );
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  assert.match(decoder.decode((await reader.read()).value), /^event: connected\n/);
+  assert.equal(closed, 0);
+
+  client.abort();
+  assert.equal(closed, 1, "FSWatcher must close immediately on request abort");
+  assert.equal((await reader.read()).done, true);
+  await reader.cancel();
+  assert.equal(closed, 1, "cleanup must be idempotent");
+});

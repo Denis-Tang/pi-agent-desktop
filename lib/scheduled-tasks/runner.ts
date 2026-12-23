@@ -136,6 +136,7 @@ export async function executeRun(
     const promptDone = new Promise<void>((resolve) => { resolveDone = resolve; });
     let lastAssistant: Record<string, unknown> | undefined;
     let promptError: string | undefined;
+    let sessionEnded = false;
     const askedFor = new Set<string>();
     unsubscribe = session.onEvent((event) => {
       if (event.type === "extension_ui_request") {
@@ -151,19 +152,27 @@ export async function executeRun(
         promptError = typeof event.errorMessage === "string" ? event.errorMessage : "Prompt failed";
       } else if (event.type === "prompt_done") {
         resolveDone();
+      } else if (event.type === "session_shutdown" || event.type === "session_ended") {
+        sessionEnded = true;
+        resolveDone();
       }
     });
 
     // send() resolves once the prompt is accepted; the run itself ends with prompt_done.
-    const admitted = await Promise.race([
-      session.send({ type: "prompt", message: task.prompt }).then(() => true),
-      gaveUp.then(() => false),
+    // Swallow rejection inside the race wrapper so a late rejection after timeout is never unhandled.
+    const sendResult = await Promise.race([
+      session.send({ type: "prompt", message: task.prompt }).then(
+        () => ({ kind: "admitted" as const }),
+        (error) => ({ kind: "error" as const, error }),
+      ),
+      gaveUp.then(() => ({ kind: "timeout" as const })),
     ]);
     if (timedOut) {
       // The abort went out while the prompt was still being admitted, so it may have missed the run.
-      if (admitted) void session.send({ type: "abort" }).catch(() => undefined);
+      if (sendResult.kind === "admitted") void session.send({ type: "abort" }).catch(() => undefined);
       return timeLimit();
     }
+    if (sendResult.kind === "error") throw sendResult.error;
 
     await Promise.race([promptDone, gaveUp]);
     if (timedOut) return timeLimit();
@@ -174,7 +183,7 @@ export async function executeRun(
       const message = typeof lastAssistant?.errorMessage === "string" ? lastAssistant.errorMessage : "Model request failed";
       return { status: "failed", error: message, sessionId, countsAsFailure: true };
     }
-    if (stopReason === "aborted") {
+    if (stopReason === "aborted" || (sessionEnded && !lastAssistant)) {
       return { status: "aborted", error: "Stopped by the user", errorCode: "stopped", sessionId, countsAsFailure: false };
     }
     return { status: "succeeded", sessionId, countsAsFailure: false };

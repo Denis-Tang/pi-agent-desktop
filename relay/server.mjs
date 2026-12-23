@@ -122,8 +122,21 @@ export function createRelay(options) {
     return forwarded || request.socket.remoteAddress || "unknown";
   };
 
+  const parseUrl = (raw) => {
+    try {
+      return new URL(raw ?? "/", "http://relay");
+    } catch {
+      return null;
+    }
+  };
+
   const server = createServer(async (request, response) => {
-    const url = new URL(request.url ?? "/", "http://relay");
+    const url = parseUrl(request.url);
+    if (!url) {
+      response.writeHead(400, { "content-type": "text/plain" });
+      response.end("bad request");
+      return;
+    }
     if (url.pathname === "/healthz") {
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify({ ok: true, agentsOnline: online.size }));
@@ -164,7 +177,11 @@ export function createRelay(options) {
 
   server.on("upgrade", (request, socket, head) => {
     socket.on("error", () => socket.destroy());
-    const url = new URL(request.url ?? "/", "http://relay");
+    const url = parseUrl(request.url);
+    if (!url) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      return;
+    }
     const address = addressOf(request);
     if (!allowConnection(address)) {
       socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
@@ -191,19 +208,26 @@ export function createRelay(options) {
   function acceptAgent(ws, address) {
     const nonce = randomBytes(32).toString("base64url");
     let agentId = null;
+    let helloReceived = false;
     const timer = setTimeout(() => ws.close(4408, "hello timeout"), helloTimeoutMs);
     ws.send(JSON.stringify({ t: "challenge", nonce, protocol: PROTOCOL }));
 
     ws.on("message", async (data, isBinary) => {
       if (!agentId) {
+        if (helloReceived) return ws.close(4400, "unexpected message before ready");
+        helloReceived = true;
         if (isBinary) return ws.close(4400, "expected hello");
         clearTimeout(timer);
+        let verifiedId;
         try {
-          agentId = await verifyHello(JSON.parse(String(data)), nonce);
+          verifiedId = await verifyHello(JSON.parse(String(data)), nonce);
         } catch (error) {
           log(`agent refused from ${address}: ${error.message}`);
           return ws.close(4401, String(error.message).slice(0, 100));
         }
+        // The socket may have closed while crypto verification was in flight.
+        if (ws.readyState !== ws.OPEN) return;
+        agentId = verifiedId;
         const previous = online.get(agentId);
         if (previous) previous.socket.close(4409, "replaced by a newer connection");
         const entry = { socket: ws, clients: new Map() };
@@ -268,12 +292,19 @@ export function createRelay(options) {
   function acceptClient(ws, agentId, address) {
     const entry = online.get(agentId);
     if (!entry) return ws.close(4404, "desktop offline");
-    const clients = [...entry.clients.values()];
-    if (clients.filter((c) => c.authenticated).length >= maxClientsPerAgent) return ws.close(4429, "too many phones");
+    const clientEntries = [...entry.clients.entries()];
+    if (clientEntries.filter(([, c]) => c.authenticated).length >= maxClientsPerAgent) return ws.close(4429, "too many phones");
     // Strangers (not yet authenticated by the desktop) cannot crowd out the owner: past
-    // the cap the oldest stranger goes, so a new connection always gets its turn.
-    const strangers = clients.filter((c) => !c.authenticated);
-    if (strangers.length >= maxStrangersPerAgent) strangers[0].close(4429, "too many unauthenticated phones");
+    // the cap the oldest stranger goes synchronously so burst connects cannot exceed the cap.
+    const strangers = clientEntries.filter(([, c]) => !c.authenticated);
+    if (strangers.length >= maxStrangersPerAgent) {
+      const [evictedKey, evictedSocket] = strangers[0];
+      entry.clients.delete(evictedKey);
+      if (online.get(agentId) === entry) {
+        entry.socket.send(frame(KIND.close, Buffer.from(evictedKey, "hex")), { binary: true });
+      }
+      evictedSocket.close(4429, "too many unauthenticated phones");
+    }
     const clientId = randomBytes(CLIENT_ID_BYTES);
     const key = clientId.toString("hex");
     ws.authenticated = false;

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { emitScheduledTaskEvent } from "@/lib/scheduled-tasks";
 import { errorResponse, rejectUnsafeWrite } from "@/lib/scheduled-tasks/api";
-import { updateRun } from "@/lib/scheduled-tasks/store";
+import { isValidScheduledTaskId, updateRun } from "@/lib/scheduled-tasks/store";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +10,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const rejected = rejectUnsafeWrite(req, { json: false });
   if (rejected) return rejected;
   const { id, runId } = await params;
+  if (!isValidScheduledTaskId(id)) {
+    return NextResponse.json({ error: "Invalid task id", code: "validation" }, { status: 400 });
+  }
   try {
     const seenAt = new Date().toISOString();
     const run = updateRun(id, runId, (stored) => (stored.seenAt ? stored : { ...stored, seenAt }));

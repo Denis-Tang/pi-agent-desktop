@@ -111,8 +111,13 @@ function forgetChatSystemPrompt(file: string): void {
     return true;
   });
   const survivor = (id: string | null | undefined): string | null => {
+    const visited = new Set<string>();
     let current = id ?? null;
-    while (current !== null && parents.has(current)) current = parents.get(current) ?? null;
+    while (current !== null && parents.has(current)) {
+      if (visited.has(current)) return null;
+      visited.add(current);
+      current = parents.get(current) ?? null;
+    }
     return current;
   };
   const rewritten = kept.map((entry) => (
