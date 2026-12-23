@@ -7,11 +7,15 @@ import type { RunnerDeps, RunnerSession } from "./runner";
 export const liveRunnerDeps: RunnerDeps = {
   now: () => new Date(),
   async startSession(cwd, options) {
-    const [{ startRpcSession }, { allowFileRoot }, { invalidateSessionListCache }] = await Promise.all([
+    const [{ startRpcSession }, { allowFileRoot }, { invalidateSessionListCache }, { isReservedScheduledCwd }] = await Promise.all([
       import("../rpc-manager"),
       import("../file-access"),
       import("../session-reader"),
+      import("./task-input"),
     ]);
+    if (isReservedScheduledCwd(cwd)) {
+      throw new Error("Scheduled task cwd points to a reserved cloud, chat, or credential directory");
+    }
     // A one-time key: concurrent starts sharing a key would be merged into one session.
     const { session, realSessionId } = await startRpcSession(`__scheduled__${crypto.randomUUID()}`, "", cwd, {
       toolNames: options.toolNames,
