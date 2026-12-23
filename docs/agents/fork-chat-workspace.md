@@ -57,8 +57,9 @@ returned by `/api/sessions`.
   come first (a pin mark on the row), the rest by recency; there are no Today / This week
   headings because every row already shows its relative time. The +5 paging runs over that
   whole order. Archived chats leave the list (a search still finds them) and sit behind
-  "Show archived (N)" with an Unarchive entry. Pin and archive are browser preferences like
-  archived projects (`pinnedChats`, `archivedChats`), keyed by the chat's root session id.
+  "Show archived (N)" with an Unarchive entry. Pin and archive persist server-side in
+  `<agentDir>/pi-web-session-state.json` via `/api/sessions/ui-state` (never in `localStorage`;
+  see `docs/agents/fork-ui.md`), keyed by the chat's root session id.
 
 ## Settings › General › Chats
 

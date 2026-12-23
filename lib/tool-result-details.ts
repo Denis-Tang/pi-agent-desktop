@@ -12,9 +12,9 @@
 // - `preview` / `result`       apply_patch rendering + lib/turn-written-files.ts
 // - `kind === "pi-web-subagent"` details are kept whole (MessageView subagent card)
 
-const KEPT_DETAIL_KEYS = ["patch", "diff", "preview", "result"] as const;
+export const KEPT_DETAIL_KEYS = ["patch", "diff", "preview", "result"] as const;
 
-const SUBAGENT_DETAILS_KIND = "pi-web-subagent";
+export const SUBAGENT_DETAILS_KIND = "pi-web-subagent";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
