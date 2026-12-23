@@ -57,8 +57,9 @@ returned by `/api/sessions`.
   come first (a pin mark on the row), the rest by recency; there are no Today / This week
   headings because every row already shows its relative time. The +5 paging runs over that
   whole order. Archived chats leave the list (a search still finds them) and sit behind
-  "Show archived (N)" with an Unarchive entry. Pin and archive are browser preferences like
-  archived projects (`pinnedChats`, `archivedChats`), keyed by the chat's root session id.
+  "Show archived (N)" with an Unarchive entry. Pin and archive persist server-side in
+  `<agentDir>/pi-web-session-state.json` via `/api/sessions/ui-state` (never in `localStorage`;
+  see `docs/agents/fork-ui.md`), keyed by the chat's root session id.
 
 ## Settings › General › Chats
 
@@ -89,7 +90,7 @@ tool selection in a chat has no effect. Chats reject `set_tools`.
 
 Every chat with its own folder runs with the permissions of the server account.
 The folder is the default for relative paths. File tools can read and write outside it.
-An authorized relay, Tailscale or LAN client has the same agent access as the desktop.
+(On Stable, remote relay, Tailscale, and LAN access are disabled; remote chat access is Beta-only.)
 The file browsing routes and local window actions keep their separate access checks.
 
 - `lib/rpc-manager.ts` shares project shell extensions, shell preference, built-in

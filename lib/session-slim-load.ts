@@ -18,6 +18,7 @@
 import { readFileSync, statSync } from "fs";
 import { dirname, resolve } from "path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { KEPT_DETAIL_KEYS, SUBAGENT_DETAILS_KIND } from "./tool-result-details";
 
 /** Lines shorter than this are parsed as-is; the strip only pays off on big ones. */
 const SLIM_MIN_LINE_BYTES = 256 * 1024;
@@ -35,12 +36,15 @@ const CONTENT_KEY = Buffer.from('"content":');
 const DETAILS_KEY = Buffer.from('"details":');
 const IS_ERROR_KEY = Buffer.from(',"isError":');
 const TIMESTAMP_KEY = Buffer.from(',"timestamp":');
-// Details the UI renders must survive (KEPT_DETAIL_KEYS + subagent cards in
-// lib/tool-result-details.ts). Seeing any of them means "use the normal path".
-// Tested on a latin1 view of the span: ASCII bytes map 1:1, so this cannot miss
-// a marker, and one regex pass is ~6x faster than five Buffer.indexOf scans
-// (short, quote-led needles hit `"` on every few bytes of DOM-outline JSON).
-const KEPT_DETAIL_MARKERS = /"(?:patch|diff|preview|result)":|"pi-web-subagent"/;
+// Details the UI renders must survive (derived directly from KEPT_DETAIL_KEYS
+// and SUBAGENT_DETAILS_KIND in lib/tool-result-details.ts so they cannot drift).
+// Seeing any of them means "use the normal path". Tested on a latin1 view of the
+// span: ASCII bytes map 1:1, so this cannot miss a marker, and one regex pass is
+// ~6x faster than separate Buffer.indexOf scans.
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const KEPT_DETAIL_MARKERS = new RegExp(
+  `"(?:${KEPT_DETAIL_KEYS.map(escapeRegex).join("|")})":|"${escapeRegex(SUBAGENT_DETAILS_KIND)}"`,
+);
 
 type RawEntry = Record<string, unknown>;
 
