@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -42,4 +43,20 @@ test("a missing optional dependency is not a mismatch, a wrong version still is"
 test("this checkout's node_modules matches its lockfile", () => {
   const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
   execFileSync(process.execPath, ["scripts/check-installed-deps.mjs"], { cwd: rootDir, stdio: "pipe" });
+});
+
+test("committed lockfiles resolve every package from registry.npmjs.org", () => {
+  // npm 12+ rejects tarballs from a registry host different from the configured
+  // registry (EALLOWREMOTE), so mirror URLs committed from a local machine break `npm ci`.
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const offenders = [];
+  for (const file of ["package-lock.json", "worker/package-lock.json", "relay/package-lock.json"]) {
+    const parsed = JSON.parse(readFileSync(join(rootDir, file), "utf8"));
+    for (const [pkgPath, entry] of Object.entries(parsed.packages ?? {})) {
+      if (typeof entry.resolved === "string" && !entry.resolved.startsWith("https://registry.npmjs.org/")) {
+        offenders.push(`${file}:${pkgPath} -> ${entry.resolved}`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], "replace third-party registry mirror URLs with https://registry.npmjs.org/");
 });
