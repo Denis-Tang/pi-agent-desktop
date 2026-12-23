@@ -130,15 +130,6 @@ test("budget fixture rejects oversized AGENTS.md and accepts compact ones", asyn
   assert.ok(errors.some((e) => e.includes(`max ${ROOT_AGENTS_MAX_BYTES} bytes`)));
 });
 
-test("repo fork docs and AGENTS.md links, test refs, and markers stay valid", () => {
-  // Commit 1 enables the structural checks that already pass before root prose pruning;
-  // Commit 2 tightens checkRootBudget / checkRootEdition / checkRootDeletedPaths on the slimmed AGENTS.md.
-  assert.deepEqual(
-    validateAgentDocsRepo(repoRoot, {
-      checkRootBudget: false,
-      checkRootEdition: false,
-      checkRootDeletedPaths: false,
-    }),
-    [],
-  );
+test("repo AGENTS.md and fork docs satisfy budget, edition, link, and drift guards", () => {
+  assert.deepEqual(validateAgentDocsRepo(repoRoot), []);
 });
