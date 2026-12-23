@@ -55,11 +55,11 @@ Design record: [ADR 0007](../adr/0007-scheduled-tasks.md). Full spec and impleme
 - `run-index.ts` maps `sessionId` to its run for `/api/sessions` (rebuilt after any run event, or
   after 5 s because another process can append runs).
 - Routes: `app/api/scheduled-tasks/**` (list, create, edit, delete, run now, runs, seen, cron
-  preview, SSE). Writes use `isApiRequestAllowed` and `hasJsonContentType` like the other settings routes.
+  preview). Writes use `isApiRequestAllowed` and `hasJsonContentType` like the other settings routes.
 
 ## Client
 - `hooks/useScheduledTasks.ts`: one store shared by the sidebar badge and the page, fed by
-  `lib/scheduled-tasks/shared-stream.ts` (one stream per browser, led by one tab; see the ADR). Events
+  the page's app-wide stream (`lib/app-event-stream.ts`; see the ADR). Events
   only say that something changed; the list is refetched, debounced. The sidebar's running dot also
   reads each task's latest run, because events only cover runs this window saw start.
 - `components/scheduled/`: `ScheduledSidebarRow`, `ScheduledView` (list, detail, delete dialog),

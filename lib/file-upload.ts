@@ -110,10 +110,14 @@ export function replaceUploadFile(destination: string, bytes: Buffer): void {
   }
 }
 
-function isSameExistingFile(sourcePath: string, destination: string, destStat: fs.Stats): boolean {
+/**
+ * File ids are compared as bigints: NTFS ids exceed 2^53, so as plain numbers two
+ * different files can look like one and the import would be skipped as a no-op.
+ */
+function isSameExistingFile(sourcePath: string, destination: string, destStat: fs.BigIntStats): boolean {
   try {
-    const sourceStat = fs.statSync(sourcePath);
-    if (destStat.ino !== 0 && sourceStat.ino === destStat.ino && sourceStat.dev === destStat.dev) {
+    const sourceStat = fs.statSync(sourcePath, { bigint: true });
+    if (destStat.ino !== BigInt(0) && sourceStat.ino === destStat.ino && sourceStat.dev === destStat.dev) {
       return true;
     }
     return fs.realpathSync.native(sourcePath) === fs.realpathSync.native(destination);
@@ -128,7 +132,7 @@ function isSameExistingFile(sourcePath: string, destination: string, destStat: f
  * itself) becomes a safe no-op, and copy failures leave the original intact.
  */
 export function replaceImportedFile(sourcePath: string, destination: string): void {
-  const destStat = fs.lstatSync(destination);
+  const destStat = fs.lstatSync(destination, { bigint: true });
   if (!destStat.isFile() || destStat.isSymbolicLink()) {
     throw new Error("Cannot replace a directory or symbolic link");
   }

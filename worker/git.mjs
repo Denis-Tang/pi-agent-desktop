@@ -195,10 +195,13 @@ export async function finishBlocker(dir, task, checkout) {
     saved = await readPublication(join(dir, '.git', 'pi-worker-publication.json'), source(task));
     // A clean base tree can hide unpublished work on other local branches or
     // at detached HEAD. Count original history, confirmed pushes, and the local
-    // HEAD whose tree was packaged into that confirmed push.
-    const published = saved && saved.previous === saved.commit
-      ? [saved.commit, ...(oid(saved.head) ? [saved.head] : [])]
-      : [];
+    // HEAD packaged into that confirmed push. The push holds the worktree, not HEAD:
+    // a file committed and then deleted or changed without a commit is not in it,
+    // and this checkout is the only place that still has it.
+    const confirmed = saved && saved.previous === saved.commit;
+    const headPushed = confirmed && oid(saved.head) && !await git(dir, ['diff', '--no-renames', '--name-only',
+      '--no-ext-diff', '--no-textconv', '--diff-filter=DMT', saved.head, saved.commit, '--']);
+    const published = confirmed ? [saved.commit, ...(headPushed ? [saved.head] : [])] : [];
     if (await git(dir, ['rev-list', '--max-count=1', head, '--branches', '--not', checkout.startHead, ...published])) return 'unpushed';
   }
   if (tree === start) return;
