@@ -148,6 +148,15 @@ pub fn show_main_window_cmd(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn reap_child(mut child: std::process::Child) {
+    let _ = thread::Builder::new()
+        .name("reap-external-opener".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}
+
 pub fn open_external(url: &Url) {
     if !matches!(url.scheme(), "http" | "https" | "mailto") {
         return;
@@ -155,7 +164,9 @@ pub fn open_external(url: &Url) {
 
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("/usr/bin/open").arg(url.as_str()).spawn();
+        if let Ok(child) = Command::new("/usr/bin/open").arg(url.as_str()).spawn() {
+            reap_child(child);
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -168,6 +179,8 @@ pub fn open_external(url: &Url) {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = Command::new("xdg-open").arg(url.as_str()).spawn();
+        if let Ok(child) = Command::new("xdg-open").arg(url.as_str()).spawn() {
+            reap_child(child);
+        }
     }
 }
