@@ -14,6 +14,8 @@ const { createSideMetadataEntry } = await jiti.import("../../../../lib/side-sess
 const MAIN = "bulk-main";
 const SIDE = "bulk-side";
 const OTHER = "bulk-other";
+// Only a hand-edited file has an id like this; it must not block the others.
+const ODD = "review draft";
 
 test("a bulk delete keeps an idle session whose side chat is running, and deletes the rest", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-web-bulk-delete-"));
@@ -57,12 +59,12 @@ test("a bulk delete keeps an idle session whose side chat is running, and delete
     const response = await POST(new Request("http://localhost/api/sessions/delete", {
       method: "POST",
       headers: { "Content-Type": "application/json", Host: "localhost" },
-      body: JSON.stringify({ ids: [MAIN, OTHER] }),
+      body: JSON.stringify({ ids: [MAIN, OTHER, ODD] }),
     }));
     assert.equal(response.status, 200, response.status === 200 ? "" : await response.clone().text());
     return response.json();
   };
-  assert.deepEqual(await remove(), { deleted: [OTHER], missing: [], running: [MAIN] });
+  assert.deepEqual(await remove(), { deleted: [OTHER], missing: [ODD], running: [MAIN] });
   assert.equal(stopped, false, "the running side chat is not stopped");
   assert.ok(existsSync(paths[MAIN]));
   assert.ok(existsSync(paths[SIDE]));

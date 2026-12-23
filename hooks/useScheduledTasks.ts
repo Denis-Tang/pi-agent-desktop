@@ -47,7 +47,7 @@ function setState(next: Partial<ScheduledTasksState>): void {
   for (const listener of listeners) listener();
 }
 
-export async function refreshScheduledTasks(): Promise<void> {
+export async function refreshScheduledTasks(reconnected = false): Promise<void> {
   const id = ++loadId;
   try {
     const data = await scheduledApi.list();
@@ -61,6 +61,11 @@ export async function refreshScheduledTasks(): Promise<void> {
       error: null,
       schedulerOwner: data.scheduler.owner,
       schedulerOwnerInfo: data.scheduler.ownerInfo,
+      // An end missed while disconnected would leave the task running for good here,
+      // its Run now disabled; the stored records know better.
+      ...(reconnected ? {
+        runningTaskIds: new Set(data.tasks.filter((task) => task.lastRun?.status === "running").map((task) => task.id)),
+      } : {}),
     });
   } catch (error) {
     if (id !== loadId) return;
@@ -101,7 +106,7 @@ function connect(): void {
   if (stopStream) return;
   stopStream = subscribeAppEvents({
     onFrame: (frame) => { if (frame.type !== "running") handleEvent(frame); },
-    onOpen: () => { void refreshScheduledTasks(); },
+    onOpen: () => { void refreshScheduledTasks(true); },
   });
 }
 

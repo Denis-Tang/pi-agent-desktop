@@ -83,6 +83,8 @@ export class Scheduler {
   private owner = false;
   /** The pass in progress, so takeover() and stop() can wait for it. */
   private currentTick: Promise<void> | null = null;
+  /** This process took over and has not yet closed every dead owner's `running` record. */
+  private orphansPending = false;
   /** Set by stop(): the pass in progress starts no further task. */
   private stopping = false;
 
@@ -178,7 +180,8 @@ export class Scheduler {
       });
       if (this.owner !== wasOwner) emitScheduledTaskEvent({ type: "scheduler_owner", owner: this.owner });
       if (!this.owner) return;
-      if (!wasOwner) this.recoverOrphanedRuns();
+      if (!wasOwner) this.orphansPending = true;
+      if (this.orphansPending) this.orphansPending = !this.recoverOrphanedRuns();
       for (const task of this.dueTasks()) {
         if (this.stopping) break;
         try {
@@ -205,17 +208,13 @@ export class Scheduler {
 
     if (decision.action === "drop") {
       if (!this.claimSlot(task, since, decision.scheduledFor)) return;
-      this.orReleaseSlot(task, decision.scheduledFor, () => {
-        this.recordSkipped(task, decision.scheduledFor, "app-asleep", decision.skippedSlots);
-      });
+      this.recordSkipped(task, decision.scheduledFor, "app-asleep", decision.skippedSlots);
       return;
     }
 
     if (this.hasLiveRun(task.id)) {
       if (!this.claimSlot(task, since, decision.scheduledFor)) return;
-      this.orReleaseSlot(task, decision.scheduledFor, () => {
-        this.recordSkipped(task, decision.scheduledFor, "overlap", decision.skippedSlots);
-      });
+      this.recordSkipped(task, decision.scheduledFor, "overlap", decision.skippedSlots);
       return;
     }
     // Over the cap: leave the slot unclaimed so a later tick picks it up.
@@ -223,11 +222,17 @@ export class Scheduler {
     const claimed = this.claimSlot(task, since, decision.scheduledFor);
     if (!claimed) return;
 
-    const started = this.orReleaseSlot(task, decision.scheduledFor, () => this.begin(claimed, {
-      trigger: decision.trigger,
-      scheduledFor: decision.scheduledFor.toISOString(),
-      skippedSlots: decision.skippedSlots,
-    }));
+    let started: ReturnType<Scheduler["begin"]>;
+    try {
+      started = this.begin(claimed, {
+        trigger: decision.trigger,
+        scheduledFor: decision.scheduledFor.toISOString(),
+        skippedSlots: decision.skippedSlots,
+      });
+    } catch (error) {
+      this.releaseSlot(task, decision.scheduledFor);
+      throw error;
+    }
     // The run outlives this tick; its outcome is recorded by begin().
     started.done.catch(() => undefined);
   }
@@ -260,21 +265,17 @@ export class Scheduler {
   }
 
   /**
-   * Run the step that follows a claim, and hand the slot back if it throws. The
-   * claim is stored before the run record, whose file has its own lock: without
-   * this, a lock held for a moment would lose the slot, and a one-time task,
-   * already switched off by the claim, would never run at all.
+   * Hand back a claimed slot whose run could not begin. The claim is stored before
+   * the run record, whose file has its own lock: without this, a lock held for a
+   * moment would lose the slot, and a one-time task, already switched off by the
+   * claim, would never run at all. A skipped slot is not handed back: a retry could
+   * find the overlapping run over and start what was meant to be skipped.
    */
-  private orReleaseSlot<T>(task: ScheduledTask, slot: Date, step: () => T): T {
-    try {
-      return step();
-    } catch (error) {
-      const claimedAt = slot.toISOString();
-      updateTask(task.id, (current) => (current.lastScheduledFor === claimedAt
-        ? { ...current, lastScheduledFor: task.lastScheduledFor, enabled: task.schedule.kind === "once" ? task.enabled : current.enabled }
-        : current), this.agentDir);
-      throw error;
-    }
+  private releaseSlot(task: ScheduledTask, slot: Date): void {
+    const claimedAt = slot.toISOString();
+    updateTask(task.id, (current) => (current.lastScheduledFor === claimedAt
+      ? { ...current, lastScheduledFor: task.lastScheduledFor, enabled: task.schedule.kind === "once" ? task.enabled : current.enabled }
+      : current), this.agentDir);
   }
 
   private recordSkipped(task: ScheduledTask, slot: Date, reason: "app-asleep" | "overlap", skippedSlots: number): void {
@@ -305,23 +306,34 @@ export class Scheduler {
     });
   }
 
-  /** Close `running` records left by a process that died mid-run. */
-  private recoverOrphanedRuns(): void {
-    const endedAt = this.clock().toISOString();
+  /** Close `running` records left by a process that died mid-run. False when a task's records must be tried again. */
+  private recoverOrphanedRuns(): boolean {
+    let complete = true;
     for (const task of listTasks(this.agentDir)) {
-      for (const run of listRuns(task.id, this.agentDir)) {
-        if (run.status !== "running") continue;
-        const mine = run.pid === this.pid;
-        const orphaned = mine ? !this.active.has(run.runId) : !(typeof run.pid === "number" && this.alive(run.pid));
-        if (!orphaned) continue;
-        updateRun(task.id, run.runId, (stored) => ({
-          ...stored,
-          status: "aborted",
-          endedAt,
-          error: "Interrupted: the app closed during the run",
-          errorCode: "interrupted",
-        }), this.agentDir);
+      try {
+        this.recoverTaskRuns(task);
+      } catch (error) {
+        complete = false;
+        console.error(`[pi-web] could not recover the runs of scheduled task ${task.id}:`, error instanceof Error ? error.message : error);
       }
+    }
+    return complete;
+  }
+
+  private recoverTaskRuns(task: ScheduledTask): void {
+    const endedAt = this.clock().toISOString();
+    for (const run of listRuns(task.id, this.agentDir)) {
+      if (run.status !== "running") continue;
+      const mine = run.pid === this.pid;
+      const orphaned = mine ? !this.active.has(run.runId) : !(typeof run.pid === "number" && this.alive(run.pid));
+      if (!orphaned) continue;
+      updateRun(task.id, run.runId, (stored) => ({
+        ...stored,
+        status: "aborted",
+        endedAt,
+        error: "Interrupted: the app closed during the run",
+        errorCode: "interrupted",
+      }), this.agentDir);
     }
   }
 
@@ -358,6 +370,7 @@ export class Scheduler {
 
     const done = (async (): Promise<ScheduledRun> => {
       let outcome: RunOutcome;
+      let sessionId: string | undefined;
       try {
         if (!existsSync(task.cwd) || !statSync(task.cwd).isDirectory()) {
           outcome = {
@@ -368,7 +381,8 @@ export class Scheduler {
             countsAsFailure: true,
           };
         } else {
-          outcome = await executeRun(task, { runId, trigger: info.trigger, scheduledFor: info.scheduledFor }, this.options.runnerDeps, (sessionId) => {
+          outcome = await executeRun(task, { runId, trigger: info.trigger, scheduledFor: info.scheduledFor }, this.options.runnerDeps, (startedSessionId) => {
+            sessionId = startedSessionId;
             let withSession: ScheduledRun = { ...record, sessionId };
             try {
               withSession = updateRun(task.id, runId, (run) => ({ ...run, sessionId }), this.agentDir) ?? withSession;
@@ -379,7 +393,6 @@ export class Scheduler {
             announce(withSession);
           }, () => {
             // The session stays open, so the user can open it from the page and answer.
-            const sessionId = listRuns(task.id, this.agentDir).find((run) => run.runId === runId)?.sessionId;
             emitScheduledTaskEvent({ type: "run_attention", taskId: task.id, taskName: task.name, runId, ...(sessionId ? { sessionId } : {}) });
           });
         }

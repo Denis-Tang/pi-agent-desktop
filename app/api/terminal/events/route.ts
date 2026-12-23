@@ -50,9 +50,15 @@ export async function GET(req: Request) {
         }
       };
       const abort = () => cleanup(true);
-      const enqueue = (frame: TerminalStreamFrame) => {
+      // The replay may alone outgrow the queue, so the queue's limit counts from after it:
+      // otherwise the first output of a busy terminal would cut off a page still reading.
+      let replayed = 0;
+      const behind = () => (controller.desiredSize ?? 0) + replayed <= 0;
+      const enqueue = (frame: TerminalStreamFrame, replay = false) => {
         try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`));
+          const bytes = encoder.encode(`data: ${JSON.stringify(frame)}\n\n`);
+          if (replay) replayed += bytes.byteLength;
+          controller.enqueue(bytes);
         } catch {
           cleanup(false);
         }
@@ -60,7 +66,7 @@ export async function GET(req: Request) {
       const send = (id: string, event: TerminalEvent) => {
         if (closed) return;
         // A consumer that cannot keep up reconnects and resumes from its offsets.
-        if ((controller.desiredSize ?? 0) <= 0) {
+        if (behind()) {
           cleanup(true);
           return;
         }
@@ -82,9 +88,7 @@ export async function GET(req: Request) {
           continue;
         }
         subscriptions.set(id, subscription.unsubscribe);
-        // The replay is bounded, so it goes out whatever the queue holds: stopping
-        // here would make a page with several busy terminals reconnect forever.
-        enqueue({ id, ...subscription.output });
+        enqueue({ id, ...subscription.output }, true);
         if (subscription.exited) exited.push({ id, exitCode: subscription.exitCode ?? 0 });
       }
       for (const { id, exitCode } of exited) {
@@ -102,7 +106,7 @@ export async function GET(req: Request) {
       }
       heartbeat = setInterval(() => {
         try {
-          if ((controller.desiredSize ?? 0) <= 0) cleanup(true);
+          if (behind()) cleanup(true);
           else if (!closed) controller.enqueue(encoder.encode(":\n\n"));
         } catch { cleanup(false); }
       }, 30_000);

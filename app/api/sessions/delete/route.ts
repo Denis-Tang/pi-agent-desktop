@@ -3,7 +3,7 @@ import { workerConflict } from "@/lib/worker-session-dispatch";
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { deleteSessions, type SessionDeleteResult } from "@/lib/session-delete";
-import { MAX_SESSION_DELETE_IDS, SESSION_ID_PATTERN } from "@/lib/session-ui-state-shared";
+import { MAX_SESSION_DELETE_IDS } from "@/lib/session-ui-state-shared";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +33,8 @@ export async function POST(req: Request) {
   if (!Array.isArray(ids) || ids.length === 0) return refusal(400, "ids must be a non-empty array");
   if (ids.some(parseWorkerSessionId)) return workerConflict(req);
   if (ids.length > MAX_SESSION_DELETE_IDS) return refusal(400, `ids may hold at most ${MAX_SESSION_DELETE_IDS} session ids`);
-  if (!ids.every((id) => typeof id === "string" && SESSION_ID_PATTERN.test(id))) return refusal(400, "ids must be session ids");
+  // As DELETE /api/sessions/[id]: any id the list shows, so a hand-edited one does not block the rest.
+  if (!ids.every((id) => typeof id === "string" && id)) return refusal(400, "ids must be session ids");
 
   try {
     const result = await deleteSessions(ids as string[], { keepRunning: true });

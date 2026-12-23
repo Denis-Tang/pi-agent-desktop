@@ -114,7 +114,8 @@ try {
   stillHeld = () => paths(inFlight);
   /** What is still held once nothing new has started for a while. */
   const settled = async () => {
-    for (;;) {
+    for (let round = 0; ; round += 1) {
+      assert.ok(round < 15, `requests never stop: ${paths(started.slice(-10)).join(", ")}`);
       const before = started.length;
       const held = inFlight.size;
       await delay(1_500);
@@ -140,7 +141,8 @@ try {
     `${held.length} connections stay held, at most ${MAX_HELD_CONNECTIONS} may: of the browser's six the rest load pages. `
     + `Put a new app-wide event on lib/app-event-stream.ts instead of a new stream.\n${held.join("\n")}`);
   assert.ok(held.some((path) => path.endsWith("?type=watch")), "the file is watched, so this is the full case");
-  assert.ok(held.includes("/api/terminal/events"), "the terminals are connected, so this is the full case");
+  const terminalStream = [...inFlight].find((request) => new URL(request.url()).pathname === "/api/terminal/events");
+  assert.equal(new URL(terminalStream?.url() ?? base).searchParams.getAll("t").length, TERMINALS, "one stream carries every terminal");
 
   for (const [name, row, view] of [
     ["Tasks", ".sidebar-tasks-row", ".tasks-view"],

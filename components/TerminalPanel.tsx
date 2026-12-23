@@ -80,6 +80,7 @@ export function TerminalPanel({ tab, active, focusRequest = 0, position = "right
     let stopEvents: (() => void) | null = null;
     let offset: number | undefined;
     let connected = false;
+    let opened = false;
     let exited = false;
     let inputFailed = false;
     setStatus("connecting");
@@ -154,7 +155,6 @@ export function TerminalPanel({ tab, active, focusRequest = 0, position = "right
         onEvent: (event) => {
           if (event.type === "output") {
             if (event.reset) terminal.reset();
-            else if (offset !== undefined && event.offset <= offset) return;
             terminal.write(event.data);
             offset = event.offset;
           } else {
@@ -172,7 +172,9 @@ export function TerminalPanel({ tab, active, focusRequest = 0, position = "right
           setStatus("ready");
           fitAndResize();
           writer.resize(terminal.cols, terminal.rows);
-          if (container.offsetWidth && container.offsetHeight) terminal.focus();
+          // Only when it first opens: a reconnection must not take the focus from the chat.
+          if (!opened && container.offsetWidth && container.offsetHeight) terminal.focus();
+          opened = true;
         },
         onError: (fatal) => {
           connected = false;

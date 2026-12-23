@@ -432,6 +432,8 @@ test("a project's sessions can all be deleted, keeping the running ones (S6)", a
   // Subagent runs go with their parent; scheduled runs and chats are not the project's list.
   assert.match(helper, /session\.relation\?\.kind === "subagent" \|\| session\.relation\?\.kind === "scheduled"/);
   assert.match(helper, /if \(runningSessionIds\.has\(session\.id\)\) kept \+= 1;\s*else ids\.push\(session\.id\);/);
+  // An idle side chat is not deleted on its own from under a running parent.
+  assert.match(helper, /relation\?\.kind === "side" && known\.has\(session\.relation\.parentSessionId\)\) continue;/);
   // Through the bulk route, which keeps a parent whose side chat or subagent runs;
   // one DELETE per session would stop and remove that run. Then the list reloads.
   assert.match(helper, /fetch\("\/api\/sessions\/delete", \{\s*method: "POST"/);

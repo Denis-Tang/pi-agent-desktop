@@ -1373,8 +1373,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const projectSessionsToDelete = useCallback((projectRoot: string): { ids: string[]; kept: number } => {
     const ids: string[] = [];
     let kept = 0;
+    const known = new Set(allSessions.map((session) => session.id));
     for (const session of allSessions) {
       if (isWorkerRow(session)) continue;
+      // A side chat goes, or stays, with its parent.
+      if (session.relation?.kind === "side" && known.has(session.relation.parentSessionId)) continue;
       if (session.transient || session.relation?.kind === "subagent" || session.relation?.kind === "scheduled") continue;
       if (session.workspaceKind === "chat" || isChatCwd(session.cwd)) continue;
       if ((session.projectRoot || session.cwd) !== projectRoot) continue;
@@ -1399,8 +1402,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     let failure: string | null = null;
     let keptRunning = 0;
     // The bulk route, not one DELETE per row: it leaves a session alone when it, a
-    // side chat or a subagent of it is running, which this list cannot see for side
-    // chats (they are no rows here) nor for a run begun since the confirmation.
+    // side chat or a subagent of it runs, also when that began since the confirmation.
     for (let start = 0; start < target.ids.length && !failure; start += MAX_SESSION_DELETE_IDS) {
       try {
         const res = await fetch("/api/sessions/delete", {

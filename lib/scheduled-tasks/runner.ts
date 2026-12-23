@@ -139,6 +139,8 @@ export async function executeRun(
     /** The run was cut short: its session closed, or the prompt was stopped, before a finished reply. */
     let cutShort = false;
     let settled = false;
+    /** The last thing said was a complete reply; a queued continuation makes it false again. */
+    let replyComplete = false;
     const askedFor = new Set<string>();
     unsubscribe = session.onEvent((event) => {
       if (event.type === "extension_ui_request") {
@@ -147,9 +149,14 @@ export async function executeRun(
           askedFor.add(request.id);
           onAttention?.();
         }
+      } else if (event.type === "message_start") {
+        replyComplete = false;
       } else if (event.type === "message_end") {
         const message = event.message as Record<string, unknown> | undefined;
-        if (message?.role === "assistant") lastAssistant = message;
+        if (message?.role === "assistant") {
+          lastAssistant = message;
+          replyComplete = message.stopReason === "stop";
+        }
       } else if (event.type === "prompt_error") {
         promptError = typeof event.errorMessage === "string" ? event.errorMessage : "Prompt failed";
       } else if (event.type === "prompt_done") {
@@ -158,9 +165,9 @@ export async function executeRun(
         resolveDone();
       } else if (event.type === "session_shutdown" || event.type === "session_ended") {
         // Closing after prompt_done says nothing about the run. Before it, only a
-        // complete last reply ("stop") counts as a finished run: a session closed
-        // between tool calls leaves a last reply that asked for a tool.
-        if (!settled && lastAssistant?.stopReason !== "stop") cutShort = true;
+        // complete last reply counts as a finished run: a session closed between
+        // tool calls leaves a last reply that asked for a tool.
+        if (!settled && !replyComplete) cutShort = true;
         settled = true;
         resolveDone();
       }
@@ -187,12 +194,14 @@ export async function executeRun(
 
     if (promptError) return { status: "failed", error: promptError, sessionId, countsAsFailure: true };
     const stopReason = lastAssistant?.stopReason;
+    // Before the error check: Stop while a failed request waits to be retried leaves
+    // the failed reply as the last one, and that is still the user's stop.
+    if (stopReason === "aborted" || cutShort) {
+      return { status: "aborted", error: "Stopped by the user", errorCode: "stopped", sessionId, countsAsFailure: false };
+    }
     if (stopReason === "error") {
       const message = typeof lastAssistant?.errorMessage === "string" ? lastAssistant.errorMessage : "Model request failed";
       return { status: "failed", error: message, sessionId, countsAsFailure: true };
-    }
-    if (stopReason === "aborted" || cutShort) {
-      return { status: "aborted", error: "Stopped by the user", errorCode: "stopped", sessionId, countsAsFailure: false };
     }
     return { status: "succeeded", sessionId, countsAsFailure: false };
   } catch (error) {
