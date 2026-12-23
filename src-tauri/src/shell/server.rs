@@ -121,19 +121,24 @@ impl Drop for DesktopServer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::DesktopServer;
+    use std::{
+        process::{Child, Command},
+        thread,
+        time::{Duration, Instant},
+    };
 
     fn spawn_exiting_child() -> Child {
         #[cfg(windows)]
         {
-            std::process::Command::new("cmd.exe")
+            Command::new("cmd.exe")
                 .args(["/C", "exit", "0"])
                 .spawn()
                 .expect("spawn cmd.exe")
         }
         #[cfg(not(windows))]
         {
-            std::process::Command::new("/bin/sh")
+            Command::new("/bin/sh")
                 .args(["-c", "exit 0"])
                 .spawn()
                 .expect("spawn /bin/sh")
