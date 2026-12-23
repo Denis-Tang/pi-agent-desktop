@@ -2337,6 +2337,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
             className="sidebar-chats-title"
             data-sidebar-tree-row
             role="treeitem"
+            aria-selected={false}
             aria-expanded={!chatsFolded}
             title={t(chatsFolded ? "sidebar.expandChats" : "sidebar.collapseChats")}
             onClick={() => setChatsFolded(!chatsCollapsed)}
@@ -2434,6 +2435,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
             className="sidebar-chats-title"
             data-sidebar-tree-row
             role="treeitem"
+            aria-selected={false}
             aria-expanded={!projectsSectionFolded}
             title={t(projectsSectionFolded ? "sidebar.expandProjectsSection" : "sidebar.collapseProjectsSection")}
             onClick={() => writeProjectsSectionCollapsed(!projectsSectionCollapsed)}

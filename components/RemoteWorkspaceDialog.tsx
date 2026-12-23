@@ -26,7 +26,7 @@ const messages = {
 } as const;
 
 /** Generate an RFC 4122 v4 UUID even on non-HTTPS LAN origins where crypto.randomUUID is unavailable. */
-function newWorkspaceUuid(): string {
+export function newWorkspaceUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
   const bytes = new Uint8Array(16);
   if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
@@ -38,6 +38,15 @@ function newWorkspaceUuid(): string {
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Resolve the active enabled server, falling back to the sole enabled server when a remembered ID is stale. */
+export function resolveRemoteWorkspaceServer(
+  servers: readonly CloudServer[] | null | undefined,
+  selectedId: string,
+): CloudServer | undefined {
+  const enabled = servers?.filter((server) => server.enabled) ?? [];
+  return enabled.find((item) => item.id === selectedId) ?? (enabled.length === 1 ? enabled[0] : undefined);
 }
 
 function useWorkspaceText() {
@@ -104,7 +113,7 @@ export function RemoteWorkspaceDialog({ servers, preferredServerId, workspaces, 
   const [query, setQuery] = useState("");
   const [repo, setRepo] = useState("");
   const enabled = servers?.filter((server) => server.enabled) ?? [];
-  const server = enabled.find((item) => item.id === device) ?? (enabled.length === 1 ? enabled[0] : undefined);
+  const server = resolveRemoteWorkspaceServer(servers, device);
   const workspaceName = projectDisplayName(name);
   useLayoutEffect(() => focusModalPanel(document, dialog.current), []);
   // The portaled AppSelect handles its own Escape before this listener sees it.
