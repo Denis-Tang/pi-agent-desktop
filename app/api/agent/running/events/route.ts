@@ -1,5 +1,9 @@
 import { runningIds, watchWorkers } from "@/lib/worker-session-dispatch";
-import { getRunningRpcSessionIds, subscribeRunningSessions } from "@/lib/rpc-manager";
+import {
+  getCompletionNotificationSuppressedRpcSessionIds,
+  getRunningRpcSessionIds,
+  subscribeRunningSessions,
+} from "@/lib/rpc-manager";
 import { getSessionListVersion } from "@/lib/session-reader";
 import { getSessionUiStateRevision } from "@/lib/session-ui-state";
 
@@ -51,6 +55,7 @@ export async function GET(req: Request) {
       const frame = (ids: string[]) => ({
         type: "running",
         runningSessionIds: runningIds(req, ids),
+        completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
         sessionListVersion: getSessionListVersion(),
         sessionUiStateRevision: getSessionUiStateRevision(),
       });

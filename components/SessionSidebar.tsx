@@ -72,6 +72,7 @@ import { TasksSidebarRow } from "./tasks/TasksSidebarRow";
 import { isScheduledRunSession } from "@/hooks/useScheduledTasks";
 import { prefetchSessionData } from "@/lib/session-data-cache";
 import { isImeComposing } from "@/lib/ime";
+import { listenForPanelEscape } from "@/lib/stacked-dialog";
 import { appNotify } from "@/lib/notification-store";
 import { shortenPath } from "@/lib/display-path";
 import { forkFailureMessage } from "@/lib/session-fork-client";
@@ -583,7 +584,16 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   // The chat whose conversation is being copied into a project (the picker is open for it).
   const [continueChat, setContinueChat] = useState<SessionInfo | null>(null);
+  useEffect(() => {
+    if (!continueChat) return;
+    return listenForPanelEscape(document, () => setContinueChat(null));
+  }, [continueChat]);
+  useEffect(() => {
+    if (!projectPickerOpen) return;
+    return listenForPanelEscape(document, () => setProjectPickerOpen(false));
+  }, [projectPickerOpen]);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [suppressedCompletionSessionIds, setSuppressedCompletionSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
   const previousSuppressedCompletionSessionIdsRef = useRef<Set<string>>(new Set());
@@ -631,6 +641,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
       // live SSE stream is connected, a slow session-list fetch cannot overwrite it.
       if (!sseAuthoritativeRef.current) {
         setRunningSessionIds(new Set(data.runningSessionIds ?? []));
+        setSuppressedCompletionSessionIds(new Set(data.completionNotificationSuppressedSessionIds ?? []));
       }
       // Drop markers for deleted sessions and for subagents, whose completion
       // is intentionally silent even if an older client marked them unread.
@@ -763,10 +774,17 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
       source = new EventSource("/api/agent/running/events");
       source.onmessage = async (e) => {
         try {
-          const data = JSON.parse(e.data) as { type?: string; runningSessionIds?: string[]; sessionListVersion?: number; sessionUiStateRevision?: number | null };
+          const data = JSON.parse(e.data) as {
+            type?: string;
+            runningSessionIds?: string[];
+            completionNotificationSuppressedSessionIds?: string[];
+            sessionListVersion?: number;
+            sessionUiStateRevision?: number | null;
+          };
           if (data.type === "running") {
             sseAuthoritativeRef.current = true;
             setRunningSessionIds(new Set(data.runningSessionIds ?? []));
+            setSuppressedCompletionSessionIds(new Set(data.completionNotificationSuppressedSessionIds ?? []));
             sessionUiRef.current.noteRevision(data.sessionUiStateRevision);
           }
           if (typeof data.sessionListVersion === "number"
@@ -835,6 +853,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !isImeComposing(event)) {
+        event.preventDefault();
         setProjectViewMenuOpen(false);
         setProjectViewMenuPos(null);
       }
@@ -868,7 +887,10 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
       close();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isImeComposing(event)) close();
+      if (event.key === "Escape" && !isImeComposing(event)) {
+        event.preventDefault();
+        close();
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -906,6 +928,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     );
     const completedWithNotifications = completedInBackground.filter(
       (id) => !previousSuppressedCompletionSessionIdsRef.current.has(id)
+        && !suppressedCompletionSessionIds.has(id)
         && !knownSubagentIds.has(id)
         && !knownScheduledIds.has(id)
         && !isScheduledRunSession(id),
@@ -941,7 +964,8 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
     }
 
     previousRunningSessionIdsRef.current = runningSessionIds;
-  }, [runningSessionIds, selectedSessionId, loadSessions, allSessions, onBackgroundTaskDone]);
+    previousSuppressedCompletionSessionIdsRef.current = suppressedCompletionSessionIds;
+  }, [runningSessionIds, suppressedCompletionSessionIds, selectedSessionId, loadSessions, allSessions, onBackgroundTaskDone]);
 
   // A session that just started running has no row yet: pi had not flushed it
   // to disk when the list was last fetched. /api/sessions merges live runs, so
@@ -1669,10 +1693,10 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
   const moveProject = (root: string, anchor: string, position: ProjectMovePosition) => {
     const group = activeProjects.find((item) => item.projectRoot === root);
     const target = activeProjects.find((item) => item.projectRoot === anchor);
-    const pinned = pinnedProjects.has(root);
-    if (!group || !target || root === anchor || pinned !== pinnedProjects.has(anchor)) return;
+    const pinned = pinnedProjects.has(projectUiIdentity(root));
+    if (!group || !target || root === anchor || pinned !== pinnedProjects.has(projectUiIdentity(anchor))) return;
     const projectKey = orderKey(group), anchorKey = orderKey(target);
-    const add = activeProjects.filter((item) => pinnedProjects.has(item.projectRoot) === pinned)
+    const add = activeProjects.filter((item) => pinnedProjects.has(projectUiIdentity(item.projectRoot)) === pinned)
       .map(orderKey).filter((key) => !order.has(key)).slice(-MAX_SESSION_UI_IDS_PER_REQUEST);
     void applySessionUiChange({ action: "move-project", projectKey, anchorKey, position, add });
   };
@@ -1858,7 +1882,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
       <div key={group.projectRoot} data-worker={workerGroup || undefined} className={`sidebar-project-tree-group${isCollapsed ? " is-collapsed" : ""}${isActive ? " is-active" : ""}${archived ? " is-archived" : ""}`}>
         <div
           className={`sidebar-project-tree-row${isMenuOpen ? " is-menu-open" : ""}`}
-          {...(!archived && !trimmedSessionQuery ? projectDrag(group.projectRoot, pinnedProjects.has(group.projectRoot)) : undefined)}
+          {...(!archived && !trimmedSessionQuery ? projectDrag(group.projectRoot, pinnedProjects.has(projectUiIdentity(group.projectRoot))) : undefined)}
           onContextMenuCapture={(event) => {
             if (!event.currentTarget.dataset.projectDragging) return;
             event.preventDefault();
@@ -2312,9 +2336,15 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
             type="button"
             className="sidebar-chats-title"
             data-sidebar-tree-row
+            role="treeitem"
             aria-expanded={!chatsFolded}
             title={t(chatsFolded ? "sidebar.expandChats" : "sidebar.collapseChats")}
             onClick={() => setChatsFolded(!chatsCollapsed)}
+            onKeyDown={(e) => handleSidebarTreeKeyDown(e, {
+              activate: () => setChatsFolded(!chatsCollapsed),
+              expand: () => setChatsFolded(false),
+              collapse: () => setChatsFolded(true),
+            })}
           >
             <span className="sidebar-project-tree-title">{t("sidebar.chats")}</span>
             {chatsFolded && (
@@ -2403,9 +2433,15 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
             type="button"
             className="sidebar-chats-title"
             data-sidebar-tree-row
+            role="treeitem"
             aria-expanded={!projectsSectionFolded}
             title={t(projectsSectionFolded ? "sidebar.expandProjectsSection" : "sidebar.collapseProjectsSection")}
             onClick={() => writeProjectsSectionCollapsed(!projectsSectionCollapsed)}
+            onKeyDown={(e) => handleSidebarTreeKeyDown(e, {
+              activate: () => writeProjectsSectionCollapsed(!projectsSectionCollapsed),
+              expand: () => writeProjectsSectionCollapsed(false),
+              collapse: () => writeProjectsSectionCollapsed(true),
+            })}
           >
             <span className="sidebar-project-tree-title">{t("sidebar.projects")}</span>
             {/* Count active project groups, not sessions or archived projects. */}
@@ -2521,7 +2557,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
           onModeChange={changeProjectViewMode}
           onCollapseAll={collapseAllProjects}
           onExpandAll={expandAllProjects}
-          onClose={() => setProjectViewMenuPos(null)}
+          onClose={closeProjectViewMenu}
         />
       )}
       {projectPathHint && createPortal(
@@ -2644,7 +2680,7 @@ export function SessionSidebar({ transientWorker, selectedSessionId, onSelectSes
           onNewRemoteSession(target);
         }} />}
       {projectPickerOpen && (
-        <div className="project-picker-modal-overlay" role="dialog" aria-modal="true" onClick={() => setProjectPickerOpen(false)}>
+        <div className="project-picker-modal-overlay" role="dialog" aria-modal="true" aria-label={t("sidebar.addProject")} onClick={() => setProjectPickerOpen(false)}>
           <div className="project-picker-modal-shell" onClick={(e) => e.stopPropagation()}>
             <ProjectPicker
               recentProjects={recentProjects}
@@ -3147,7 +3183,12 @@ function SessionItem({
       if (menuButtonRef.current?.contains(target)) return;
       setMenuOpen(false);
     };
-    const onKeyDown = (ev: KeyboardEvent) => { if (ev.key === "Escape" && !isImeComposing(ev)) setMenuOpen(false); };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && !isImeComposing(ev)) {
+        ev.preventDefault();
+        setMenuOpen(false);
+      }
+    };
     const onScrollOrResize = () => setMenuOpen(false);
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
