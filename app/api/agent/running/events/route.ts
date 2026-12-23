@@ -24,7 +24,11 @@ export async function GET(req: Request) {
         try { controller.close(); } catch { /* already closed/cancelled */ }
       };
       dispose = cleanup;
-      req.signal?.addEventListener("abort", cleanup);
+      if (req.signal?.aborted) {
+        cleanup();
+        return;
+      }
+      req.signal?.addEventListener("abort", cleanup, { once: true });
       const encode = (data: unknown) => {
         if (closed) return false;
         const text = `data: ${JSON.stringify(data)}\n\n`;

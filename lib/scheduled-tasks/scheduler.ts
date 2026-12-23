@@ -331,36 +331,51 @@ export class Scheduler {
 
     const done = (async (): Promise<ScheduledRun> => {
       let outcome: RunOutcome;
-      if (!existsSync(task.cwd) || !statSync(task.cwd).isDirectory()) {
+      try {
+        if (!existsSync(task.cwd) || !statSync(task.cwd).isDirectory()) {
+          outcome = {
+            status: "failed",
+            error: `Directory does not exist: ${task.cwd}`,
+            errorCode: "cwd-missing",
+            errorParams: { path: task.cwd },
+            countsAsFailure: true,
+          };
+        } else {
+          outcome = await executeRun(task, { runId, trigger: info.trigger, scheduledFor: info.scheduledFor }, this.options.runnerDeps, (sessionId) => {
+            const withSession = updateRun(task.id, runId, (run) => ({ ...run, sessionId }), this.agentDir) ?? { ...record, sessionId };
+            emitScheduledTaskEvent({ type: "run_started", taskId: task.id, taskName: task.name, runId, sessionId, trigger: info.trigger });
+            announce(withSession);
+          }, () => {
+            // The session stays open, so the user can open it from the page and answer.
+            const sessionId = listRuns(task.id, this.agentDir).find((run) => run.runId === runId)?.sessionId;
+            emitScheduledTaskEvent({ type: "run_attention", taskId: task.id, taskName: task.name, runId, ...(sessionId ? { sessionId } : {}) });
+          });
+        }
+      } catch (error) {
         outcome = {
           status: "failed",
-          error: `Directory does not exist: ${task.cwd}`,
-          errorCode: "cwd-missing",
-          errorParams: { path: task.cwd },
+          error: error instanceof Error ? error.message : String(error),
           countsAsFailure: true,
         };
-      } else {
-        outcome = await executeRun(task, { runId, trigger: info.trigger, scheduledFor: info.scheduledFor }, this.options.runnerDeps, (sessionId) => {
-          const withSession = updateRun(task.id, runId, (run) => ({ ...run, sessionId }), this.agentDir) ?? { ...record, sessionId };
-          emitScheduledTaskEvent({ type: "run_started", taskId: task.id, taskName: task.name, runId, sessionId, trigger: info.trigger });
-          announce(withSession);
-        }, () => {
-          // The session stays open, so the user can open it from the page and answer.
-          const sessionId = listRuns(task.id, this.agentDir).find((run) => run.runId === runId)?.sessionId;
-          emitScheduledTaskEvent({ type: "run_attention", taskId: task.id, taskName: task.name, runId, ...(sessionId ? { sessionId } : {}) });
-        });
       }
-      const finished = updateRun(task.id, runId, (run) => ({
-        ...run,
-        status: outcome.status,
-        endedAt: this.clock().toISOString(),
-        ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
-        ...(outcome.error ? { error: outcome.error } : {}),
-        ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
-        ...(outcome.errorParams ? { errorParams: outcome.errorParams } : {}),
-      }), this.agentDir) ?? { ...record, status: outcome.status };
-      const autoPaused = this.recordOutcome(task.id, outcome);
-      announce(finished);
+      let finished: ScheduledRun = { ...record, status: outcome.status, endedAt: this.clock().toISOString() };
+      let autoPaused = false;
+      try {
+        finished = updateRun(task.id, runId, (run) => ({
+          ...run,
+          status: outcome.status,
+          endedAt: this.clock().toISOString(),
+          ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
+          ...(outcome.error ? { error: outcome.error } : {}),
+          ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+          ...(outcome.errorParams ? { errorParams: outcome.errorParams } : {}),
+        }), this.agentDir) ?? finished;
+        autoPaused = this.recordOutcome(task.id, outcome);
+      } catch {
+        // Best effort: ensure sessionKnown still resolves even if persistence failed.
+      } finally {
+        announce(finished);
+      }
       emitScheduledTaskEvent({
         type: "run_finished",
         taskId: task.id,

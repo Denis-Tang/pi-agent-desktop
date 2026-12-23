@@ -228,11 +228,17 @@ export function killTerminal(id: string, force = false): boolean {
   registry().delete(id);
   if (!record.exited) {
     // ConPTY terminates the process directly and rejects POSIX signal names.
-    record.pty.kill(process.platform === "win32" ? undefined : force ? "SIGKILL" : undefined);
+    // The process may exit between the check and the signal (ESRCH/EINVAL).
+    try {
+      record.pty.kill(process.platform === "win32" ? undefined : force ? "SIGKILL" : undefined);
+    } catch { /* already exited */ }
     // A shell may trap SIGHUP; explicit close and lease expiry must still finish.
     if (!force && process.platform !== "win32") {
       record.cleanupTimer = setTimeout(() => {
-        if (!record.exited) record.pty.kill("SIGKILL");
+        if (record.exited) return;
+        try {
+          record.pty.kill("SIGKILL");
+        } catch { /* already exited */ }
       }, 2000);
       record.cleanupTimer.unref?.();
     }
