@@ -81,12 +81,12 @@ test("Worker UI classifies transport failures independently of the server's erro
   await assert.rejects(request(), { name: "AbortError" });
 });
 
-test("Worker UI keeps a host-key failure distinct from a plain offline server", async (t) => {
+test("Worker UI keeps host-key and USB transport failures distinct from a plain offline server", async (t) => {
   const mock = t.mock.method(globalThis, "fetch");
   const request = () => requestWorker("server-one", "probe", {}, new AbortController().signal);
   // app/api/cloud/worker/route.ts answers 502 with sshIssue for HostIssue.
-  for (const sshIssue of ["host-key", "missing-alias"]) {
-    mock.mock.mockImplementation(async () => Response.json({ error: "SSH host key verification failed", sshIssue }, { status: 502 }));
+  for (const sshIssue of ["host-key", "missing-alias", "usb-setup", "usb-device", "usb-host-key-alias"]) {
+    mock.mock.mockImplementation(async () => Response.json({ error: "Transport failure", sshIssue }, { status: 502 }));
     await assert.rejects(request(), error => workerErrorDetail(error).sshIssue === sshIssue);
   }
   mock.mock.mockImplementation(async () => Response.json({ error: "Unavailable", sshIssue: "anything-else" }, { status: 502 }));

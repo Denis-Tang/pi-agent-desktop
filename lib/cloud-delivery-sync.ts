@@ -348,8 +348,7 @@ async function transfer(server: Server, view: DeliveryView, item: DeliveryItem,
     view.items[item.path] = { state: "saved" };
   } catch (error) {
     if (error instanceof WorkerFrameMismatch) {
-      await directory(dirname(part));
-      await unlink(part);
+      await directory(dirname(part)).then(() => unlink(part)).catch(() => {});
     }
     view.items[item.path] = failed;
   }

@@ -7,6 +7,7 @@ import {
   isExistingFilePathAllowed,
   isWindowsAbsolutePath,
 } from "@/lib/file-access";
+import { isCredentialPath } from "@/lib/credential-paths";
 import {
   parseJsonWithinLimit,
   readRequestBytesWithinLimit,
@@ -39,21 +40,44 @@ function isInsideDir(candidate: string, dir: string): boolean {
   return target === root || target.startsWith(`${root}/`);
 }
 
+function realOrLexical(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return target;
+  }
+}
+
 function assertWritableDest(destPath: string): string | null {
-  if (isInsideDir(destPath, getAgentDir())) {
+  const agentDir = getAgentDir();
+  const realAgentDir = realOrLexical(agentDir);
+  if (isInsideDir(destPath, agentDir) || isInsideDir(destPath, realAgentDir)) {
     return "Refusing to write inside the pi agent directory";
   }
   try {
-    if (fs.existsSync(destPath)) {
-      const stat = fs.lstatSync(destPath);
-      if (stat.isDirectory() || stat.isSymbolicLink()) {
+    // Check lstatSync directly rather than existsSync so dangling symlinks are
+    // caught and refused instead of being followed on write.
+    let existing: fs.Stats | null = null;
+    try {
+      existing = fs.lstatSync(destPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+
+    if (existing) {
+      if (existing.isDirectory() || existing.isSymbolicLink()) {
         return "Destination must be a regular file path";
       }
-    } else {
-      const parent = path.dirname(destPath);
-      if (!fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) {
-        return "Destination directory does not exist";
-      }
+    }
+
+    const parent = path.dirname(destPath);
+    if (!fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) {
+      return "Destination directory does not exist";
+    }
+    const realParent = fs.realpathSync(parent);
+    const resolvedDest = path.join(realParent, path.basename(destPath));
+    if (isInsideDir(resolvedDest, agentDir) || isInsideDir(resolvedDest, realAgentDir)) {
+      return "Refusing to write inside the pi agent directory";
     }
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
@@ -85,7 +109,7 @@ export async function POST(request: NextRequest) {
       }
 
       const allowedRoots = await getAllowedFileRoots();
-      if (!isExistingFilePathAllowed(sourcePath, allowedRoots)) {
+      if (!isExistingFilePathAllowed(sourcePath, allowedRoots) || isCredentialPath(sourcePath)) {
         return NextResponse.json({ error: "Access denied" }, { status: 403 });
       }
 

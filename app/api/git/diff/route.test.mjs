@@ -187,3 +187,30 @@ test("rejects parent traversal and keeps an absent untracked path unsupported", 
   assert.equal(missing.status, 200);
   assert.deepEqual(await missing.json(), { supported: false });
 });
+
+test("refuses credential paths and worker cloud paths in git diff", async (t) => {
+  const fakeHome = fs.mkdtempSync(path.join(base, "cred-home-"));
+  const prevHome = process.env.PI_AGENT_HOME;
+  process.env.PI_AGENT_HOME = fakeHome;
+  t.after(() => {
+    if (prevHome === undefined) delete process.env.PI_AGENT_HOME;
+    else process.env.PI_AGENT_HOME = prevHome;
+  });
+
+  git(fakeHome, "init", "--quiet");
+  fs.mkdirSync(path.join(fakeHome, ".ssh"), { recursive: true });
+  const key = path.join(fakeHome, ".ssh", "id_rsa");
+  fs.writeFileSync(key, "SUPER SECRET KEY\n");
+  allowFileRoot(fakeHome);
+
+  const response = await request(fakeHome, key);
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: "Access denied" });
+
+  const cloudDir = path.join(process.env.PI_CODING_AGENT_DIR, "pi-web", "cloud");
+  fs.mkdirSync(cloudDir, { recursive: true });
+  const cloudFile = path.join(cloudDir, "mirror.jsonl");
+  fs.writeFileSync(cloudFile, "{}\n");
+  allowFileRoot(process.env.PI_CODING_AGENT_DIR);
+  assert.equal((await request(cloudDir, cloudFile)).status, 403);
+});

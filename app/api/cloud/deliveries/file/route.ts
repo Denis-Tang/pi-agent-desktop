@@ -53,11 +53,12 @@ export async function GET(req: Request) {
     let start = 0, end = size - 1;
     if (range) {
       const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+      const hasBounds = Boolean(match?.[1] || match?.[2]);
       if (match?.[1]) {
         start = Number(match[1]);
         if (match[2]) end = Number(match[2]);
       } else if (match?.[2]) start = Math.max(size - Number(match[2]), 0);
-      if (!match || !Number.isFinite(start) || !Number.isFinite(end) || end < start || start >= size) {
+      if (!match || !hasBounds || !Number.isFinite(start) || !Number.isFinite(end) || end < start || start >= size) {
         headers.set("Content-Range", `bytes */${size}`);
         return new Response(null, { status: 416, headers });
       }

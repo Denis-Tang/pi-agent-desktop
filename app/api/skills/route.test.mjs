@@ -120,3 +120,20 @@ test("only markdown files are edited, however they are named in the request", as
   assert.deepEqual(await batch.json(), { results: [{ filePath: authPath, error: "Not a skill file" }] });
   assert.equal(await readFile(authPath, "utf8"), auth);
 });
+
+test("a .md symlink targeting a non-markdown or credential file inside agentDir is refused", async () => {
+  const { symlink } = await import("node:fs/promises");
+  const { fileSymlinkSkip } = await import("../../../scripts/test-platform.mjs");
+  if (fileSymlinkSkip) return;
+
+  const authPath = join(agentDir, "auth.json");
+  const auth = JSON.stringify({ provider: { type: "api_key", key: "keep-intact" } });
+  await mkdir(join(agentDir, "skills"), { recursive: true });
+  await writeFile(authPath, auth);
+
+  const linkPath = join(agentDir, "skills", "sneaky.md");
+  await symlink(authPath, linkPath);
+  const res = await patchSkills({ filePath: linkPath, disableModelInvocation: true });
+  assert.equal(res.status, 400);
+  assert.equal(await readFile(authPath, "utf8"), auth);
+});

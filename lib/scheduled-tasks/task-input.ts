@@ -1,6 +1,8 @@
 import { randomUUID } from "crypto";
-import { existsSync, statSync } from "fs";
-import { isAbsolute } from "path";
+import { existsSync, realpathSync, statSync } from "fs";
+import { isAbsolute, join, relative, resolve, sep } from "path";
+import { defaultAgentDir } from "../agent-dir";
+import { isCredentialPath } from "../credential-paths";
 import { CONCRETE_TOOL_PRESET_VALUES, isConcreteToolPreset } from "../tool-presets";
 import { systemTimezone, validateCron } from "./cron";
 import {
@@ -16,6 +18,7 @@ import {
 
 const THINKING_LEVELS = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const WRITE_PRESETS = new Set<string>(["default", "full"]);
+const caseInsensitive = process.platform === "darwin" || process.platform === "win32";
 
 function fail(message: string, key?: string, params?: Record<string, string | number>): never {
   throw new ScheduledTaskValidationError(message, key, params);
@@ -41,10 +44,44 @@ function parsePrompt(value: unknown): string {
   return value.trim();
 }
 
+function realOrResolved(target: string): string {
+  try {
+    return realpathSync.native(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
+function isWithinReserved(target: string, root: string): boolean {
+  const norm = (value: string) => (caseInsensitive ? value.toLowerCase() : value);
+  const rel = relative(norm(root), norm(target));
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+}
+
+/** Reject cloud, Worker, standalone-chat, and credential directories (lexical and resolved). */
+export function isReservedScheduledCwd(cwd: string): boolean {
+  if (isCredentialPath(cwd)) return true;
+  const agentDir = defaultAgentDir();
+  const reserved = [
+    join(agentDir, "cloud-workspaces"),
+    join(agentDir, "pi-web", "cloud"),
+    join(agentDir, "chats"),
+    join(agentDir, "chat-workspace"),
+  ];
+  const candidates = [resolve(cwd), realOrResolved(cwd)];
+  return reserved.some((dir) => {
+    const roots = [resolve(dir), realOrResolved(dir)];
+    return candidates.some((candidate) => roots.some((root) => isWithinReserved(candidate, root)));
+  });
+}
+
 function parseCwd(value: unknown): string {
   if (typeof value !== "string" || !value || !isAbsolute(value)) fail("cwd must be an absolute path");
   if (!existsSync(value) || !statSync(value).isDirectory()) {
     fail(`Directory does not exist: ${value}`, "scheduled.error.cwdMissing", { path: value });
+  }
+  if (isReservedScheduledCwd(value)) {
+    fail("cwd cannot point to a reserved cloud, chat, or credential directory");
   }
   return value;
 }

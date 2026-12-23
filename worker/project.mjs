@@ -152,15 +152,21 @@ export function validProjectsRequest(req) {
   return isObject(req) && req.action === 'projects';
 }
 
+function isReservedWorkspaceRepo(repo) {
+  if (typeof repo !== 'string') return false;
+  const [owner, key, extra] = repo.toLowerCase().split('/');
+  return extra === undefined && (owner === 'pi-workspace' || owner === 'pi-scratch') && key?.length === 36 && uuid.test(key);
+}
+
 /** `{action:'projectSet', repo, setup}`: setup is a script or null to remove it. */
 export function validProjectSetRequest(req) {
-  return isObject(req) && req.action === 'projectSet' && !!projectKey(req.repo)
+  return isObject(req) && req.action === 'projectSet' && !!projectKey(req.repo) && !isReservedWorkspaceRepo(req.repo)
     && (req.setup === null || validSetupScript(req.setup));
 }
 
 /** `{action:'clearCache', repo}`: empty environment/cache (tools stay). Refused while a session of the project runs. */
 export function validClearCacheRequest(req) {
-  return isObject(req) && req.action === 'clearCache' && !!projectKey(req.repo);
+  return isObject(req) && req.action === 'clearCache' && !!projectKey(req.repo) && !isReservedWorkspaceRepo(req.repo);
 }
 
 /**
@@ -171,7 +177,7 @@ export function validClearCacheRequest(req) {
  * session of the project runs.
  */
 export function validDeleteProjectRequest(req) {
-  return isObject(req) && req.action === 'deleteProject' && !!projectKey(req.repo)
+  return isObject(req) && req.action === 'deleteProject' && !!projectKey(req.repo) && !isReservedWorkspaceRepo(req.repo)
     && typeof req.confirm === 'string' && req.confirm === req.repo;
 }
 

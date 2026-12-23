@@ -108,16 +108,17 @@ export function validProjectsRequest(req: unknown) {
 }
 
 export function validProjectSetRequest(req: unknown) {
-  return isObject(req) && req.action === "projectSet" && !!projectKey(req.repo)
+  return isObject(req) && req.action === "projectSet" && !!projectKey(req.repo) && !reservedWorkspaceRepo(req.repo)
     && (req.setup === null || validSetupScript(req.setup));
 }
 
 export function validClearCacheRequest(req: unknown) {
-  return isObject(req) && req.action === "clearCache" && !!projectKey(req.repo);
+  return isObject(req) && req.action === "clearCache" && !!projectKey(req.repo) && !reservedWorkspaceRepo(req.repo);
 }
 
 export function validDeleteProjectRequest(req: unknown) {
-  return isObject(req) && req.action === "deleteProject" && !!projectKey(req.repo) && req.confirm === req.repo;
+  return isObject(req) && req.action === "deleteProject" && !!projectKey(req.repo) && !reservedWorkspaceRepo(req.repo)
+    && req.confirm === req.repo;
 }
 
 function validTaskId(id: unknown) {

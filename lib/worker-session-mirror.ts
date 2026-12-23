@@ -17,10 +17,16 @@ export interface MirrorResult {
   offline: boolean;
 }
 
+type MirrorFlight = {
+  promise: Promise<MirrorResult>;
+  controller: AbortController;
+  waiters: number;
+};
+
 declare global {
-  var __piWorkerMirrors: Map<string, Promise<MirrorResult>> | undefined;
+  var __piWorkerMirrors: Map<string, MirrorFlight> | undefined;
 }
-const pending = globalThis.__piWorkerMirrors ??= new Map<string, Promise<MirrorResult>>();
+const activeFlights = globalThis.__piWorkerMirrors ??= new Map<string, MirrorFlight>();
 
 async function regular(path: string) {
   const st = await lstat(path).catch(error => {
@@ -58,6 +64,7 @@ async function download(ref: WorkerSessionRef, path: string, state: string, sign
   // A failed append can leave bytes past the last committed line.
   const st = await regular(path);
   if (st && st.size > size) await truncate(path, size);
+  if (minBytes !== undefined && size >= minBytes) return current;
   if (minBytes === undefined && task.sessionBytes === size) return current;
   const server = await endpoint;
   if (!server || server.id !== ref.serverId) throw Error("Worker unavailable");
@@ -146,27 +153,75 @@ export async function syncWorkerSessionMirror(
   const path = workerSessionMirrorPath(ref.serverId, ref.taskId);
   const state = workerMirrorStatePath(ref.serverId, ref.taskId);
   const fallback = () => local(path, state).catch(() => ({ path: null, size: 0, offline: true }));
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
   const { signal, waitMs, minBytes, server } = options ?? {};
   if (signal?.aborted) return fallback();
   // Capture before queueing, not after the previous transfer has finished.
   const endpoint = server === undefined ? enabledServer(ref.serverId).catch(() => null) : Promise.resolve(server);
-  signal?.addEventListener("abort", cancel, { once: true });
-  const next = (pending.get(path) ?? Promise.resolve())
-    .then(() => download(ref, path, state, controller.signal, endpoint, minBytes))
-    .catch(fallback).finally(() => {
-      if (pending.get(path) === next) pending.delete(path);
-    });
-  pending.set(path, next);
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    if (waitMs === undefined) return await next;
-    return await Promise.race([next, new Promise<MirrorResult>(resolve => {
-      timer = setTimeout(() => resolve(fallback()), waitMs);
-    })]);
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", cancel);
+  const deadline = waitMs === undefined ? undefined : Date.now() + waitMs;
+  const initialFlight = activeFlights.get(path);
+
+  const awaitFlight = async (flight: MirrorFlight): Promise<{ timedOut: boolean; result?: MirrorResult }> => {
+    flight.waiters++;
+    let abortedHere = false;
+    let released = false;
+    const release = (abortFlight: boolean) => {
+      if (released) return;
+      released = true;
+      flight.waiters--;
+      if (abortFlight && flight.waiters <= 0) flight.controller.abort();
+    };
+    const onAbort = () => {
+      abortedHere = true;
+      release(true);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (deadline === undefined) {
+        const result = await flight.promise;
+        return { timedOut: false, result };
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return { timedOut: true };
+      const outcome = await Promise.race([
+        flight.promise.then(result => ({ timedOut: false as const, result })),
+        new Promise<{ timedOut: true }>(resolve => {
+          timer = setTimeout(() => resolve({ timedOut: true }), remaining);
+        }),
+      ]);
+      return outcome;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      // Do not abort a flight on waitMs timeout: the serialized transfer finishes
+      // in the background so subsequent reads observe the updated mirror.
+      release(abortedHere);
+    }
+  };
+
+  for (let pass = 0; pass < 2; pass++) {
+    if (signal?.aborted) return fallback();
+    let flight = activeFlights.get(path);
+    const isFresh = !flight || flight !== initialFlight;
+    if (!flight) {
+      const controller = new AbortController();
+      const created: MirrorFlight = {
+        controller,
+        waiters: 0,
+        promise: Promise.resolve({ path: null, size: 0, offline: true }),
+      };
+      created.promise = download(ref, path, state, controller.signal, endpoint, minBytes)
+        .catch(fallback)
+        .finally(() => {
+          if (activeFlights.get(path) === created) activeFlights.delete(path);
+        });
+      activeFlights.set(path, created);
+      flight = created;
+    }
+    const outcome = await awaitFlight(flight);
+    if (outcome.timedOut || signal?.aborted) return fallback();
+    const result = outcome.result!;
+    if (isFresh || (!result.offline && minBytes !== undefined && result.size >= minBytes)) return result;
   }
+  return fallback();
 }

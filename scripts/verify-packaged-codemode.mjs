@@ -32,7 +32,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -54,12 +54,12 @@ function fail(message) {
 }
 
 function freePort() {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolvePort, reject) => {
     const probe = createServer();
     probe.once("error", reject);
     probe.listen(0, "127.0.0.1", () => {
       const { port } = probe.address();
-      probe.close(() => resolve(port));
+      probe.close(() => resolvePort(port));
     });
   });
 }
@@ -85,7 +85,7 @@ async function waitForServer(baseUrl, child) {
     } catch {
       // Not listening yet.
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`the server did not answer within ${STARTUP_TIMEOUT_MS / 1000}s`);
 }
@@ -102,13 +102,13 @@ const BEDROCK_ENTRY = join(
 
 /** Imports the staged Bedrock implementation with the bundled Node; resolves to an error message or null. */
 function importStagedBedrock(nodePath) {
-  return new Promise((resolve) => {
+  return new Promise((resolveProbe) => {
     const script = `import(${JSON.stringify(pathToFileURL(BEDROCK_ENTRY).href)}).then(() => process.exit(0), (error) => { console.error(error?.code ? error.code + ": " + error.message : String(error)); process.exit(1); });`;
     const probe = spawn(nodePath, ["--input-type=module", "-e", script], { cwd: serverDir, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     probe.stderr.on("data", (chunk) => (stderr += chunk.toString()));
-    probe.once("error", (error) => resolve(error.message));
-    probe.once("exit", (code) => resolve(code === 0 ? null : stderr.trim().split("\n")[0] || `exit code ${code}`));
+    probe.once("error", (error) => resolveProbe(error.message));
+    probe.once("exit", (code) => resolveProbe(code === 0 ? null : stderr.trim().split("\n")[0] || `exit code ${code}`));
   });
 }
 
@@ -135,19 +135,25 @@ async function main() {
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const logChunks = [];
+  const childEnv = {
+    ...process.env,
+    HOME: scratch,
+    USERPROFILE: scratch,
+    PI_CODING_AGENT_DIR: agentDir,
+    HOSTNAME: "127.0.0.1",
+    PORT: String(port),
+    NODE_ENV: "production",
+    NEXT_TELEMETRY_DISABLED: "1",
+    PI_WEB_PARENT_PID: String(process.pid),
+  };
+  delete childEnv.__NEXT_PRIVATE_STANDALONE_CONFIG;
+  delete childEnv.__NEXT_PRIVATE_ORIGIN;
+  delete childEnv.PI_WEB_PASSWORD;
+  delete childEnv.PI_WEB_HOSTNAME;
+  delete childEnv.PI_OFFLINE;
   const child = spawn(nodePath, [join(serverDir, "server.js")], {
     cwd: serverDir,
-    env: {
-      ...process.env,
-      HOME: scratch,
-      USERPROFILE: scratch,
-      PI_CODING_AGENT_DIR: agentDir,
-      HOSTNAME: "127.0.0.1",
-      PORT: String(port),
-      NODE_ENV: "production",
-      NEXT_TELEMETRY_DISABLED: "1",
-      PI_WEB_PARENT_PID: String(process.pid),
-    },
+    env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
   for (const stream of [child.stdout, child.stderr]) {
@@ -204,15 +210,15 @@ async function main() {
     console.error(`--- server log (tail) ---\n${logTail()}`);
   } finally {
     child.kill("SIGTERM");
-    await new Promise((resolve) => {
-      if (child.exitCode !== null) resolve();
-      else child.once("exit", resolve);
-      setTimeout(resolve, 3_000).unref();
+    await new Promise((resolveExit) => {
+      if (child.exitCode !== null) resolveExit();
+      else child.once("exit", resolveExit);
+      setTimeout(resolveExit, 3_000).unref();
     });
-    await rm(scratch, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   await main();
 }

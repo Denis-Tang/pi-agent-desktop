@@ -36,9 +36,49 @@ pub enum PopupMenuEntry {
 
 /// Where a popup menu's selected item is delivered. The menu's click arrives as
 /// an app-level menu event (some platforms deliver it after the popup call has
-/// returned), so the command parks a sender here and waits for it.
+/// returned), so the command parks a nonce-tagged sender here and waits for it.
 #[derive(Default)]
-pub struct PopupMenuSelection(pub Mutex<Option<std::sync::mpsc::Sender<String>>>);
+pub struct PopupMenuSelection(Mutex<Option<(u64, std::sync::mpsc::Sender<String>)>>);
+
+impl PopupMenuSelection {
+    pub fn deliver(&self, event_id: &str) {
+        if let Ok(slot) = self.0.lock() {
+            if let Some((nonce, sender)) = slot.as_ref() {
+                let prefix = format!("{POPUP_ID_PREFIX}{nonce}:");
+                if event_id.starts_with(&prefix) {
+                    let _ = sender.send(event_id.to_string());
+                }
+            }
+        }
+    }
+
+    fn install(&self, nonce: u64, sender: std::sync::mpsc::Sender<String>) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some((nonce, sender));
+        }
+    }
+
+    fn clear_if_nonce(&self, nonce: u64) {
+        if let Ok(mut slot) = self.0.lock() {
+            if slot.as_ref().is_some_and(|(active, _)| *active == nonce) {
+                *slot = None;
+            }
+        }
+    }
+}
+
+struct PopupSelectionGuard {
+    app: AppHandle,
+    nonce: u64,
+}
+
+impl Drop for PopupSelectionGuard {
+    fn drop(&mut self) {
+        if let Some(state) = self.app.try_state::<PopupMenuSelection>() {
+            state.clear_if_nonce(self.nonce);
+        }
+    }
+}
 
 pub const POPUP_ID_PREFIX: &str = "popup:";
 /// How long to wait for the click after the popup call returns.
@@ -134,10 +174,12 @@ pub async fn show_popup_menu(
 
     let (sender, receiver) = std::sync::mpsc::channel::<String>();
     if let Some(state) = app.try_state::<PopupMenuSelection>() {
-        if let Ok(mut slot) = state.0.lock() {
-            *slot = Some(sender);
-        }
+        state.install(nonce, sender);
     }
+    let _guard = PopupSelectionGuard {
+        app: app.clone(),
+        nonce,
+    };
 
     desktop_log(
         &app,
@@ -161,15 +203,14 @@ pub async fn show_popup_menu(
     popup.map_err(|error| error.to_string())?;
 
     let wanted = format!("{POPUP_ID_PREFIX}{nonce}:");
-    let chosen = receiver
-        .recv_timeout(POPUP_SELECTION_GRACE)
-        .ok()
-        .and_then(|id| id.strip_prefix(&wanted).map(str::to_string));
-    if let Some(state) = app.try_state::<PopupMenuSelection>() {
-        if let Ok(mut slot) = state.0.lock() {
-            *slot = None;
-        }
-    }
+    // Keep the blocking grace wait off the async executor thread.
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        receiver.recv_timeout(POPUP_SELECTION_GRACE).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+    .and_then(|id| id.strip_prefix(&wanted).map(str::to_string));
     desktop_log(&app, &format!("popup #{nonce} selected {chosen:?}"));
     Ok(chosen)
 }

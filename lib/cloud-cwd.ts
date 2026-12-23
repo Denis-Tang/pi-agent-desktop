@@ -28,14 +28,21 @@ function realTarget(path: string): string {
   }
 }
 
+function stripWin32Namespace(value: string): string {
+  return process.platform === "win32"
+    ? value.replace(/^[\\/]{2}[?.][\\/]UNC[\\/]/i, "\\\\").replace(/^[\\/]{2}[?.][\\/]/, "")
+    : value;
+}
+
 export function isWorkerCloudPath(path?: string | null): boolean {
   if (!path) return false;
-  const root = cloudRoot();
+  const root = stripWin32Namespace(cloudRoot());
+  const normalized = stripWin32Namespace(path);
   const inside = (base: string, target: string) => {
     const suffix = relative(base, target);
     return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
   };
-  return inside(root, path) || inside(realTarget(root), realTarget(path));
+  return inside(root, normalized) || inside(realTarget(root), realTarget(normalized));
 }
 
 function taskForRealCwd(cwd: string, task = cloudTaskForCwd(cwd)): string | undefined {

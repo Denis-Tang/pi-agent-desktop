@@ -202,7 +202,7 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
 
 ### 3. 桌面服务端
 
-- **`lib/worker-ssh.ts`**：新增 `workerHistoryRead()`（照 `workerReadStream` 写）和 `workerFollow()`（按行解析，单行上限 `EVENT_MAX_BYTES + 4 KiB`，超过 `FOLLOW_IDLE_TIMEOUT_MS` 没有任何帧就中断）；两者都走 `withCloudHost`。`history` 和 `follow` 只供内部使用，`/api/cloud/worker` 拒绝转发它们。
+- **`lib/worker-ssh.ts`**：新增 `workerHistoryRead()`（照 `workerReadStream` 写）和 `workerFollow()`（按行解析，单行上限 `EVENT_MAX_BYTES + 4 KiB`，超过 `FOLLOW_IDLE_TIMEOUT_MS` 没有任何帧就中断）；两者都走 `withWorkerTransport`（支持常规 SSH 及 Windows 仅 USB 的 `adb forward` 通道，见 `lib/cloud-usb.ts`）。`history` 和 `follow` 只供内部使用，`/api/cloud/worker` 拒绝转发它们。
 - **`lib/worker-session-registry.ts`**：
   - 实现 `WorkerSessionRegistry`；
   - 每台服务器的 `list` 刷新同一时间只跑一个，最小间隔 `LIST_REFRESH_MS`，由 `/api/sessions` 和 running 通道的轮询触发；
@@ -363,10 +363,10 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
 
 **`finish {id, force?}`（结束工作）**：
 
-- **持锁顺序**：先拿项目锁，再拿任务锁。删除项目、清空缓存时，**任务锁一律用非阻塞方式拿**，拿不到就拒绝，避免两种操作互相等待而卡死。
+- **持锁顺序**：先拿项目锁，再拿任务锁；`stop` 与 `status` 不取任务锁（避免 `publish.mjs` 等待 CI 期间阻塞停止操作）。删除项目、清空缓存时，**任务锁一律用非阻塞方式拿**，拿不到就拒绝，避免两种操作互相等待而卡死。
 - 先在任务锁内重新确认任务空闲。正在运行就返回 `blocked: "running"`，`force` 也不行。
 - **判断能不能安全删除**（不带 `force` 时）：先用 `snapshot()` 的算法算出 checkout 当前的完整内容树（包括已跟踪和未跟踪的文件，不包括被忽略的文件），然后：
-  - 等于 `startTree`，或者等于最后一次**已确认推送**的发布提交的树（`publication.previous === publication.commit`）→ 可以删除；
+  - 等于 `startTree`，或者等于最后一次**已确认推送**的发布提交的树（`publication.previous === publication.commit`，或 `manualBranch` 模式下工作区树与已确认推送的 `publication.head` 一致）→ 可以删除；
   - 真实暂存区里有既不在 HEAD 里、也不在当前内容树里的内容，或者有未解决的冲突 → `dirty`；
   - 发布过，但之后又有改动 → `dirty`；
   - 从没发布过，但有改动 → `unpushed`。
@@ -451,9 +451,9 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
 
 ## 新建会话的远程入口
 
-- `ComposerWorkLocation` 在未发送的项目和独立会话里都提供「本机 / 远程」。本机的「不选项目」使用服务端返回的聊天根目录；远程始终要求选仓库。服务器、仓库和分支分开选，仓库搜索和分支列表沿用 `/api/cloud/repos`、`/api/cloud/branches`。
-- `RemoteComposer` 由 `probe` 取模型，按服务器记忆。`start` 发送 `base: ""` 表示仓库默认分支（要求 Worker ≥ 0.5.0），不指定工作分支。显式选分支仍可用旧版 Worker。切换位置可带文字和图片，不发送本机文件。相同请求丢失回执时复用任务 UUID，重试键只存摘要，不存提示或图片。
-- 成功后先写任务摘要，再通过 `startedWorkerSession` 打开 P2 会话。旧 Debian 会话仍可在侧栏打开并使用 `/swarm`；侧栏云项目的「＋」和继续工作仍走项目表单。浏览器回归：`node e2e/work-location.mjs`、`node e2e/worker-chat.mjs`、`node --test components/ComposerWorkLocation.worker.browser.mjs`。
+- `ComposerWorkLocation` 在未发送的项目和独立会话里都提供「本机 / 远程」。本机的「不选项目」使用服务端返回的聊天根目录；远程支持三种形态：选择 GitHub 仓库、使用已保存的远端工作区（`components/remote-workspaces.ts`），或在 Worker ≥ 0.6.0 上以「无仓库空项目 / 临时目录」（`pi-workspace/<uuid>` / `pi-scratch/<uuid>`）起步。服务器、仓库和分支分开选，仓库搜索和分支列表沿用 `/api/cloud/repos`、`/api/cloud/branches`。
+- `RemoteComposer` 由 `probe` 取模型，按服务器记忆。`start` 发送 `base: ""` 表示仓库默认分支（要求 Worker ≥ 0.5.0），在支持手动分支的 Worker 0.6.0 上可通过 `manualBranch: true` 以 detached HEAD 起步，由用户或 Agent 自行决定工作分支。显式选分支仍可用旧版 Worker。切换位置可带文字和图片，不发送本机文件。相同请求丢失回执时复用任务 UUID，重试键只存摘要，不存提示或图片。
+- 成功后先写任务摘要，再通过 `startedWorkerSession` 打开 P2 会话。侧栏项目区「＋」菜单（`RemoteWorkspaceAddMenu` / `RemoteWorkspaceDialog`）支持直接新建持久远端项目（关联 GitHub 仓库或跳过 GitHub 创建空目录）；旧 Debian 会话仍可在侧栏打开并使用 `/swarm`。浏览器回归：`node e2e/work-location.mjs`、`node e2e/worker-chat.mjs`、`node --test components/ComposerWorkLocation.worker.browser.mjs`。
 
 ## Worker 0.5.0 对话发布与合并
 
@@ -461,6 +461,12 @@ P3 定稿时决定**不迁移会话**，每个会话仍在 `tasks/<id>` 下保�
 - `worker/run.mjs` 在清理环境之前为发布子进程保留原有 HOME、PATH 和授权查找变量。两个串行工具通过 IPC 调用 `worker/publish.mjs`，子进程持有同一个任务锁并核对当前轮次。工具只返回结构化结果或简短错误。外部 RPC 仍要求会话空闲。
 - `publish_pull_request({title, body})` 在 Worker 内生成并复核 diff，推送快照提交，创建 PR 或更新已有开放 PR 的标题和正文。PR 号和状态保存在 `.git/pi-worker-publication.json`。
 - `merge_pull_request()` 读取任务的 PR，在 GitHub 上核对仓库、分支和开放状态。两种入口都用 PR head 的树判断是否有工作流。有工作流时检查该 SHA 的 check runs 和各上下文最新的 commit status，尚无检查、仍在运行或未通过均拒绝。无工作流时标明「该仓库没有 CI」。合并请求绑定同一 SHA。工具合并后保留工作副本，按钮合并仍按 P3 规则尝试结束工作。
+
+## Worker 0.6.0 非 GitHub 工作区、手动分支与仅 USB 传输
+
+- **非 GitHub 工作区（`folder` / `scratch`）**：`repo` 允许使用保留命名空间 `pi-workspace/<uuid>`（持久化远端空项目）或 `pi-scratch/<uuid>`（一次性远端工作目录）。Worker 初始化本地目录而不克隆 GitHub，跳过仓库级 `.agents/environment.json` 并保留对话历史、成果交付与环境隔离；项目 RPC（`projectSet` / `clearCache` / `deleteProject`）和项目列表拒绝将保留前缀当作 GitHub 项目操作。
+- **手动分支（`manualBranch: true`）**：启动任务时不自动切出 `pi/YYYY-MM-DD-xxxx` 分支，改为 detached HEAD；`diff` 返回当前检出分支 `currentBranch`，发布 PR 时在 `.git/pi-worker-publication.json` 记录 `head` 以便 `finish` 在工作区树与已推送 `head` 一致时免 `force` 结束工作。
+- **Windows 仅 USB 传输（`lib/cloud-usb.ts`）**：服务器配置支持 `transport: "usb"`（绑定 `usbDevice` 序列号与设备端 `usbPort`），通过 `GET /api/cloud/servers?usb=devices` 枚举已授权的 ADB 设备。所有 Worker RPC（含 `history` / `follow` / `deliveries`）经由 `withWorkerTransport()` 建立一次性本机 `adb forward` 隧道并附带严格 `HostKeyAlias` 校验，永不回退到 Wi-Fi/以太网；服务端点或传输方式变更时会触发 `ServerEndpointChanged` 供注册表与代理刷新连接，USB 诊断通过 `usb-setup` / `usb-device` / `usb-host-key-alias` 反馈至 `ServerUsbFields` 与 `RemoteComposer`。
 
 ## 后续阶段（只定方向，具体约定到时补充）
 

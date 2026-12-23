@@ -41,10 +41,22 @@ fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
-/// Remove `path` and report how many bytes it held. Failures (a file the
-/// webview still has open on Windows) are skipped rather than reported: the
-/// next launch clears what is left, and a partial clear is still a clear.
+/// Remove `path` (file, symlink, or directory) and report how many bytes it
+/// held. Failures (a file the webview still has open on Windows) are skipped
+/// rather than reported: the next launch clears what is left, and a partial
+/// clear is still a clear.
 fn remove_counting(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        let size = if meta.is_file() { meta.len() } else { 0 };
+        return if fs::remove_file(path).is_ok() {
+            size
+        } else {
+            0
+        };
+    }
     let size = dir_size(path);
     if fs::remove_dir_all(path).is_ok() {
         size
@@ -99,7 +111,9 @@ fn clear_runtime_caches(app: &AppHandle) -> u64 {
 /// and app_log_dir. Only the caches in it may go.
 #[cfg(target_os = "windows")]
 fn keeps_in_cache_dir(name: &std::ffi::OsStr) -> bool {
-    name == "EBWebView" || name == "logs"
+    name.to_str().is_some_and(|text| {
+        text.eq_ignore_ascii_case("EBWebView") || text.eq_ignore_ascii_case("logs")
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -201,15 +215,17 @@ fn clear_webview_caches(app: &AppHandle) {
             let _ = fs::remove_dir_all(&webkit_cache);
         }
     }
-    // Windows WebView2: cache partition under the app local data dir.
+    // Windows WebView2: cache partitions under the app local data dir.
     #[cfg(target_os = "windows")]
     if let Ok(data_dir) = app.path().app_local_data_dir() {
         let webview2 = data_dir.join("EBWebView");
         if webview2.is_dir() {
             for entry in fs::read_dir(&webview2).into_iter().flatten().flatten() {
-                let cache_dir = entry.path().join("Cache");
-                if cache_dir.is_dir() {
-                    let _ = fs::remove_dir_all(&cache_dir);
+                for name in ["Cache", "Code Cache", "GPUCache"] {
+                    let cache_dir = entry.path().join(name);
+                    if cache_dir.is_dir() {
+                        let _ = fs::remove_dir_all(&cache_dir);
+                    }
                 }
             }
         }
@@ -334,4 +350,33 @@ pub fn same_origin(candidate: &Url, app_url: &Url) -> bool {
     candidate.scheme() == app_url.scheme()
         && candidate.host_str() == app_url.host_str()
         && candidate.port_or_known_default() == app_url.port_or_known_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_counting_deletes_regular_files_and_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "pi-cache-clear-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("nested")).unwrap();
+        let file = root.join("Cache.db");
+        fs::write(&file, b"sqlite-cache-bytes").unwrap();
+        fs::write(root.join("nested").join("entry.bin"), b"12345").unwrap();
+
+        assert_eq!(remove_counting(&file), 18);
+        assert!(!file.exists());
+        assert_eq!(remove_counting(&root.join("nested")), 5);
+        assert!(!root.join("nested").exists());
+        assert_eq!(remove_counting(&root.join("missing")), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -262,6 +262,43 @@ test('manual finish checks HEAD and all branch histories, then resumes from the 
   assert.equal(await readFile(join(resumed, 'tracked'), 'utf8'), 'Published changes\n');
 });
 
+test('manualBranch tasks with local commits finish cleanly after publish and block post-publish edits or commits', async t => {
+  const { root } = await fixture(t);
+  const id = randomUUID(), key = randomUUID();
+  const folder = join(root, 'tasks', id), dir = join(folder, 'repo');
+  const run = join(folder, 'runs', key);
+  await mkdir(run, { recursive: true });
+  const task = { ...await checkout(dir, { ...fromMain, manualBranch: true }), id, run: { key }, model: 'fixture/model' };
+  const { head: startHead, tree: startTree } = await checkoutStart(dir);
+  const start = { startHead, startTree };
+  writeTaskFile(join(folder, 'task.json'), task);
+  writeTaskFile(join(folder, 'checkout.json'), start);
+  writeTaskFile(join(run, 'progress.json'), { state: 'completed' });
+
+  fixtureGit(dir, 'switch', '-c', 'topic/committed');
+  await writeFile(join(dir, 'tracked'), 'Committed change v1\n');
+  fixtureGit(dir, 'add', 'tracked');
+  fixtureGit(dir, 'commit', '-m', 'Local commit 1');
+  assert.equal(await finishBlocker(dir, task, start), 'unpushed');
+
+  await publish(dir, task, await diff(dir, task));
+  // Immediately after publishing the committed branch, finish must succeed without force.
+  assert.equal(await finishBlocker(dir, task, start), undefined);
+
+  // An uncommitted edit after publish must still block as dirty.
+  await writeFile(join(dir, 'tracked'), 'Edited after publish\n');
+  assert.equal(await finishBlocker(dir, task, start), 'dirty');
+
+  // A new commit after publish must still block as unpushed.
+  fixtureGit(dir, 'add', 'tracked');
+  fixtureGit(dir, 'commit', '-m', 'Local commit 2');
+  assert.equal(await finishBlocker(dir, task, start), 'unpushed');
+
+  // Re-publishing clears the blocker and allows finishTask to succeed.
+  await publish(dir, task, await diff(dir, task));
+  assert.deepEqual(await finishTask(folder, id), { id, finished: true, branch: 'topic/committed' });
+});
+
 test('abort interrupts a running clone subprocess', async t => {
   const { dir, remote } = await fixture(t);
   const controller = new AbortController();

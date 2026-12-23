@@ -231,6 +231,21 @@ test('setupLog reads only the latest bounded tail and refuses links, including p
   assert.ok((await request('deleteProject', { confirm: repo })).error);
 });
 
+test('setupLog reads the runKey recorded in setup.json after subsequent turns advance task.run.key', async t => {
+  const { add, request } = fixture(t);
+  const { dir, run, id, task } = add(false);
+  const turn1Key = task.run.key;
+  writeFileSync(join(run, 'setup.log'), 'npm ci failed on turn 1\n');
+  writeTaskFile(join(dir, 'setup.json'), { state: 'failed', phase: 'repo', runKey: turn1Key });
+
+  // Advance task.run.key to a later turn that has no setup.log.
+  const turn2Key = randomUUID();
+  mkdir(join(dir, 'runs', turn2Key));
+  writeTaskFile(join(dir, 'task.json'), { ...task, run: { key: turn2Key } });
+
+  assert.deepEqual(await request('setupLog', { id }), { log: 'npm ci failed on turn 1\n' });
+});
+
 test('SSH task lock serializes a concurrent finish and send without waiting for project operations', { timeout: 20000 }, async t => {
   const { root, add, request } = fixture(t);
   const { id, finish } = add();

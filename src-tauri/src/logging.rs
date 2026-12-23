@@ -2,7 +2,7 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
     thread,
     time::Instant,
 };
@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager};
 const DESKTOP_LOG_MAX_BYTES: u64 = 256 * 1024;
 static DESKTOP_LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Records the moment `run()` began, the zero point of the `+Nms` startup
 /// timings in `desktop.log`. Later calls keep the first value.
@@ -58,6 +59,7 @@ pub fn format_utc_millis(epoch_millis: u128) -> String {
 /// file passes the size cap it is moved to `desktop.log.1` (replacing the
 /// previous one) so a crash entry is never lost to the rotation itself.
 pub fn append_desktop_log(dir: &Path, message: &str) {
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let _ = fs::create_dir_all(dir);
     let path = dir.join("desktop.log");
     if fs::metadata(&path).is_ok_and(|meta| meta.len() > DESKTOP_LOG_MAX_BYTES) {

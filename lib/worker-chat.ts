@@ -237,10 +237,11 @@ export interface WorkerSessionProxy extends AgentEventStreamSession {
   readonly ref: WorkerSessionRef;
   /**
    * Mirror bytes a page may see now: the watermark of the last event forwarded
-   * to pages (header.bytes when following starts). A read of a running session
-   * syncs the mirror at least this far and parses it only up to here.
+   * to pages (header.bytes when following starts), or undefined before any
+   * follow frame has confirmed one (so an offline active read serves the full
+   * cached mirror instead of truncating to 0 bytes).
    */
-  visibleBytes(): number;
+  visibleBytes(): number | undefined;
   /** Start following (if the run is active) and resolve after the header, or after `waitMs`. */
   ready(waitMs: number): Promise<void>;
   /** prompt (idle only, optional images) -> Worker send; abort -> Worker stop; get_state -> synthesized. */

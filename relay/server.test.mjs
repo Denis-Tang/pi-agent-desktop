@@ -302,3 +302,54 @@ test("the optional shell is served without escaping its directory", async (t) =>
   assert.equal((await get("/../../etc/passwd")).status, 404);
   assert.equal((await get("/%2e%2e/%2e%2e/etc/passwd")).status, 404);
 });
+
+test("malformed HTTP or upgrade request URLs return 400 without crashing the relay", async (t) => {
+  const { createConnection } = await import("node:net");
+  const { relay, port } = await startRelay();
+  t.after(() => relay.close());
+  const rawResponse = await new Promise((resolve, reject) => {
+    const socket = createConnection({ host: "127.0.0.1", port }, () => {
+      socket.write("GET http://[invalid HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    });
+    let data = "";
+    socket.on("data", (chunk) => { data += chunk.toString(); });
+    socket.on("end", () => resolve(data));
+    socket.on("error", reject);
+  });
+  assert.match(rawResponse, /^HTTP\/1\.1 400 /);
+  const health = await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.json());
+  assert.deepEqual(health, { ok: true, agentsOnline: 0 });
+});
+
+test("burst unauthenticated strangers synchronously evict oldest and stay within maxStrangersPerAgent", async (t) => {
+  const { relay, url } = await startRelay({ maxStrangersPerAgent: 2 });
+  t.after(() => relay.close());
+  const agent = await connectAgent(url, await agentKeys());
+  const clients = [];
+  for (let i = 0; i < 5; i++) {
+    clients.push(connectClient(url, agent.ready.agentId));
+  }
+  const evicted = await Promise.all(clients.slice(0, 3).map((ws) => waitFor(ws, "close").then(([code]) => code)));
+  assert.deepEqual(evicted, [4429, 4429, 4429]);
+  await Promise.all(clients.slice(3).map((ws) => ws.opened));
+  for (const ws of clients.slice(3)) ws.close();
+  agent.ws.close();
+});
+
+test("duplicate hello messages before verification completes are refused without poisoning online agents", async (t) => {
+  const { relay, url, port } = await startRelay();
+  t.after(() => relay.close());
+  const keys = await agentKeys();
+  const ws = new WebSocket(`${url}/agent`);
+  const [challenge] = await waitFor(ws, "message");
+  const { nonce } = JSON.parse(String(challenge));
+  const sig = Buffer.from(await subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.pair.privateKey,
+    new TextEncoder().encode(`pi-relay-agent/1\n${nonce}`)));
+  const hello = JSON.stringify({ t: "hello", key: keys.spki.toString("base64url"), sig: sig.toString("base64url"), admin: ADMIN });
+  ws.send(hello);
+  ws.send(hello);
+  const [code] = await waitFor(ws, "close");
+  assert.equal(code, 4400);
+  const health = await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.json());
+  assert.equal(health.agentsOnline, 0);
+});

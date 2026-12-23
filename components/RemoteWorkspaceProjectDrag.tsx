@@ -31,18 +31,29 @@ export function useProjectRowDrag(move: (root: string, anchor: string, position:
       let position: ProjectMovePosition = "before";
       const timer = window.setTimeout(() => {
         if (!row.isConnected) { cleanup(); return; }
+        try {
+          row.setPointerCapture(pointerId);
+        } catch {
+          cleanup();
+          return;
+        }
         armed = true;
         row.dataset.projectDragging = "true";
-        row.setPointerCapture(pointerId);
       }, 370);
       function cleanup() {
         window.clearTimeout(timer);
         delete row.dataset.projectDragging;
         if (target) delete target.dataset.projectDropAt;
+        try {
+          if (row.hasPointerCapture?.(pointerId)) row.releasePointerCapture(pointerId);
+        } catch {
+          // Ignore when the pointer already ended or the node detached.
+        }
         document.removeEventListener("pointermove", onMove);
         document.removeEventListener("pointerup", onEnd);
         document.removeEventListener("pointercancel", onEnd);
         document.removeEventListener("touchmove", preventScroll);
+        window.removeEventListener("blur", cleanup);
         active.current = null;
       }
       // A quick vertical touch still scrolls the tree. Prevent the browser's
@@ -77,6 +88,7 @@ export function useProjectRowDrag(move: (root: string, anchor: string, position:
       document.addEventListener("pointermove", onMove);
       document.addEventListener("pointerup", onEnd);
       document.addEventListener("pointercancel", onEnd);
+      window.addEventListener("blur", cleanup);
       if (pointerType === "touch") document.addEventListener("touchmove", preventScroll, { passive: false });
     },
   });

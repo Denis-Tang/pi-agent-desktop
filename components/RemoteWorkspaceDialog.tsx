@@ -16,6 +16,7 @@ const messages = {
   local: ["Open local folder", "打开本地文件夹", "開啟本機資料夾"],
   create: ["New remote project", "新建远端项目", "新增遠端專案"],
   name: ["Project name", "项目名称", "專案名稱"],
+  back: ["Back", "返回", "返回"],
   next: ["Continue", "继续", "繼續"],
   skip: ["Skip GitHub", "跳过 GitHub", "略過 GitHub"],
   useRepo: ["Use this repository", "使用此仓库", "使用此儲存庫"],
@@ -23,6 +24,30 @@ const messages = {
   chooseRepoNote: ["Choose a repository from your signed-in GitHub account, or skip to start with an empty project.",
     "手动选择已登录的 GitHub 仓库，或跳过以创建空项目。", "手動選擇已登入的 GitHub 儲存庫，或略過以建立空白專案。"],
 } as const;
+
+/** Generate an RFC 4122 v4 UUID even on non-HTTPS LAN origins where crypto.randomUUID is unavailable. */
+export function newWorkspaceUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Resolve the active enabled server, falling back to the sole enabled server when a remembered ID is stale. */
+export function resolveRemoteWorkspaceServer(
+  servers: readonly CloudServer[] | null | undefined,
+  selectedId: string,
+): CloudServer | undefined {
+  const enabled = servers?.filter((server) => server.enabled) ?? [];
+  return enabled.find((item) => item.id === selectedId) ?? (enabled.length === 1 ? enabled[0] : undefined);
+}
 
 function useWorkspaceText() {
   const { locale } = useI18n();
@@ -88,7 +113,7 @@ export function RemoteWorkspaceDialog({ servers, preferredServerId, workspaces, 
   const [query, setQuery] = useState("");
   const [repo, setRepo] = useState("");
   const enabled = servers?.filter((server) => server.enabled) ?? [];
-  const server = device ? enabled.find((item) => item.id === device) : enabled.length === 1 ? enabled[0] : undefined;
+  const server = resolveRemoteWorkspaceServer(servers, device);
   const workspaceName = projectDisplayName(name);
   useLayoutEffect(() => focusModalPanel(document, dialog.current), []);
   // The portaled AppSelect handles its own Escape before this listener sees it.
@@ -99,7 +124,7 @@ export function RemoteWorkspaceDialog({ servers, preferredServerId, workspaces, 
 
   const save = (chosenRepo?: string) => {
     if (!server || !workspaceName || (chosenRepo && !isGithubWorkspaceRepo(chosenRepo))) return;
-    const entry: RemoteWorkspace = { serverId: server.id, name: workspaceName, repo: chosenRepo ?? `pi-workspace/${crypto.randomUUID()}` };
+    const entry: RemoteWorkspace = { serverId: server.id, name: workspaceName, repo: chosenRepo ?? `pi-workspace/${newWorkspaceUuid()}` };
     const workspace = workspaces.find((item) => remoteWorkspaceKey(item) === remoteWorkspaceKey(entry)) ?? entry;
     saveRemoteWorkspace(workspace);
     openDraft({ server, repo: workspace.repo, branch: "" });
@@ -160,7 +185,9 @@ export function RemoteWorkspaceDialog({ servers, preferredServerId, workspaces, 
         </>}
       </div></div>
       <div className="project-trust-footer">
-        <button type="button" className="project-trust-button" onClick={close}>{t("servers.cancel")}</button>
+        <button type="button" className="project-trust-button" onClick={repoStep ? () => setRepoStep(false) : close}>
+          {repoStep ? tr("back") : t("servers.cancel")}
+        </button>
         {repoStep && <button type="button" className="project-trust-button" disabled={!server} onClick={() => save()}>{tr("skip")}</button>}
         <button type="submit" className="project-trust-button is-primary" disabled={!server || !workspaceName || (repoStep && !repo)}>
           {repoStep ? tr("useRepo") : tr("next")}

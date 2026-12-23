@@ -8,7 +8,8 @@
 // cask that still has the Apple-Silicon-only shape (one sha256, an `_aarch64`
 // url and `depends_on arch: :arm64`, as through 0.8.5) comes out serving both.
 import { readFile, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const CASK_PATH = fileURLToPath(new URL("../Casks/pi-agent.rb", import.meta.url));
 
@@ -33,7 +34,7 @@ export function updateCask(source, version, armSha256, intelSha256) {
     .replace(/^  depends_on arch: :arm64\n/m, "");
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [version, rawArm, rawIntel] = process.argv.slice(2);
   if (!version || !rawArm || !rawIntel) {
     console.error("usage: update-homebrew-cask.mjs <version> <arm64 sha256> <x86_64 sha256>");

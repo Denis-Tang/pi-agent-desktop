@@ -40,10 +40,15 @@ impl DesktopServer {
         let Ok(mut guard) = self.child.lock() else {
             return Ok(None);
         };
-        match guard.as_mut() {
-            Some(child) => child.try_wait(),
-            None => Ok(None),
+        let status = match guard.as_mut() {
+            Some(child) => child.try_wait()?,
+            None => return Ok(None),
+        };
+        // Drop the handle once reaped so a later `stop()` cannot signal a recycled OS PID.
+        if status.is_some() {
+            *guard = None;
         }
+        Ok(status)
     }
 
     pub fn stop(&self) {
@@ -56,6 +61,11 @@ impl DesktopServer {
 }
 
 fn terminate_process_tree(mut child: Child) {
+    // Never send a signal or taskkill to a PID that has already been reaped.
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+
     #[cfg(unix)]
     {
         let pid = child.id();
@@ -106,5 +116,50 @@ fn terminate_process_tree(mut child: Child) {
 impl Drop for DesktopServer {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DesktopServer;
+    use std::{
+        process::{Child, Command},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn spawn_exiting_child() -> Child {
+        #[cfg(windows)]
+        {
+            Command::new("cmd.exe")
+                .args(["/C", "exit", "0"])
+                .spawn()
+                .expect("spawn cmd.exe")
+        }
+        #[cfg(not(windows))]
+        {
+            Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("spawn /bin/sh")
+        }
+    }
+
+    #[test]
+    fn try_wait_child_clears_reaped_handle_so_stop_is_a_noop() {
+        let child = spawn_exiting_child();
+        let server = DesktopServer::running(child);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut status = None;
+        while Instant::now() < deadline {
+            if let Some(exit) = server.try_wait_child().expect("try_wait") {
+                status = Some(exit);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(status.is_some_and(|exit| exit.success()));
+        assert!(server.child.lock().unwrap().is_none());
+        server.stop();
     }
 }

@@ -207,13 +207,23 @@ function readArchive(agentDir: string, taskId: string): ScheduledRun[] {
   return archived;
 }
 
+function runsLockPath(agentDir: string, taskId: string): string {
+  return `${runsFile(agentDir, taskId)}.lock`;
+}
+
+export function isValidScheduledTaskId(taskId: string): boolean {
+  return UUID_PATTERN.test(taskId);
+}
+
 /** Runs of a task, oldest first. */
 export function listRuns(taskId: string, agentDir = getAgentDir()): ScheduledRun[] {
   return readRuns(agentDir, taskId);
 }
 
 export function appendRun(run: ScheduledRun, agentDir = getAgentDir()): void {
-  writeRuns(agentDir, run.taskId, [...readRuns(agentDir, run.taskId), run]);
+  withFileLockSync(runsLockPath(agentDir, run.taskId), () => {
+    writeRuns(agentDir, run.taskId, [...readRuns(agentDir, run.taskId), run]);
+  });
 }
 
 export function updateRun(
@@ -222,12 +232,14 @@ export function updateRun(
   change: (run: ScheduledRun) => ScheduledRun,
   agentDir = getAgentDir(),
 ): ScheduledRun | undefined {
-  const runs = readRuns(agentDir, taskId);
-  const index = runs.findIndex((run) => run.runId === runId);
-  if (index === -1) return undefined;
-  runs[index] = change(runs[index]);
-  writeRuns(agentDir, taskId, runs);
-  return runs[index];
+  return withFileLockSync(runsLockPath(agentDir, taskId), () => {
+    const runs = readRuns(agentDir, taskId);
+    const index = runs.findIndex((run) => run.runId === runId);
+    if (index === -1) return undefined;
+    runs[index] = change(runs[index]);
+    writeRuns(agentDir, taskId, runs);
+    return runs[index];
+  });
 }
 
 /** Every run of every task, for building the session-to-run index. */
