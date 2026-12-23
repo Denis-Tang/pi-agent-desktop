@@ -5,6 +5,7 @@ import { HostIssue, isProjectAction, ServerEndpointChanged, validWorkerRequest, 
 import { MIN_PROJECT_WORKER_VERSION, MIN_PUBLISH_WORKER_VERSION, MIN_WORKSPACE_WORKER_VERSION,
   supportsWorkerWorkspaces, validWorkerWorkspaceStart } from "@/lib/worker-projects";
 import { compareVersions, MAX_SEND_IMAGES_TOTAL_BYTES, validSendImages } from "@/lib/worker-chat";
+import { invalidateWorkerServerCache } from "@/lib/worker-session-registry";
 
 const reply = (value: unknown, status: number) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -57,6 +58,9 @@ export async function POST(req: Request) {
       }
     }
     const result = await workerSSH(server, body, req.signal);
+    if ((body.action === "install" || body.action === "probe") && typeof result.version === "string") {
+      invalidateWorkerServerCache(server.id, result.version);
+    }
     if (project && "error" in result) return reply({ error: "Worker project operation failed." }, 409);
     return reply(result, result.error && !result.id ? 409 : 200);
   } catch (error) {

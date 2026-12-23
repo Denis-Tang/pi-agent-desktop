@@ -21,6 +21,7 @@ type Registry = {
   written: Map<string, string>;
   watchers: Map<string, Watcher>;
   listeners: Set<() => void>;
+  onServerRemoved?: (serverId: string) => void;
   servers: Map<string, Refresh>;
   poll?: Promise<void>;
 };
@@ -40,6 +41,54 @@ function notify() {
 
 export function watchWorkerTask(ref: WorkerSessionRef, watcher: Watcher) {
   registry.watchers.set(workerSessionId(ref), watcher);
+}
+
+export function unwatchWorkerTask(ref: WorkerSessionRef) {
+  registry.watchers.delete(workerSessionId(ref));
+}
+
+export function onWorkerServerRemoved(handler: (serverId: string) => void) {
+  registry.onServerRemoved = handler;
+}
+
+/**
+ * Drop the 10-minute version probe cache after an explicit install/probe or
+ * server configuration edit so outdated/project capability flags update promptly.
+ */
+export function invalidateWorkerServerCache(serverId?: string, version?: string) {
+  let changed = false;
+  if (serverId !== undefined) {
+    const status = registry.servers.get(serverId) ?? (version !== undefined ? { last: -Infinity, busy: false } : undefined);
+    if (status) {
+      if (version !== undefined) {
+        status.outdated = compareVersions(version, MIN_CHAT_WORKER_VERSION) < 0;
+        status.projectsCapable = compareVersions(version, MIN_PROJECT_WORKER_VERSION) >= 0;
+        status.offline = false;
+        status.probed = Date.now();
+        registry.servers.set(serverId, status);
+      } else {
+        status.probed = undefined;
+        status.last = -Infinity;
+      }
+      for (const row of registry.rows.values()) {
+        if (row.serverId !== serverId) continue;
+        if (version !== undefined) {
+          if (row.offline !== false || row.workerOutdated !== status.outdated || row.projectsCapable !== status.projectsCapable) {
+            row.offline = false;
+            row.workerOutdated = status.outdated;
+            row.projectsCapable = status.projectsCapable;
+            changed = true;
+          }
+        }
+      }
+    }
+  } else {
+    for (const status of registry.servers.values()) {
+      status.probed = undefined;
+      status.last = -Infinity;
+    }
+  }
+  if (changed) notify();
 }
 
 export function setWorkerRun(ref: WorkerSessionRef, state: WorkerTaskState, runKey?: string, sessionBytes?: number) {
@@ -132,7 +181,10 @@ async function refresh(server: Server, status: Refresh) {
       const watcher = registry.watchers.get(row.id);
       if (!row.finished && activeWorkerState(previous?.state) && !activeWorkerState(row.state)) {
         if (watcher?.tracking()) continue; // follow publishes completion after the mirror
-        await syncWorkerSessionMirror(row, { server, minBytes: row.sessionBytes ?? 0 });
+        await syncWorkerSessionMirror(row, {
+          server,
+          ...(row.sessionBytes !== undefined ? { minBytes: row.sessionBytes } : {}),
+        });
         if (registry.rows.get(row.id) !== previous || watcher?.tracking()) continue;
       }
       // A legacy server supplies no timestamp. Its local cache write alone
@@ -171,11 +223,24 @@ function schedule(server: Server) {
 
 export async function listWorkerSessions(): Promise<(WorkerSessionInfo & { id: string })[]> {
   const { servers } = await readServers();
+  const knownServerIds = new Set(servers.map(s => s.id));
+  const removedServerIds = new Set<string>();
   for (const [id, row] of registry.rows) {
-    if (!servers.some(s => s.id === row.serverId)) {
+    if (!knownServerIds.has(row.serverId)) {
       registry.rows.delete(id);
       registry.written.delete(id);
+      registry.watchers.delete(id);
+      removedServerIds.add(row.serverId);
     }
+  }
+  for (const serverId of registry.servers.keys()) {
+    if (!knownServerIds.has(serverId)) {
+      registry.servers.delete(serverId);
+      removedServerIds.add(serverId);
+    }
+  }
+  for (const serverId of removedServerIds) {
+    registry.onServerRemoved?.(serverId);
   }
   const groups = await Promise.all(servers.map(async server => {
     const rows = (await cachedTasks(server.id)).map(task => fromCache(server, task));

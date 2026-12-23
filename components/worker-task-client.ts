@@ -122,7 +122,8 @@ export async function cachedWorkerTasks(serverId: string, signal: AbortSignal): 
   return Array.isArray(data?.tasks) ? data.tasks.map((task: unknown) => record(task) && { ...task, output: "" }).filter(isTask) : [];
 }
 
-export type SshIssue = "host-key" | "missing-alias";
+export type SshIssue = "host-key" | "missing-alias" | "usb-setup" | "usb-device" | "usb-host-key-alias";
+const sshIssues = new Set<SshIssue>(["host-key", "missing-alias", "usb-setup", "usb-device", "usb-host-key-alias"]);
 
 export class WorkerResponseError extends Error {
   constructor(message: string, readonly transport?: keyof Actions, readonly sshIssue?: SshIssue) { super(message); }
@@ -142,8 +143,9 @@ export async function requestWorker<A extends keyof Actions>(serverId: string, a
   signal.throwIfAborted();
   if (!response.ok || !validResult(action, data, fields)) {
     const message = !response.ok && record(data) && text(data.error) ? data.error : "";
-    // A host-key mismatch is a security signal, not just an offline server.
-    const sshIssue = !response.ok && record(data) && (data.sshIssue === "host-key" || data.sshIssue === "missing-alias") ? data.sshIssue : undefined;
+    // Host-key and USB issues are actionable transport diagnostics, not generic offline errors.
+    const sshIssue = !response.ok && record(data) && typeof data.sshIssue === "string" && sshIssues.has(data.sshIssue as SshIssue)
+      ? data.sshIssue as SshIssue : undefined;
     throw new WorkerResponseError(message, response.status === 502 || response.status === 503 ? action : undefined, sshIssue);
   }
   return data as Actions[A][1];

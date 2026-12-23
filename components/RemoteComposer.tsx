@@ -12,6 +12,7 @@ import { ChatInput, type AttachedImage, type ChatInputHandle } from "./ChatInput
 import { ComposerWorkLocation, type CloudLocationPicker, type RemoteTarget } from "./ComposerWorkLocation";
 import { rememberRemoteProject } from "./composer-cloud-projects";
 import { NewSessionWelcome } from "./NewSessionWelcome";
+import { useServerUsbLabels } from "./ServerUsbFields";
 import { isWorkerModel, rememberWorkerTasks, requestWorker, workerErrorDetail, workerMergeIntent,
   workerStartMode, type WorkerError, type WorkerProbe, type WorkerStart } from "./worker-task-client";
 import { useWorkerTaskText } from "./worker-task-text";
@@ -52,6 +53,7 @@ export function RemoteComposer({ picker, target, available, modelsRefreshKey, on
 }) {
   const { t } = useI18n();
   const tr = useWorkerTaskText();
+  const usbText = useServerUsbLabels();
   const { id: serverId, name: serverName } = target.server;
   const { repo, branch: base } = target;
   const targetKey = JSON.stringify([serverId, repo, base, draftKey]);
@@ -96,9 +98,12 @@ export function RemoteComposer({ picker, target, available, modelsRefreshKey, on
   const canSend = Boolean(onCreated && available && repo && model && !sending && startMode);
   const failureKey = JSON.stringify([targetKey, model]);
   const currentFailure = failure?.key === failureKey ? failure.error : null;
-  const workerMessage = (detail: WorkerError, fallback: string) => detail.sshIssue
-    ? t(detail.sshIssue === "host-key" ? "servers.hostKeyFailed" : "servers.hostKeyAliasHint")
-    : detail.message || fallback;
+  const workerMessage = (detail: WorkerError, fallback: string) => {
+    if (detail.sshIssue === "host-key") return t("servers.hostKeyFailed");
+    if (detail.sshIssue === "missing-alias") return t("servers.hostKeyAliasHint");
+    if (detail.sshIssue) return usbText[detail.sshIssue];
+    return detail.message || fallback;
+  };
 
   const send = async (prompt: string, images?: AttachedImage[]) => {
     if (!canSend || !onCreated || !model || !startMode || sendingRef.current) return;

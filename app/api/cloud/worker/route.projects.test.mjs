@@ -93,3 +93,16 @@ test("project failures never echo diagnostics even with a task id", async () => 
   assert.equal(response.status, 409);
   assert.doesNotMatch(await response.text(), /private/);
 });
+
+test("stop and status run without task flock so abort is never blocked by publish/merge CI waits", async () => {
+  version = "0.6.0";
+  result = { id, repo, base: "main", branch: "work", model: "a/b", state: "running", output: "" };
+  for (const action of ["stop", "status"]) {
+    const response = await post({ action, id });
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(calls.at(-1).command, /flock/, `${action} must not block on task flock`);
+  }
+  const diffResp = await post({ action: "diff", id });
+  assert.equal(diffResp.status, 200);
+  assert.ok(calls.at(-1).command.includes("flock -o -w 5 " + id + ".lock"));
+});

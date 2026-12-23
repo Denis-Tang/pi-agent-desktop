@@ -71,13 +71,28 @@ async function adbRequest(socket: Socket, message: string, signal: AbortSignal) 
   if ((await readBytes(socket, 4, signal)).toString("ascii") !== "OKAY") throw Error("ADB request refused");
 }
 
-function adbSocket(signal: AbortSignal): Promise<Socket> {
+function adbSocket(signal: AbortSignal, connectSignal?: AbortSignal): Promise<Socket> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
+    if (connectSignal?.aborted) {
+      reject(connectSignal.reason);
+      return;
+    }
     const socket = createConnection({ host: loopback, port: adbPort, signal });
+    const onConnectAbort = () => {
+      socket.destroy();
+      reject(connectSignal?.reason);
+    };
+    connectSignal?.addEventListener("abort", onConnectAbort, { once: true });
     // Retain the listener after the handshake so broken pipes stay local.
-    socket.on("error", reject);
-    socket.once("connect", () => resolve(socket));
+    socket.on("error", error => {
+      connectSignal?.removeEventListener("abort", onConnectAbort);
+      reject(error);
+    });
+    socket.once("connect", () => {
+      connectSignal?.removeEventListener("abort", onConnectAbort);
+      resolve(socket);
+    });
   });
 }
 
@@ -100,14 +115,14 @@ async function trackDevices(signal: AbortSignal) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(7000)]);
   let socket: Socket | undefined;
   try {
-    socket = await adbSocket(deadline).catch(async (error: NodeJS.ErrnoException) => {
+    socket = await adbSocket(signal, deadline).catch(async (error: NodeJS.ErrnoException) => {
       if (error.code !== "ECONNREFUSED") throw error;
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
         /^(PATH|SYSTEMROOT|WINDIR|TEMP|TMP|USERPROFILE|HOME|APPDATA|LOCALAPPDATA|PROGRAMDATA)$/i.test(key))) as NodeJS.ProcessEnv;
       await exec(await adbExecutable(), ["-H", loopback, "-P", String(adbPort), "start-server"], {
         windowsHide: true, signal: deadline, maxBuffer: 4096, env,
       });
-      return adbSocket(deadline);
+      return adbSocket(signal, deadline);
     });
     await adbRequest(socket, "host:track-devices-proto-text", deadline);
     const prefix = (await readBytes(socket, 4, deadline)).toString("ascii");
@@ -158,7 +173,7 @@ export async function withUsbTunnel<T>(binding: UsbBinding, signal: AbortSignal 
     const lostTracker = () => handshake.abort();
     tracker.socket.once("close", lostTracker);
     try {
-      adb = await adbSocket(lifetime);
+      adb = await adbSocket(lifetime, deadline);
       await adbRequest(adb, `host:transport-id:${selected.id}`, deadline);
       await adbRequest(adb, `tcp:${binding.port}`, deadline); // adbd opens device loopback
       deadline.throwIfAborted();

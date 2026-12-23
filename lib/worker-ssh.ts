@@ -23,6 +23,9 @@ export const isProjectAction = (action: string) => projectRequests.has(action);
 
 const actions = new Set(["install", "probe", "authStart", "authFinish", "authStatus", "list", "start", "send", "status", "stop", "diff", "pr", "prStatus", "merge", ...projectRequests.keys()]);
 const taskActions = new Set(["start", "send", "status", "stop", "diff", "pr", "prStatus", "merge", "finish", "setupLog"]);
+// Stop writes an atomic stop.json and status is read-only; keeping both
+// lock-free lets users abort or inspect a run while publish/merge waits on CI.
+const lockedTaskActions = new Set(["start", "send", "diff", "pr", "prStatus", "merge", "finish", "setupLog"]);
 
 type ReadRequest = { action: "deliveryRead"; id: string; deliveryId: string; path: string; offset: number };
 export type WorkerRequest = {
@@ -66,7 +69,7 @@ export async function workerSSH(server: Server, data: WorkerRequest, signal?: Ab
   if (!validWorkerRequest(data) || (data.serverId !== undefined && data.serverId !== server?.id)) throw Error("Invalid worker request");
   if (["deliveryRead", "history", "follow"].includes(data.action)) throw Error("Binary worker request");
   const install = data.action === "install";
-  const command = install ? deploy : data.action === "probe" ? probe : taskActions.has(data.action)
+  const command = install ? deploy : data.action === "probe" ? probe : lockedTaskActions.has(data.action)
     ? `umask 077; cd ${dir} || exit 1; ${entry}; exec flock -o -w 5 ${data.id}.lock node "$entry"` : rpc;
   const input = install ? await installer() : JSON.stringify(data);
   const timeout = install ? 300000 : data.action === "projects" ? 40000 : 60000;

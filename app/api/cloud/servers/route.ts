@@ -2,6 +2,7 @@ import { isCloudRequest, pickerResponse } from "@/lib/cloud-picker";
 import { parseServers, readServers, saveServers } from "@/lib/cloud-servers";
 import { hasJsonContentType } from "@/lib/request-security";
 import { listUsbDevices, supportsUsb } from "@/lib/cloud-usb";
+import { invalidateWorkerServerCache } from "@/lib/worker-session-registry";
 
 export function GET(req: Request) {
   if (new URL(req.url).searchParams.get("usb") === "devices") {
@@ -22,6 +23,7 @@ export async function PUT(req: Request) {
   if (!servers || typeof body?.revision !== "string") return new Response(null, { status: 400, headers });
   try {
     const saved = await saveServers(servers, body.revision);
+    if (saved) invalidateWorkerServerCache();
     return saved ? Response.json(saved, { headers }) : new Response(null, { status: 409, headers });
   } catch {
     return new Response(null, { status: 500, headers });

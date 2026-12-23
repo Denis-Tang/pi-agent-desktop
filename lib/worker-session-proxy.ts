@@ -11,10 +11,12 @@ import {
   type FollowFrame, type WorkerSessionProxy, type WorkerSessionRef,
 } from "./worker-chat.ts";
 import { syncWorkerSessionMirror } from "./worker-session-mirror.ts";
-import { activeWorkerState, setWorkerRun, watchWorkerTask, workerRow } from "./worker-session-registry";
+import {
+  activeWorkerState, onWorkerServerRemoved, setWorkerRun, unwatchWorkerTask, watchWorkerTask, workerRow,
+} from "./worker-session-registry";
 import { ServerEndpointChanged, workerFollow, workerSSH } from "./worker-ssh.ts";
 
-type BoundProxy = WorkerSessionProxy & { readonly boundServer?: Server };
+type BoundProxy = WorkerSessionProxy & { readonly boundServer?: Server; dispose(): void };
 declare global {
   var __piWorkerProxies: Map<string, BoundProxy> | undefined;
 }
@@ -26,7 +28,7 @@ function rejected() {
 
 type Listener = (event: AgentEventLike, seq?: number) => void;
 
-class ProxySession implements WorkerSessionProxy {
+class ProxySession implements BoundProxy {
   readonly ref: WorkerSessionRef;
   private log = new AgentEventLog();
   private listeners = new Set<Listener>();
@@ -35,6 +37,7 @@ class ProxySession implements WorkerSessionProxy {
   private active = false;
   private admitting = false;
   private bytes = 0;
+  private hasWatermark = false;
   private cursor?: { runKey: string; afterSeq: number };
   private expected?: string;
   private previousRun?: string;
@@ -94,11 +97,21 @@ class ProxySession implements WorkerSessionProxy {
     }
     return replay;
   }
-  visibleBytes() { return this.bytes; }
+  visibleBytes() { return this.hasWatermark ? this.bytes : undefined; }
   isRunning() { return this.active || this.admitting; }
   runState() {
     return { isRunning: this.isRunning(), isAgentRunActive: this.active, isStreaming: this.isStreaming,
       isPromptRunning: this.admitting, isCompacting: false, isBashRunning: false };
+  }
+
+  dispose() {
+    this.active = false;
+    this.admitting = false;
+    this.followServer = undefined;
+    this.hasWatermark = false;
+    this.close();
+    unwatchWorkerTask(this.ref);
+    for (const done of this.waiting) done();
   }
 
   private emit(event: AgentEventLike) {
@@ -196,6 +209,7 @@ class ProxySession implements WorkerSessionProxy {
           this.expected = frame.runKey;
           this.cursor = { runKey: frame.runKey, afterSeq: frame.seq };
           this.bytes = frame.bytes;
+          this.hasWatermark = true;
           this.stream = frame.streaming
             ? streamReducer(INITIAL_STREAMING_STATE, { type: "snapshot", message: frame.streaming as unknown as AgentMessage })
             : INITIAL_STREAMING_STATE;
@@ -228,6 +242,7 @@ class ProxySession implements WorkerSessionProxy {
       this.delay = 250;
       this.cursor.afterSeq = frame.seq;
       this.bytes = frame.bytes;
+      this.hasWatermark = true;
       if (event.type === "agent_settled") { this.settled = event; return; }
       if (event.type === "agent_start") this.stream = streamReducer(this.stream, { type: "start" });
       if (event.type === "message_start" && event.message) {
@@ -245,6 +260,7 @@ class ProxySession implements WorkerSessionProxy {
     await this.sync(server, frame.bytes, signal);
     signal.throwIfAborted();
     this.bytes = frame.bytes;
+    this.hasWatermark = true;
     this.stream = INITIAL_STREAMING_STATE;
     this.active = false;
     this.close();
@@ -286,8 +302,7 @@ class ProxySession implements WorkerSessionProxy {
 
     this.admitting = true;
     try {
-      const selected = this.followServer ?? await enabledServer(this.ref.serverId);
-      const server = this.followServer ?? selected;
+      const server = await enabledServer(this.ref.serverId);
       if (!server) throw rejected();
       const requestId = isUuid(command.requestId) ? command.requestId : randomUUID();
       const req = { action: "send", id: this.ref.taskId, prompt: message, images, requestId };
@@ -314,6 +329,16 @@ class ProxySession implements WorkerSessionProxy {
     } finally { this.admitting = false; }
   }
 }
+
+export function disposeWorkerServerProxies(serverId: string) {
+  for (const [id, proxy] of proxies) {
+    if (proxy.ref.serverId !== serverId) continue;
+    proxy.dispose();
+    proxies.delete(id);
+  }
+}
+
+onWorkerServerRemoved(disposeWorkerServerProxies);
 
 export function getWorkerSessionProxy(ref: WorkerSessionRef): BoundProxy {
   const id = workerSessionId(ref);
