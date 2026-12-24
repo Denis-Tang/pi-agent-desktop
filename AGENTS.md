@@ -1,5 +1,7 @@
 # Pi Agent (Stable, local-only) — Development Guide
 
+> **Read [RULES.md](RULES.md) first.** Branch from `origin/stable`, open PRs with `--base stable`, never against `main`.
+
 ## Edition Scope
 
 This branch is **Pi Agent (Stable, local-only)** (`Pi Agent`, `com.abcwyc.pi-agent`, `pi-agent-desktop.exe`, profile `~/.pi/agent` or inherited `PI_CODING_AGENT_DIR`), and is the only line allowed to publish GitHub `Latest` + signed `latest.json`. Keep local projects, drafts, and standalone chats; **do not** load remote workspaces, SSH/USB, Worker, Swarm, LAN, or Relay, never promote `app/api/_*` back into public routes, and never prune or reinterpret legacy remote records. Leave `Pi Agent Studio` (`~/.pi-studio/agent`) and `Pi Agent Beta` (`~/.pi-beta/agent`) untouched. Upgrade and release runbook: [FORK.md](FORK.md).
