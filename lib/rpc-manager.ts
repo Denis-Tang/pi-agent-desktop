@@ -20,8 +20,10 @@ import {
   createProjectCommandBashExtension,
   createProjectCommandBashOperations,
   createProjectCommandPowerShellExtension,
+  createProjectCommandShellExtensions,
   preferUserBashExtension,
   preferUserPowerShellExtension,
+  preferUserProjectCommandExtensions,
 } from "./project-command-env";
 import { cacheSessionPath, getLatestModelChange, getLatestResponseModel, getSessionListVersion, invalidateSessionListCache, invalidateSessionManagerCache, invalidateSessionPathCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { computeLiveSessionTotalActiveMs } from "./session-timing";
@@ -3490,6 +3492,25 @@ function trackStartingSession(cwd: string): () => void {
   };
 }
 
+/** Commands that append to the session file or branch from its leaf. */
+const LEAF_WRITING_COMMANDS: ReadonlySet<string> = new Set([
+  "prompt", "bash", "compact", "fork", "fork_branch", "clone", "navigate_tree",
+  "set_model", "set_thinking_level", "set_session_name",
+]);
+
+/**
+ * The pi CLI and the page can hold the same session file. The page reads the file, while a live
+ * wrapper keeps the leaf this process last appended under: once the CLI pushes the session
+ * forward and quits, a command sent through the wrapper would make the CLI's turns a dead
+ * branch (upstream #2075). Drop an idle one before a command that writes, as a ?force=1 read
+ * does, so the start that follows opens the file to its end.
+ */
+export function evictStaleRpcSession(sessionId: string, commandType: string | undefined): boolean {
+  if (!commandType || !LEAF_WRITING_COMMANDS.has(commandType)) return false;
+  const session = getRpcSession(sessionId);
+  return typeof session?.evictIfDiskAhead === "function" && session.evictIfDiskAhead();
+}
+
 export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
   const session = getRegistry().get(sessionId);
   // The registry survives hot reloads. Never reuse a pre-policy local wrapper
@@ -4189,6 +4210,13 @@ async function startUnlockedRpcSession(
       skills: subagentResources.skills,
       exactSystemPrompt: subagentExactPrompt,
     }) : undefined;
+    const subagentProjectCommandExtensions = subagentResources && !chatOnly
+      ? createProjectCommandShellExtensions({
+          cwd: sessionCwd,
+          settings: settingsManager,
+          tools: subagentResources.tools,
+        })
+      : [];
     const subagentExtensionFactories = [
       // A shared runtime has the provider already, from the parent's own load.
       ...(parentModelRuntime ? [] : [llamaCppExtension]),
@@ -4197,7 +4225,16 @@ async function startUnlockedRpcSession(
         ? [...subagentMcp.extensions, createSubagentMcpPolicyExtension(() => subagentResources)]
         : []),
       ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
+      ...subagentProjectCommandExtensions,
     ];
+    const subagentBaseLoaderOptions = subagentResources
+      ? subagentExtensionLoaderOptions(subagentResources, configuredPackageRoots(sessionCwd, agentDir, settingsManager))
+      : undefined;
+    const subagentExtensionsOverride = subagentBaseLoaderOptions && subagentProjectCommandExtensions.length > 0
+      ? (base: Parameters<typeof preferUserProjectCommandExtensions>[0]) => preferUserProjectCommandExtensions(
+          subagentBaseLoaderOptions.extensionsOverride ? subagentBaseLoaderOptions.extensionsOverride(base) : base,
+        )
+      : subagentBaseLoaderOptions?.extensionsOverride;
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -4205,7 +4242,8 @@ async function startUnlockedRpcSession(
       settingsManager,
       resourceLoaderOptions: subagentResources
         ? {
-            ...subagentExtensionLoaderOptions(subagentResources, configuredPackageRoots(sessionCwd, agentDir, settingsManager)),
+            ...subagentBaseLoaderOptions,
+            ...(subagentExtensionsOverride ? { extensionsOverride: subagentExtensionsOverride } : {}),
             ...skillsBinding!.loaderOptions,
             extensionFactories: subagentExtensionFactories,
             ...subagentPromptLoaderOptions({
