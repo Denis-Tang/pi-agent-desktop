@@ -26,6 +26,8 @@ Coverage:
   Tasks and Scheduled. It counts instead of timing: at most four connections may stay
   held (the browser has about six), a page's code must be loaded before the click, and
   opening it may make only a few API requests. A failure lists what was held.
+- `node e2e/sidebar-state.mjs` checks unread marks across windows, the quick filters,
+  search by session ID, project names, archive undo and Show in sidebar.
 - `node e2e/add-project.mjs` runs the real app and faux model with a stubbed native folder dialog: cancel is a no-op, an empty project appears before its save finishes and survives reload, and the first prompt creates one real session in the same group.
 - `node e2e/terminal-settings.mjs` checks the General terminal picker with Windows
   and macOS lists, light/dark, English/Chinese, narrow layouts, keyboard navigation,
