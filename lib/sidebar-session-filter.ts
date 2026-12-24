@@ -41,9 +41,18 @@ export function resolveCustomProjectName(
   return undefined;
 }
 
+/** Shorter queries skip session IDs: "12" or "db" occurs by chance in most UUIDs. */
+export const MIN_SESSION_ID_QUERY_LENGTH = 6;
+
+/** Whether `query` is long enough to be meant as (part of) a session ID. */
+export function isSessionIdQuery(query: string): boolean {
+  const q = query.trim();
+  return q.length >= MIN_SESSION_ID_QUERY_LENGTH && !/\s/.test(q);
+}
+
 /**
  * Returns true when a session matches the sidebar's live query:
- * checks custom name, first message, session ID (full or prefix), Git branch,
+ * checks custom name, first message, session ID (6+ characters), Git branch,
  * and optional project display name.
  */
 export function matchesSidebarQuery(
@@ -55,30 +64,9 @@ export function matchesSidebarQuery(
   if (!q) return true;
   if ((session.name ?? "").toLowerCase().includes(q)) return true;
   if (session.firstMessage.toLowerCase().includes(q)) return true;
-  if (session.id.toLowerCase().includes(q)) return true;
+  if (isSessionIdQuery(q) && session.id.toLowerCase().includes(q)) return true;
   if (session.worktreeBranch?.toLowerCase().includes(q)) return true;
   if (session.branch?.toLowerCase().includes(q)) return true;
   if (projectDisplayName?.toLowerCase().includes(q)) return true;
-  return false;
-}
-
-/**
- * Returns true when a session passes the sidebar's quick status filter.
- * Subagents/side-chats pass if either they or their parent match, so family
- * nesting stays intact when filtering by running or unread.
- */
-export function matchesSidebarStatusFilter(
-  session: Pick<SessionInfo, "id" | "relation">,
-  filter: SidebarStatusFilter,
-  sets: {
-    unreadIds: ReadonlySet<string>;
-    runningIds: ReadonlySet<string>;
-    matchingFamilyRootIds?: ReadonlySet<string>;
-  },
-): boolean {
-  if (filter === "all") return true;
-  const activeSet = filter === "unread" ? sets.unreadIds : sets.runningIds;
-  if (activeSet.has(session.id)) return true;
-  if (sets.matchingFamilyRootIds?.has(session.id)) return true;
   return false;
 }

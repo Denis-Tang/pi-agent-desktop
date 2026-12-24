@@ -17,6 +17,7 @@ export const APP_PREF_KEYS = {
   terminalPosition: "pi-web:terminal-position",
   terminalDockHeight: "pi-web:terminal-dock-height",
   unreadSessionIds: "pi-web:unread-session-ids",
+  unreadSessionsMigrated: "pi-web:unread-sessions-migrated",
   /** Project roots moved to the sidebar's Archive group (see lib/archived-projects.ts). */
   archivedProjects: "pi-web:archived-projects",
   /** "1" while the sidebar Archive group is unfolded; folded by default. */

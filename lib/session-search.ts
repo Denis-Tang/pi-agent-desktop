@@ -1,5 +1,6 @@
 import { open, stat } from "node:fs/promises";
 import type { SessionInfo } from "./types";
+import { isSessionIdQuery } from "./sidebar-session-filter.ts";
 
 const MAX_FILES = 500;
 const MAX_RESULTS = 30;
@@ -201,7 +202,7 @@ export async function searchSessionContents(
           after: title.slice(titleHit.index + titleHit[0].length),
         });
       } else {
-        const idHit = matcher.exec(session.id);
+        const idHit = isSessionIdQuery(query) ? matcher.exec(session.id) : null;
         if (idHit) {
           response.results.push({
             session,

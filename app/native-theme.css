@@ -13035,19 +13035,3 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   font-size: var(--fs-caption);
   outline: none;
 }
-
-.app-topbar-title.is-locatable > span {
-  align-self: flex-start;
-  max-width: 100%;
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-  transition: color var(--dur-fast) var(--ease-native), opacity var(--dur-fast) var(--ease-native);
-}
-.app-topbar-title.is-locatable > span:hover {
-  color: var(--accent);
-}
-.app-topbar-title.is-locatable > span:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-

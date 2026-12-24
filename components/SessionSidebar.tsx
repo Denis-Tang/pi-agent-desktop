@@ -763,9 +763,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     onUnreadSessionIdsChange?.(effectiveUnreadSessionIds);
   }, [effectiveUnreadSessionIds, onUnreadSessionIdsChange]);
 
+  // Sessions marked unread by hand in this window: the open one keeps that mark
+  // until it is left, any other mark on the open session is cleared below.
+  const manualUnreadIdsRef = useRef<Set<string>>(new Set());
   const setSessionsUnread = useCallback((ids: readonly string[], unread: boolean) => {
     const valid = [...new Set(ids)].filter((id) => SESSION_ID_PATTERN.test(id) && !knownSubagentIds.has(id));
     if (valid.length === 0) return;
+    for (const id of valid) {
+      if (unread) manualUnreadIdsRef.current.add(id);
+      else manualUnreadIdsRef.current.delete(id);
+    }
     setUnreadSessionIds((prev) => {
       const next = new Set(prev);
       for (const id of valid) {
@@ -848,9 +855,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [applySessionUi, legacyUiFlags, sessionUiSynced]);
 
   // One-time migration of legacy localStorage unread markers into server session UI state.
+  // Once per browser profile: afterwards localStorage is only a cold-paint cache, and
+  // sending it again would bring back marks that were read in another window.
   useEffect(() => {
     if (!sessionUiSynced || loading || unreadMigrationStartedRef.current) return;
     unreadMigrationStartedRef.current = true;
+    if (getPref(APP_PREF_KEYS.unreadSessionsMigrated) !== null) return;
     const eligibleIds = new Set(
       allSessions
         .filter((session) => session.relation?.kind !== "subagent")
@@ -862,10 +872,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       && !runningSessionIds.has(id)
       && !uiFlags.unread.has(id)
     ));
-    if (localOnly.length === 0) return;
-    for (const chunk of chunkForSessionUiRequests(localOnly)) {
-      void applySessionUi({ action: "set", ids: chunk, unread: true });
-    }
+    void Promise.all(chunkForSessionUiRequests(localOnly).map((chunk) => (
+      applySessionUi({ action: "set", ids: chunk, unread: true })
+    ))).then((results) => {
+      if (results.every(Boolean)) setPref(APP_PREF_KEYS.unreadSessionsMigrated, "1");
+    });
   }, [allSessions, applySessionUi, loading, runningSessionIds, sessionUiSynced, uiFlags.unread, unreadSessionIds]);
 
   useEffect(() => {
@@ -1027,6 +1038,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       const toClear = newlyRunning.filter((id) => (
         SESSION_ID_PATTERN.test(id) && sessionUiRef.current.state.sessions[id]?.unreadAt !== undefined
       ));
+      // completedWithNotifications already leaves out subagent and scheduled runs.
       const toMark = completedWithNotifications.filter((id) => SESSION_ID_PATTERN.test(id));
       for (const chunk of chunkForSessionUiRequests(toClear)) {
         void applySessionUi({ action: "set", ids: chunk, unread: false });
@@ -1085,10 +1097,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       next.delete(selectedSessionId);
       return next;
     });
-    if (SESSION_ID_PATTERN.test(selectedSessionId) && sessionUiRef.current.state.sessions[selectedSessionId]?.unreadAt !== undefined) {
-      void applySessionUi({ action: "set", ids: [selectedSessionId], unread: false });
-    }
     if (previousId !== selectedSessionId) {
+      manualUnreadIdsRef.current.delete(selectedSessionId);
       const id = requestAnimationFrame(() => {
         const container = listScrollRef.current;
         if (!container) return;
@@ -1098,7 +1108,21 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       });
       return () => cancelAnimationFrame(id);
     }
-  }, [applySessionUi, selectedSessionId]);
+  }, [selectedSessionId]);
+
+  // The open session is read, also when its mark arrives later: another window
+  // that does not show it marks the finished run unread for everyone.
+  const selectedUnreadAt = selectedSessionId ? sessionUi.state.sessions[selectedSessionId]?.unreadAt : undefined;
+  const clearedUnreadRef = useRef("");
+  useEffect(() => {
+    if (!selectedSessionId || selectedUnreadAt === undefined) return;
+    if (manualUnreadIdsRef.current.has(selectedSessionId)) return;
+    // Once per mark, so a write the server refuses is not repeated for ever.
+    const mark = `${selectedSessionId}:${selectedUnreadAt}`;
+    if (clearedUnreadRef.current === mark) return;
+    clearedUnreadRef.current = mark;
+    void applySessionUi({ action: "set", ids: [selectedSessionId], unread: false });
+  }, [applySessionUi, selectedSessionId, selectedUnreadAt]);
 
   useEffect(() => () => {
     if (locatedTimerRef.current) clearTimeout(locatedTimerRef.current);
@@ -1821,7 +1845,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const trimmedSessionQuery = sessionQuery.trim().toLowerCase();
   // Runs of scheduled tasks live under Scheduled, not in the project tree: an
   // hourly task would otherwise bury the sessions the user started themselves.
-  const treeSessions = allSessions.filter((session) => session.relation?.kind !== "scheduled");
+  const treeSessions = useMemo(
+    () => allSessions.filter((session) => session.relation?.kind !== "scheduled"),
+    [allSessions],
+  );
   const allProjectNameHint = useMemo(() => {
     const roots = [...new Set(
       treeSessions
@@ -1959,26 +1986,37 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const projectUnreadIds = activeProjects
     .flatMap((group) => [...group.unreadIds])
     .filter((id) => !archivedSessions.has(id));
+  const archivedSearchSessionIds = useMemo(() => {
+    const ids = new Set<string>(archivedSessions);
+    for (const family of listSessionFamilies(allSessions)) {
+      const root = family.root;
+      const rootArchived = archivedSessions.has(root.id)
+        || (root.workspaceKind !== "chat" && !isChatCwd(root.cwd) && archivedProjectRoots.has(root.projectRoot || root.cwd));
+      if (!rootArchived) continue;
+      ids.add(root.id);
+      for (const sub of family.subagents) ids.add(sub.id);
+    }
+    return ids;
+  }, [allSessions, archivedProjectRoots, archivedSessions, isChatCwd]);
+
+  // Sessions outside the archive that the quick filters count and list, one row
+  // per family; the pills show the number of rows the filter will show.
+  const statusFamilies = useMemo(() => {
+    const families = listSessionFamilies(treeSessions).filter((family) => !archivedSearchSessionIds.has(family.root.id));
+    const withAny = (ids: ReadonlySet<string>) => families
+      .filter((family) => [family.root, ...family.subagents].some((session) => ids.has(session.id)))
+      .sort((a, b) => b.latestModified.localeCompare(a.latestModified));
+    return { unread: withAny(effectiveUnreadSessionIds), running: withAny(runningSessionIds) };
+  }, [archivedSearchSessionIds, effectiveUnreadSessionIds, runningSessionIds, treeSessions]);
   const allUnreadSessionIds = useMemo(() => (
-    treeSessions
-      .filter((session) => effectiveUnreadSessionIds.has(session.id) && !archivedSessions.has(session.id))
+    statusFamilies.unread
+      .flatMap((family) => [family.root, ...family.subagents])
+      .filter((session) => effectiveUnreadSessionIds.has(session.id))
       .map((session) => session.id)
-  ), [archivedSessions, effectiveUnreadSessionIds, treeSessions]);
-  const activeRunningTreeCount = useMemo(() => (
-    treeSessions.filter((session) => runningSessionIds.has(session.id)).length
-  ), [runningSessionIds, treeSessions]);
+  ), [effectiveUnreadSessionIds, statusFamilies]);
 
   // Flat chronological triage list shown when the Unread or Running quick-filter is active.
-  const statusFilterFamilies = useMemo(() => {
-    if (statusFilter === "all" || trimmedSessionQuery) return [];
-    const families = listSessionFamilies(treeSessions).filter((family) => !archivedSessions.has(family.root.id));
-    const matches = statusFilter === "unread"
-      ? (family: (typeof families)[number]) => [family.root, ...family.subagents].some((s) => effectiveUnreadSessionIds.has(s.id))
-      : (family: (typeof families)[number]) => [family.root, ...family.subagents].some((s) => runningSessionIds.has(s.id));
-    return families
-      .filter(matches)
-      .sort((a, b) => b.latestModified.localeCompare(a.latestModified));
-  }, [archivedSessions, effectiveUnreadSessionIds, runningSessionIds, statusFilter, treeSessions, trimmedSessionQuery]);
+  const statusFilterFamilies = statusFilter === "all" || trimmedSessionQuery ? [] : statusFamilies[statusFilter];
 
   // Imperative actions for AppShell (locate active session, toggle unread).
   useImperativeHandle(sidebarActionsRef, () => ({
@@ -2073,19 +2111,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     pinned: pinnedSessions.has(id),
     onTogglePin: () => toggleSessionPin(id),
   });
-
-  const archivedSearchSessionIds = useMemo(() => {
-    const ids = new Set<string>(archivedSessions);
-    for (const family of listSessionFamilies(allSessions)) {
-      const root = family.root;
-      const rootArchived = archivedSessions.has(root.id)
-        || (root.workspaceKind !== "chat" && !isChatCwd(root.cwd) && archivedProjectRoots.has(root.projectRoot || root.cwd));
-      if (!rootArchived) continue;
-      ids.add(root.id);
-      for (const sub of family.subagents) ids.add(sub.id);
-    }
-    return ids;
-  }, [allSessions, archivedProjectRoots, archivedSessions, isChatCwd]);
 
   const renderProjectGroup = (group: ReturnType<typeof groupByProject>[number], archived = false) => {
     // Archived projects open folded and unfold only for this visit.
@@ -2668,7 +2693,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         onSelectSession={handleSelectSessionFromList}
       >
       <>
-      {!trimmedSessionQuery && (statusFilter !== "all" || allUnreadSessionIds.length > 0 || activeRunningTreeCount > 0) && (
+      {!trimmedSessionQuery && (statusFilter !== "all" || allUnreadSessionIds.length > 0 || statusFamilies.running.length > 0) && (
         <div className="sidebar-status-bar" role="toolbar" aria-label={t("sidebar.filterSessions")}>
           <div className="sidebar-status-pills" role="group" aria-label={t("sidebar.filterSessions")}>
             <button
@@ -2689,11 +2714,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 <span className="sidebar-status-dot is-unread" aria-hidden="true" />
                 <span>{t("sidebar.filterUnread")}</span>
                 {allUnreadSessionIds.length > 0 && (
-                  <span className="sidebar-status-count">{allUnreadSessionIds.length}</span>
+                  <span className="sidebar-status-count">{statusFamilies.unread.length}</span>
                 )}
               </button>
             )}
-            {(activeRunningTreeCount > 0 || statusFilter === "running") && (
+            {(statusFamilies.running.length > 0 || statusFilter === "running") && (
               <button
                 type="button"
                 className={`sidebar-status-pill is-running${statusFilter === "running" ? " is-active" : ""}`}
@@ -2702,8 +2727,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               >
                 <AtelierIcon kind="spinner" size={11} className="session-running-spinner" aria-hidden="true" />
                 <span>{t("sidebar.filterRunning")}</span>
-                {activeRunningTreeCount > 0 && (
-                  <span className="sidebar-status-count">{activeRunningTreeCount}</span>
+                {statusFamilies.running.length > 0 && (
+                  <span className="sidebar-status-count">{statusFamilies.running.length}</span>
                 )}
               </button>
             )}

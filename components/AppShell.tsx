@@ -8,7 +8,8 @@ import dynamic from "next/dynamic";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useNativeAppMenu } from "@/hooks/useNativeAppMenu";
 import { selectProjectDirectoryNative } from "./ProjectPicker";
-import { SessionSidebar } from "./SessionSidebar";
+import { SessionSidebar, type SessionSidebarHandle } from "./SessionSidebar";
+import { shortSessionId } from "@/lib/sidebar-session-filter";
 import type { OpenComposerGitPage } from "./ComposerWorkLocation";
 import { ChatWindow } from "./ChatWindow";
 import { AppNoticeShelf } from "./AppNoticeShelf";
@@ -286,6 +287,15 @@ export function AppShell() {
       return ids;
     });
   }, []);
+  const sidebarActionsRef = useRef<SessionSidebarHandle | null>(null);
+  const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => new Set());
+  const handleUnreadSessionIdsChange = useCallback((ids: Set<string>) => {
+    setUnreadSessionIds((previous) => {
+      if (previous.size === ids.size && [...ids].every((id) => previous.has(id))) return previous;
+      return ids;
+    });
+  }, []);
+  const [autoNamingSessionIds, setAutoNamingSessionIds] = useState<Set<string>>(() => new Set());
   // The temporary id distinguishes consecutive fresh composers in one cwd.
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
   const [newSessionDraftId, setNewSessionDraftId] = useState("initial");
@@ -651,6 +661,19 @@ export function AppShell() {
       return next;
     });
   }, [isMobile]);
+
+  const ensureSidebarOpen = useCallback(() => {
+    if (isMobile) setActiveTopPanel(null);
+    if (rightPanelExpanded) setRightPanelExpanded(false);
+    setSidebarOpen(true);
+    if (!isMobile) desktopSidebarOpenRef.current = true;
+  }, [isMobile, rightPanelExpanded]);
+
+  const handleLocateActiveSession = useCallback(() => {
+    if (!selectedSession || selectedSession.transient || pageOpen) return;
+    ensureSidebarOpen();
+    sidebarActionsRef.current?.revealSession(selectedSession.id);
+  }, [ensureSidebarOpen, pageOpen, selectedSession]);
 
   // The panel is a preview layer; the composer remains the home base. The
   // overlay and backslash shortcut both use this same exit.
@@ -1688,12 +1711,20 @@ export function AppShell() {
     });
   }, [deliverSessionNotification, selectedSession, translate]);
 
-  const handleAutoName = useCallback(async () => {
-    const sessionId = selectedSession?.id;
+  const handleAutoName = useCallback(async (sessionIdOverride?: string) => {
+    const sessionId = sessionIdOverride ?? selectedSession?.id;
     if (!sessionId || autoNameInFlightRef.current.has(sessionId)) return;
     autoNameInFlightRef.current.add(sessionId);
-    if (autoNameTimerRef.current) clearTimeout(autoNameTimerRef.current);
-    setAutoNameStatus({ kind: "naming" });
+    setAutoNamingSessionIds((prev) => {
+      if (prev.has(sessionId)) return prev;
+      const next = new Set(prev);
+      next.add(sessionId);
+      return next;
+    });
+    if (activeSessionIdRef.current === sessionId) {
+      if (autoNameTimerRef.current) clearTimeout(autoNameTimerRef.current);
+      setAutoNameStatus({ kind: "naming" });
+    }
     const progress = { message: translate("title.generatingNotice"), type: "info" as const, persistent: true, action: undefined };
     const previousNoticeId = autoNameNoticeIdsRef.current.get(sessionId);
     const noticeId = previousNoticeId && updateAppNotice(previousNoticeId, progress)
@@ -1739,6 +1770,12 @@ export function AppShell() {
       autoNameTimerRef.current = setTimeout(() => setAutoNameStatus({ kind: "idle" }), 5000);
     } finally {
       autoNameInFlightRef.current.delete(sessionId);
+      setAutoNamingSessionIds((prev) => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
     }
   }, [selectedSession?.id, translate]);
 
@@ -2286,6 +2323,10 @@ export function AppShell() {
         onChatWorkspaceCwdChange={setChatWorkspaceCwd}
         openComposerBranchesRef={openComposerBranchesRef}
         onComposerBranchChange={setComposerBranch}
+        sidebarActionsRef={sidebarActionsRef}
+        onUnreadSessionIdsChange={handleUnreadSessionIdsChange}
+        onAutoNameSession={(sessionId) => { void handleAutoName(sessionId); }}
+        autoNamingSessionIds={autoNamingSessionIds}
       />
     </>
   );
@@ -2614,11 +2655,24 @@ export function AppShell() {
                   return parts.length > 0 ? parts.join(" · ") : translate("appshell.statsHint");
                 })();
 
-                // Desktop shell: the same five actions as a native popup. A
+                // Desktop shell: the same actions as a native popup. A
                 // native item holds one line, so the DOM menu's caption is
                 // appended to the label where it carries live state.
                 const historyDisabled = !selectedSession || selectedSession.transient;
                 const showBranches = !isChatWorkspaceActive;
+                const activeSessionUnread = Boolean(selectedSession && unreadSessionIds.has(selectedSession.id));
+                const canToggleActiveUnread = Boolean(
+                  selectedSession && !selectedSession.transient && selectedSession.relation?.kind !== "subagent",
+                );
+                const handleCopyActiveSessionId = async () => {
+                  if (!selectedSession || selectedSession.transient) return;
+                  try {
+                    await copyText(selectedSession.id);
+                    appNotify.success({ message: translate("sidebar.sessionIdCopied", { id: shortSessionId(selectedSession.id) }) });
+                  } catch (error) {
+                    appNotify.error({ message: translate("sidebar.copyFailed", { error: error instanceof Error ? error.message : String(error) }) });
+                  }
+                };
 
                 const openNativeMore = (anchor: Element) => {
                   void showNativeMenu([
@@ -2629,6 +2683,18 @@ export function AppShell() {
                       onSelect: () => toggleTopPanel("branches"),
                     }] : []),
                     { label: translate("history.full"), disabled: historyDisabled, onSelect: handleViewFullHistory },
+                    { label: translate("sidebar.locateInSidebar"), disabled: historyDisabled, onSelect: handleLocateActiveSession },
+                    {
+                      label: translate("sidebar.copySessionId"),
+                      disabled: historyDisabled,
+                      onSelect: () => { void handleCopyActiveSessionId(); },
+                    },
+                    ...(canToggleActiveUnread ? [{
+                      label: translate(activeSessionUnread ? "sidebar.markRead" : "sidebar.markUnread"),
+                      onSelect: () => {
+                        if (selectedSession) sidebarActionsRef.current?.toggleSessionUnread(selectedSession.id);
+                      },
+                    }] : []),
                     { kind: "separator" as const },
                     { label: nameLabel, disabled: nameDisabled, onSelect: () => void handleAutoName() },
                     {
@@ -2738,6 +2804,65 @@ export function AppShell() {
                             <small>{historyDisabled ? translate("history.unsaved") : translate("appshell.historyHint")}</small>
                           </span>
                         </button>
+                        <button
+                          className="app-topbar-more-item"
+                          type="button"
+                          role="menuitem"
+                          disabled={historyDisabled}
+                          onClick={() => {
+                            setTopMoreOpen(false);
+                            handleLocateActiveSession();
+                          }}
+                        >
+                          <span className="app-topbar-more-icon" style={{ color: historyDisabled ? "var(--text-dim)" : "var(--text-muted)" }}>
+                            <AtelierIcon kind="sidebar" size={14} />
+                          </span>
+                          <span className="app-topbar-more-copy">
+                            <span>{translate("sidebar.locateInSidebar")}</span>
+                            <small>{historyDisabled ? translate("history.unsaved") : translate("appshell.locateHint")}</small>
+                          </span>
+                        </button>
+                        <button
+                          className="app-topbar-more-item"
+                          type="button"
+                          role="menuitem"
+                          disabled={historyDisabled}
+                          onClick={() => {
+                            setTopMoreOpen(false);
+                            void handleCopyActiveSessionId();
+                          }}
+                        >
+                          <span className="app-topbar-more-icon" style={{ color: historyDisabled ? "var(--text-dim)" : "var(--text-muted)" }}>
+                            <AtelierIcon kind="copy" size={14} />
+                          </span>
+                          <span className="app-topbar-more-copy">
+                            <span>{translate("sidebar.copySessionId")}</span>
+                            <small>
+                              {selectedSession && !selectedSession.transient
+                                ? `ID: ${shortSessionId(selectedSession.id)}`
+                                : translate("history.unsaved")}
+                            </small>
+                          </span>
+                        </button>
+                        {canToggleActiveUnread && selectedSession && (
+                          <button
+                            className="app-topbar-more-item"
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setTopMoreOpen(false);
+                              sidebarActionsRef.current?.toggleSessionUnread(selectedSession.id);
+                            }}
+                          >
+                            <span className="app-topbar-more-icon" style={{ color: "var(--text-muted)" }}>
+                              <AtelierIcon kind={activeSessionUnread ? "check" : "unread"} size={14} />
+                            </span>
+                            <span className="app-topbar-more-copy">
+                              <span>{translate(activeSessionUnread ? "sidebar.markRead" : "sidebar.markUnread")}</span>
+                              <small>{translate(activeSessionUnread ? "appshell.markReadHint" : "appshell.markUnreadHint")}</small>
+                            </span>
+                          </button>
+                        )}
                         <div className="app-topbar-more-separator" role="separator" />
                         <button
                           className="app-topbar-more-item app-topbar-more-title"
@@ -2874,7 +2999,7 @@ export function AppShell() {
           {/* Top panel dropdown — shared, only one active at a time */}
           {activeTopPanel && topPanelPos && (
             // Inside the topbar's drag region, but its text is there to be
-            // copied: data-no-drag stops useWindowDrag (Windows/Linux), "false"
+            // copied: data-no-drag marks it for the web client, "false"
             // stops Tauri's own listener (macOS).
             <div className="app-topbar-panel" data-no-drag data-tauri-drag-region="false" style={{
               position: "fixed",

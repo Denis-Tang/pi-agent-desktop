@@ -22,10 +22,13 @@ export function useMenuPlacement(
       return;
     }
     const place = () => {
-      const rect = element.getBoundingClientRect();
+      // Layout size, not getBoundingClientRect(): the menu is measured while its
+      // opening scale animation runs, and the scaled-down box would place a
+      // flipped menu a few pixels over its own anchor.
+      const size = { width: element.offsetWidth, height: element.offsetHeight };
       const next = placeMenuWithinViewport(
         anchor,
-        { width: rect.width, height: rect.height },
+        size,
         { width: window.innerWidth, height: window.innerHeight },
       );
       setPosition((current) =>
