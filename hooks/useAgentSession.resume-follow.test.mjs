@@ -55,6 +55,7 @@ test("resumeLiveFollow attaches before smooth scroll finishes and keeps followin
     agentRunningRef: { current: true },
     liveFollowFrameRef: { current: null },
     cancelAnimationFrame() {},
+    motionScrollBehavior: (requested) => requested ?? "smooth",
     CHAT_SCROLL_REATTACH_TOLERANCE,
     CHAT_SCROLL_TAIL_TOLERANCE,
     getLiveFollowAttached,
