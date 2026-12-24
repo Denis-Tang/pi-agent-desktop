@@ -84,7 +84,16 @@ import {
   readLegacySessionUiFlags,
   type LegacySessionUiFlags,
 } from "@/lib/session-ui-legacy";
-import { MAX_SESSION_DELETE_IDS, MAX_SESSION_UI_IDS_PER_REQUEST, projectUiIdentity, type ProjectMovePosition, type SessionUiStateRequest } from "@/lib/session-ui-state-shared";
+import {
+  chunkForSessionUiRequests,
+  MAX_PROJECT_NAME_LENGTH,
+  MAX_SESSION_DELETE_IDS,
+  MAX_SESSION_UI_IDS_PER_REQUEST,
+  projectUiIdentity,
+  SESSION_ID_PATTERN,
+  type ProjectMovePosition,
+  type SessionUiStateRequest,
+} from "@/lib/session-ui-state-shared";
 import {
   archiveProjectRoot,
   bindArchivedProjects,
@@ -94,7 +103,21 @@ import {
   useArchivedProjects,
 } from "@/lib/archived-projects";
 import { useMenuPlacement } from "@/hooks/useMenuPlacement";
+import { useMenuNavigation } from "@/hooks/useMenuNavigation";
+import { motionScrollBehavior } from "@/hooks/motion";
 import type { MenuAnchor } from "@/lib/menu-placement";
+import { copyText } from "@/lib/clipboard";
+import {
+  matchesSidebarQuery,
+  resolveCustomProjectName,
+  shortSessionId,
+  type SidebarStatusFilter,
+} from "@/lib/sidebar-session-filter";
+
+export interface SessionSidebarHandle {
+  revealSession: (sessionId: string) => void;
+  toggleSessionUnread: (sessionId: string) => void;
+}
 
 function isWorkerRow(session: SessionInfo) {
   return session.source === "worker" || isWorkerProjectCwdHint(session.cwd);
@@ -116,6 +139,7 @@ interface Props {
   onSessionDeleted?: (sessionId: string) => void;
   selectedCwd?: string | null;
   openComposerBranchesRef?: Ref<OpenComposerGitPage>;
+  sidebarActionsRef?: Ref<SessionSidebarHandle>;
   onComposerBranchChange?: (branch: { cwd: string; name: string | null } | null) => void;
   onCwdChange?: (
     cwd: string | null,
@@ -129,6 +153,9 @@ interface Props {
    *  Lets the app play a cross-workspace completion tone. */
   onBackgroundTaskDone?: () => void;
   onRunningSessionIdsChange?: (ids: Set<string>) => void;
+  onUnreadSessionIdsChange?: (ids: Set<string>) => void;
+  onAutoNameSession?: (sessionId: string) => void;
+  autoNamingSessionIds?: ReadonlySet<string>;
   onSessionsChange?: (sessions: SessionInfo[]) => void;
   onProjectsChange?: (projectRoots: string[]) => void;
   headerControls?: ReactNode;
@@ -218,6 +245,7 @@ function handleSidebarTreeKeyDown(
     collapse?: () => void;
     rename?: () => void;
     requestDelete?: () => void;
+    openMenu?: () => void;
   },
 ) {
   if (event.target !== event.currentTarget || isImeComposing(event)) return;
@@ -259,6 +287,18 @@ function handleSidebarTreeKeyDown(
     case "Delete":
       event.preventDefault();
       handlers.requestDelete?.();
+      break;
+    case "ContextMenu":
+      if (handlers.openMenu) {
+        event.preventDefault();
+        handlers.openMenu();
+      }
+      break;
+    case "F10":
+      if (event.shiftKey && handlers.openMenu) {
+        event.preventDefault();
+        handlers.openMenu();
+      }
       break;
   }
 }
@@ -314,7 +354,7 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
   archivedProjectRoots: [],
 };
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, sidebarActionsRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onUnreadSessionIdsChange, onAutoNameSession, autoNamingSessionIds, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
@@ -340,20 +380,23 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // then migrated and cleared (lib/session-ui-legacy.ts).
   const [legacyUiFlags, setLegacyUiFlags] = useState<LegacySessionUiFlags>(readLegacySessionUiFlags);
   const legacyMigrationStartedRef = useRef(false);
+  const unreadMigrationStartedRef = useRef(false);
   const uiFlags = useMemo(() => {
     const pinned = new Set<string>(legacyUiFlags.pinnedSessionIds);
     const archived = new Set<string>(legacyUiFlags.archivedSessionIds);
+    const unread = new Set<string>();
     const projects = new Set(legacyUiFlags.pinnedProjectRoots.map(projectUiIdentity));
     const archivedProjects = new Set<string>(legacyUiFlags.archivedProjectRoots);
     for (const [id, entry] of Object.entries(sessionUi.state.sessions)) {
       if (entry.pinnedAt !== undefined) pinned.add(id);
       if (entry.archivedAt !== undefined) archived.add(id);
+      if (entry.unreadAt !== undefined) unread.add(id);
     }
     for (const entry of Object.values(sessionUi.state.projects)) {
       if (entry.pinnedAt !== undefined) projects.add(projectUiIdentity(entry.root));
     }
     for (const entry of Object.values(sessionUi.state.archivedProjects ?? {})) archivedProjects.add(entry.root);
-    return { pinned, archived, projects, archivedProjects };
+    return { pinned, archived, unread, projects, archivedProjects };
   }, [legacyUiFlags, sessionUi.state]);
   const pinnedChats = uiFlags.pinned;
   const archivedChats = uiFlags.archived;
@@ -361,6 +404,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const archivedSessions = uiFlags.archived;
   const pinnedProjects = uiFlags.projects;
   const [showArchivedChats, setShowArchivedChats] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<SidebarStatusFilter>("all");
+  const sidebarRootRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [renamingProjectRoot, setRenamingProjectRoot] = useState<string | null>(null);
+  const [projectRenameValue, setProjectRenameValue] = useState("");
+  const projectRenameInputRef = useRef<HTMLInputElement>(null);
+  const [locatedSessionId, setLocatedSessionId] = useState<string | null>(null);
+  const locatedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // S6: the project whose sessions the confirmation would delete.
   const [projectSessionsDelete, setProjectSessionsDelete] = useState<{ root: string; name: string; ids: string[]; kept: number } | null>(null);
   const [projectSessionsDeleting, setProjectSessionsDeleting] = useState(false);
@@ -673,12 +724,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     };
   }, [loadSessions, refreshKey]);
 
-  // Persist unread markers so they survive a browser refresh before the user
-  // has actually opened the completed session.
-  useEffect(() => {
-    saveUnreadSessionIds(unreadSessionIds);
-  }, [unreadSessionIds]);
-
   useEffect(() => {
     if (collapsedProjects.size === 0) removePref(APP_PREF_KEYS.collapsedProjects);
     else setPrefJson(APP_PREF_KEYS.collapsedProjects, [...collapsedProjects]);
@@ -694,12 +739,90 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       if (!ok) appNotify.error({ message: t("sidebar.uiStateFailed", { error: sessionUiErrorRef.current ?? "unknown error" }) });
     });
   }, [applySessionUi, t]);
+
+  const knownSubagentIds = useMemo(() => new Set(
+    allSessions
+      .filter((session) => session.relation?.kind === "subagent")
+      .map((session) => session.id),
+  ), [allSessions]);
+
+  const effectiveUnreadSessionIds = useMemo(() => {
+    const source = sessionUiSynced ? uiFlags.unread : unreadSessionIds;
+    if (source.size === 0 || knownSubagentIds.size === 0) return source;
+    const filtered = new Set<string>();
+    for (const id of source) {
+      if (!knownSubagentIds.has(id)) filtered.add(id);
+    }
+    return filtered;
+  }, [knownSubagentIds, sessionUiSynced, uiFlags.unread, unreadSessionIds]);
+
+  // Persist unread markers as a cold-paint cache so reloads never flash before
+  // /api/sessions/ui-state returns; the server state is canonical once synced.
+  useEffect(() => {
+    saveUnreadSessionIds(effectiveUnreadSessionIds);
+    onUnreadSessionIdsChange?.(effectiveUnreadSessionIds);
+  }, [effectiveUnreadSessionIds, onUnreadSessionIdsChange]);
+
+  const setSessionsUnread = useCallback((ids: readonly string[], unread: boolean) => {
+    const valid = [...new Set(ids)].filter((id) => SESSION_ID_PATTERN.test(id) && !knownSubagentIds.has(id));
+    if (valid.length === 0) return;
+    setUnreadSessionIds((prev) => {
+      const next = new Set(prev);
+      for (const id of valid) {
+        if (unread) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+    for (const chunk of chunkForSessionUiRequests(valid)) {
+      applySessionUiChange({ action: "set", ids: chunk, unread });
+    }
+  }, [applySessionUiChange, knownSubagentIds]);
+
+  const toggleSessionUnread = useCallback((id: string) => {
+    const currentlyUnread = effectiveUnreadSessionIds.has(id);
+    setSessionsUnread([id], !currentlyUnread);
+  }, [effectiveUnreadSessionIds, setSessionsUnread]);
+
+  const markAllSessionsRead = useCallback((ids: readonly string[]) => {
+    const targets = [...new Set(ids)].filter((id) => effectiveUnreadSessionIds.has(id));
+    if (targets.length === 0) return;
+    setSessionsUnread(targets, false);
+    setStatusFilter((current) => current === "unread" ? "all" : current);
+    appNotify.info({
+      message: t("sidebar.markedAllReadToast", { count: targets.length }),
+      autoExpire: true,
+      action: {
+        label: t("sidebar.undo"),
+        run: () => {
+          setSessionsUnread(targets, true);
+        },
+      },
+    });
+  }, [effectiveUnreadSessionIds, setSessionsUnread, t]);
+
   const toggleSessionPin = useCallback((id: string) => {
     applySessionUiChange({ action: "set", ids: [id], pinned: !uiFlags.pinned.has(id) });
   }, [applySessionUiChange, uiFlags]);
   const toggleSessionArchive = useCallback((id: string) => {
-    applySessionUiChange({ action: "set", ids: [id], archived: !uiFlags.archived.has(id) });
-  }, [applySessionUiChange, uiFlags]);
+    const archiving = !uiFlags.archived.has(id);
+    const prior = archiving ? sessionUiRef.current.snapshot([id]) : null;
+    applySessionUiChange({ action: "set", ids: [id], archived: archiving });
+    if (archiving && prior) {
+      const session = allSessions.find((item) => item.id === id);
+      const title = session ? sessionRowTitle(session) : shortSessionId(id);
+      appNotify.info({
+        message: t("sidebar.archivedToast", { title }),
+        autoExpire: true,
+        action: {
+          label: t("sidebar.undo"),
+          run: () => {
+            applySessionUiChange({ action: "restore", entries: prior });
+          },
+        },
+      });
+    }
+  }, [allSessions, applySessionUiChange, t, uiFlags]);
   const toggleProjectPin = useCallback((root: string) => {
     const pinned = pinnedProjects.has(projectUiIdentity(root));
     applySessionUiChange({ action: "pin-project", projectKey: root, root, pinned: !pinned });
@@ -723,6 +846,27 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       setLegacyUiFlags(NO_LEGACY_UI_FLAGS);
     });
   }, [applySessionUi, legacyUiFlags, sessionUiSynced]);
+
+  // One-time migration of legacy localStorage unread markers into server session UI state.
+  useEffect(() => {
+    if (!sessionUiSynced || loading || unreadMigrationStartedRef.current) return;
+    unreadMigrationStartedRef.current = true;
+    const eligibleIds = new Set(
+      allSessions
+        .filter((session) => session.relation?.kind !== "subagent")
+        .map((session) => session.id),
+    );
+    const localOnly = [...unreadSessionIds].filter((id) => (
+      SESSION_ID_PATTERN.test(id)
+      && eligibleIds.has(id)
+      && !runningSessionIds.has(id)
+      && !uiFlags.unread.has(id)
+    ));
+    if (localOnly.length === 0) return;
+    for (const chunk of chunkForSessionUiRequests(localOnly)) {
+      void applySessionUi({ action: "set", ids: chunk, unread: true });
+    }
+  }, [allSessions, applySessionUi, loading, runningSessionIds, sessionUiSynced, uiFlags.unread, unreadSessionIds]);
 
   useEffect(() => {
     if (chatSessionPages === 0) removePref(APP_PREF_KEYS.chatSessionPages);
@@ -753,7 +897,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       },
     });
     const onVisible = () => {
-      // Pins/archive may have changed in another window while this one was hidden.
+      // Pins/archive/unread may have changed in another window while this one was hidden.
       if (document.visibilityState === "visible") void sessionUiRef.current.refresh();
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -880,6 +1024,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         completedWithNotifications.forEach((id) => next.add(id));
         return next;
       });
+      const toClear = newlyRunning.filter((id) => (
+        SESSION_ID_PATTERN.test(id) && sessionUiRef.current.state.sessions[id]?.unreadAt !== undefined
+      ));
+      const toMark = completedWithNotifications.filter((id) => SESSION_ID_PATTERN.test(id));
+      for (const chunk of chunkForSessionUiRequests(toClear)) {
+        void applySessionUi({ action: "set", ids: chunk, unread: false });
+      }
+      for (const chunk of chunkForSessionUiRequests(toMark)) {
+        void applySessionUi({ action: "set", ids: chunk, unread: true });
+      }
     }
     const hasUnlistedRunningSession = newlyRunning.some(
       (id) => !allSessions.some((session) => session.id === id),
@@ -903,7 +1057,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
     previousRunningSessionIdsRef.current = runningSessionIds;
     previousSuppressedCompletionSessionIdsRef.current = suppressedCompletionSessionIds;
-  }, [runningSessionIds, suppressedCompletionSessionIds, selectedSessionId, loadSessions, allSessions, onBackgroundTaskDone]);
+  }, [runningSessionIds, suppressedCompletionSessionIds, selectedSessionId, loadSessions, allSessions, onBackgroundTaskDone, applySessionUi]);
 
   // A session that just started running has no row yet: pi had not flushed it
   // to disk when the list was last fetched. /api/sessions merges live runs, so
@@ -920,7 +1074,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     void loadSessions(false);
   }, [runningSessionIds, allSessions, loadSessions]);
 
+  const previousSelectedSessionIdRef = useRef<string | null>(null);
   useEffect(() => {
+    const previousId = previousSelectedSessionIdRef.current;
+    previousSelectedSessionIdRef.current = selectedSessionId;
     if (!selectedSessionId) return;
     setUnreadSessionIds((prev) => {
       if (!prev.has(selectedSessionId)) return prev;
@@ -928,7 +1085,30 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       next.delete(selectedSessionId);
       return next;
     });
-  }, [selectedSessionId]);
+    if (SESSION_ID_PATTERN.test(selectedSessionId) && sessionUiRef.current.state.sessions[selectedSessionId]?.unreadAt !== undefined) {
+      void applySessionUi({ action: "set", ids: [selectedSessionId], unread: false });
+    }
+    if (previousId !== selectedSessionId) {
+      const id = requestAnimationFrame(() => {
+        const container = listScrollRef.current;
+        if (!container) return;
+        const row = Array.from(container.querySelectorAll<HTMLElement>("[data-session-id]"))
+          .find((el) => el.dataset.sessionId === selectedSessionId);
+        row?.scrollIntoView({ block: "nearest" });
+      });
+      return () => cancelAnimationFrame(id);
+    }
+  }, [applySessionUi, selectedSessionId]);
+
+  useEffect(() => () => {
+    if (locatedTimerRef.current) clearTimeout(locatedTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!renamingProjectRoot) return;
+    const id = requestAnimationFrame(() => projectRenameInputRef.current?.select());
+    return () => cancelAnimationFrame(id);
+  }, [renamingProjectRoot]);
 
   useEffect(() => {
     fetch("/api/home").then((r) => r.json()).then((d: { home?: string; telemetryEnabled?: boolean }) => {
@@ -1238,9 +1418,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // open session after manually switching worktrees.
   const handleSelectSessionFromList = useCallback((s: SessionInfo, entryId?: string, blockIndex?: number) => {
     setAllSessions((current) => current.some((session) => session.id === s.id) ? current : [s, ...current]);
+    if (effectiveUnreadSessionIds.has(s.id)) setSessionsUnread([s.id], false);
     if (s.cwd) setSelectedCwd(s.cwd);
     onSelectSession(s, false, entryId, blockIndex);
-  }, [onSelectSession]);
+  }, [effectiveUnreadSessionIds, onSelectSession, setSessionsUnread]);
 
   const continueChatInProject = useCallback(async (chat: SessionInfo, cwd: string) => {
     setContinueChat(null);
@@ -1335,6 +1516,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     // A new project has no sessions to match an active filter.
     setSessionQuery("");
     setContentSearch(false);
+    setStatusFilter("all");
     writeProjectsSectionCollapsed(false);
     if (!Object.values(sessionUi.state.projects).some(entry => (
       entry.addedAt !== undefined && projectUiIdentity(entry.root) === projectUiIdentity(root)
@@ -1357,7 +1539,40 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     }
   }, [selectedCwd, homeDir, activateAddedProject]);
 
+  const copyProjectPath = useCallback(async (projectRoot: string) => {
+    closeProjectMenu();
+    try {
+      await copyText(projectRoot);
+      appNotify.success({ message: t("sidebar.projectPathCopied") });
+    } catch (error) {
+      appNotify.error({ message: t("sidebar.copyFailed", { error: error instanceof Error ? error.message : String(error) }) });
+    }
+  }, [closeProjectMenu, t]);
+
+  const startProjectRename = useCallback((projectRoot: string, currentName: string) => {
+    closeProjectMenu();
+    setProjectRenameValue(currentName);
+    setRenamingProjectRoot(projectRoot);
+  }, [closeProjectMenu]);
+
+  const commitProjectRename = useCallback((projectRoot: string, projectKey: string, defaultName: string) => {
+    const trimmed = projectRenameValue.trim();
+    setRenamingProjectRoot(null);
+    const nextName = !trimmed || trimmed === defaultName ? null : trimmed;
+    const existingNames = sessionUiRef.current.state.projectNames;
+    // Clear any matching alias key if the project was renamed under a legacy key.
+    const existingKey = existingNames
+      ? Object.keys(existingNames).find((k) => k === projectKey || k === projectRoot || projectUiIdentity(k) === projectUiIdentity(projectRoot))
+      : undefined;
+    const targetKey = existingKey ?? projectKey;
+    const previousName = existingKey ? existingNames?.[existingKey] : undefined;
+    if ((nextName ?? undefined) === previousName) return;
+    applySessionUiChange({ action: "rename-project", projectKey: targetKey, name: nextName });
+  }, [applySessionUiChange, projectRenameValue]);
+
   const archiveProject = useCallback((projectRoot: string) => {
+    const displayName = resolveCustomProjectName(projectRoot, undefined, sessionUiRef.current.state.projectNames)
+      ?? getProjectDisplayName(projectRoot, [projectRoot]);
     archiveProjectRoot(projectRoot);
     closeProjectMenu();
     // The selection must not stay on an archived project, or the next "New
@@ -1366,7 +1581,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       const next = recentProjects.find((root) => root !== projectRoot && !archivedProjectRoots.has(root));
       setSelectedCwd(next ?? chatWorkspaceCwd ?? null);
     }
-  }, [archivedProjectRoots, chatWorkspaceCwd, closeProjectMenu, isChatCwd, projectRootFor, recentProjects, selectedCwd]);
+    appNotify.info({
+      message: t("sidebar.archivedProjectToast", { name: displayName }),
+      autoExpire: true,
+      action: {
+        label: t("sidebar.undo"),
+        run: () => {
+          restoreProjectRoot(projectRoot);
+        },
+      },
+    });
+  }, [archivedProjectRoots, chatWorkspaceCwd, closeProjectMenu, isChatCwd, projectRootFor, recentProjects, selectedCwd, t]);
 
   // S6: a project's top-level sessions (subagent runs go with their parent), split
   // into those a delete may remove and those running now, which it keeps.
@@ -1391,7 +1616,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const { ids, kept } = projectSessionsToDelete(projectRoot);
     if (ids.length === 0) return;
     setProjectSessionsDeleteError(null);
-    setProjectSessionsDelete({ root: projectRoot, name: getProjectDisplayNames([projectRoot]).get(projectRoot) ?? projectRoot, ids, kept });
+    const customName = resolveCustomProjectName(projectRoot, undefined, sessionUiRef.current.state.projectNames);
+    setProjectSessionsDelete({
+      root: projectRoot,
+      name: customName ?? getProjectDisplayNames([projectRoot]).get(projectRoot) ?? projectRoot,
+      ids,
+      kept,
+    });
   }, [projectSessionsToDelete]);
 
   const performProjectSessionsDelete = useCallback(async () => {
@@ -1513,8 +1744,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     setProjectMenuPos(null);
     setProjectBranchMenu(null);
     setProjectRevealError(null);
+    const currentLabel = resolveCustomProjectName(projectRoot, undefined, sessionUiRef.current.state.projectNames)
+      ?? getProjectDisplayName(projectRoot, [projectRoot]);
     const shown = await showNativeMenu(archived ? [
       { label: t("sidebar.restoreProject"), onSelect: () => restoreProject(projectRoot) },
+      { label: t("sidebar.copyProjectPath"), onSelect: () => void copyProjectPath(projectRoot) },
       { label: revealProjectLabel, onSelect: () => void revealProjectInFileManager(projectRoot) },
     ] : [
       { label: `${t("sidebar.switchBranch")}…`, onSelect: () => void showNativeBranchMenu(projectRoot, at) },
@@ -1522,8 +1756,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       ...(onOpenTerminal
         ? [{ label: t("sidebar.openTerminalHere"), onSelect: () => onOpenTerminal(projectRoot) }]
         : []),
+      { label: t("sidebar.copyProjectPath"), onSelect: () => void copyProjectPath(projectRoot) },
       { label: revealProjectLabel, onSelect: () => void revealProjectInFileManager(projectRoot) },
       { kind: "separator" as const },
+      { label: t("sidebar.renameProject"), onSelect: () => startProjectRename(projectRoot, currentLabel) },
       { label: t(pinnedProjects.has(projectUiIdentity(projectRoot)) ? "sidebar.unpinProject" : "sidebar.pinProject"), onSelect: () => toggleProjectPin(projectRoot) },
       { label: t("sidebar.archiveProject"), onSelect: () => archiveProject(projectRoot) },
       ...(projectSessionsToDelete(projectRoot).ids.length > 0
@@ -1532,10 +1768,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     ], at);
     setProjectMenu((current) => (current?.root === projectRoot ? null : current));
     return shown;
-  }, [archiveProject, onOpenTerminal, pinnedProjects, projectSessionsToDelete, toggleProjectPin, requestProjectSessionsDelete, restoreProject, revealProjectInFileManager, revealProjectLabel, showNativeBranchMenu, showNativeWorktreeMenu, t]);
+  }, [archiveProject, copyProjectPath, onOpenTerminal, pinnedProjects, projectSessionsToDelete, toggleProjectPin, requestProjectSessionsDelete, restoreProject, revealProjectInFileManager, revealProjectLabel, showNativeBranchMenu, showNativeWorktreeMenu, startProjectRename, t]);
 
   /** "…" opens the menu under the button; a right-click opens it at the cursor. */
   const openProjectMenu = useCallback((e: React.MouseEvent<HTMLElement>, projectRoot: string, archived = false) => {
+    if (renamingProjectRoot === projectRoot) return;
     hideProjectPathHint();
     const atCursor = e.type === "contextmenu";
     if (atCursor) e.preventDefault();
@@ -1563,17 +1800,46 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     setProjectBranchMenu(null);
     setProjectMenuView("actions");
     setProjectRevealError(null);
-  }, [closeProjectMenu, hideProjectPathHint, projectMenu, resetWorktreeActions, showNativeProjectMenu]);
+  }, [closeProjectMenu, hideProjectPathHint, projectMenu, renamingProjectRoot, resetWorktreeActions, showNativeProjectMenu]);
+
+  const openProjectMenuFromKeyboard = useCallback((element: HTMLElement, projectRoot: string, archived = false) => {
+    hideProjectPathHint();
+    resetWorktreeActions();
+    const rect = element.getBoundingClientRect();
+    const menuWidth = 168;
+    const anchor = { top: rect.top, bottom: rect.bottom, right: rect.right };
+    const left = Math.max(8, Math.min(anchor.right - menuWidth, window.innerWidth - menuWidth - 8));
+    setProjectMenu({ root: projectRoot, archived });
+    setProjectMenuPos({ top: anchor.bottom + 4, left });
+    setProjectMenuAnchor(anchor);
+    setProjectBranchMenu(null);
+    setProjectMenuView("actions");
+    setProjectRevealError(null);
+  }, [hideProjectPathHint, resetWorktreeActions]);
 
   // Phase A: project tree — groups sessions by project root. Sorting is
   const trimmedSessionQuery = sessionQuery.trim().toLowerCase();
   // Runs of scheduled tasks live under Scheduled, not in the project tree: an
   // hourly task would otherwise bury the sessions the user started themselves.
   const treeSessions = allSessions.filter((session) => session.relation?.kind !== "scheduled");
+  const allProjectNameHint = useMemo(() => {
+    const roots = [...new Set(
+      treeSessions
+        .filter((session) => session.workspaceKind !== "chat" && !isChatCwd(session.cwd))
+        .map((session) => session.projectRoot || session.cwd),
+    )];
+    const names = getProjectDisplayNames(roots);
+    for (const root of roots) {
+      const custom = resolveCustomProjectName(root, undefined, sessionUi.state.projectNames);
+      if (custom) names.set(root, custom);
+    }
+    return names;
+  }, [isChatCwd, sessionUi.state.projectNames, treeSessions]);
   const filteredSessions = trimmedSessionQuery
-    ? treeSessions.filter((session) =>
-        (session.name ?? "").toLowerCase().includes(trimmedSessionQuery)
-        || session.firstMessage.toLowerCase().includes(trimmedSessionQuery))
+    ? treeSessions.filter((session) => {
+      const root = session.projectRoot || session.cwd;
+      return matchesSidebarQuery(session, trimmedSessionQuery, allProjectNameHint.get(root));
+    })
     : treeSessions;
   const chatSessions = filteredSessions
     .filter((session) => session.workspaceKind === "chat" || isChatCwd(session.cwd))
@@ -1594,7 +1860,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const sessionsById = useMemo(() => new Map(allSessions.map((session) => [session.id, session])), [allSessions]);
   const allProjects = groupByProject(projectSessions, {
     runningIds: runningSessionIds,
-    unreadIds: unreadSessionIds,
+    unreadIds: effectiveUnreadSessionIds,
     savedProjects: trimmedSessionQuery ? undefined : Object.fromEntries(
       Object.entries(sessionUi.state.projects).filter(([, { root }]) => !isRemoteProjectRoot(root)),
     ),
@@ -1620,10 +1886,19 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   };
   const projectDrag = useProjectRowDrag(moveProject);
   const activeProjectRoots = activeProjects.map((group) => group.projectRoot);
-  const projectDisplayNames = getProjectDisplayNames(activeProjectRoots);
+  const defaultProjectDisplayNames = getProjectDisplayNames(activeProjectRoots);
+  const projectDisplayNames = new Map(defaultProjectDisplayNames);
+  for (const group of activeProjects) {
+    const custom = resolveCustomProjectName(group.projectRoot, orderKey(group), sessionUi.state.projectNames);
+    if (custom) projectDisplayNames.set(group.projectRoot, custom);
+  }
   // A search looks inside the archive too, and unfolds it to show the matches.
   const archivedProjects = allProjects.filter((group) => archivedProjectRoots.has(group.projectRoot));
   const archivedDisplayNames = getProjectDisplayNames(archivedProjects.map((group) => group.projectRoot));
+  for (const group of archivedProjects) {
+    const custom = resolveCustomProjectName(group.projectRoot, orderKey(group), sessionUi.state.projectNames);
+    if (custom) archivedDisplayNames.set(group.projectRoot, custom);
+  }
   const archiveShown = archiveExpanded || Boolean(trimmedSessionQuery);
   const canCollapseAllProjects = activeProjects.some((group) => !collapsedProjects.has(group.projectRoot));
   const canExpandAllProjects = activeProjects.some((group) => collapsedProjects.has(group.projectRoot));
@@ -1661,13 +1936,99 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       visibleChatFamilies = [...visibleChatFamilies.slice(0, -1), selectedFamily];
     }
   }
+  if (!trimmedSessionQuery && effectiveUnreadSessionIds.size > 0) {
+    const extraUnreadChats = chatFamilies.filter((family) => (
+      !visibleChatFamilies.includes(family)
+      && [family.root, ...family.subagents].some((session) => effectiveUnreadSessionIds.has(session.id))
+    ));
+    if (extraUnreadChats.length > 0) {
+      visibleChatFamilies = [...visibleChatFamilies, ...extraUnreadChats];
+    }
+  }
   const hiddenChatFamilyCount = chatFamilies.length - visibleChatFamilies.length;
   const chatRunningCount = chatFamilies.filter((family) => (
     [family.root, ...family.subagents].some((session) => runningSessionIds.has(session.id))
   )).length;
+  const chatUnreadIds = chatFamilies
+    .flatMap((family) => [family.root, ...family.subagents])
+    .filter((session) => effectiveUnreadSessionIds.has(session.id))
+    .map((session) => session.id);
   const chatUnreadCount = chatFamilies.filter((family) => (
-    [family.root, ...family.subagents].some((session) => unreadSessionIds.has(session.id))
+    [family.root, ...family.subagents].some((session) => effectiveUnreadSessionIds.has(session.id))
   )).length;
+  const projectUnreadIds = activeProjects
+    .flatMap((group) => [...group.unreadIds])
+    .filter((id) => !archivedSessions.has(id));
+  const allUnreadSessionIds = useMemo(() => (
+    treeSessions
+      .filter((session) => effectiveUnreadSessionIds.has(session.id) && !archivedSessions.has(session.id))
+      .map((session) => session.id)
+  ), [archivedSessions, effectiveUnreadSessionIds, treeSessions]);
+  const activeRunningTreeCount = useMemo(() => (
+    treeSessions.filter((session) => runningSessionIds.has(session.id)).length
+  ), [runningSessionIds, treeSessions]);
+
+  // Flat chronological triage list shown when the Unread or Running quick-filter is active.
+  const statusFilterFamilies = useMemo(() => {
+    if (statusFilter === "all" || trimmedSessionQuery) return [];
+    const families = listSessionFamilies(treeSessions).filter((family) => !archivedSessions.has(family.root.id));
+    const matches = statusFilter === "unread"
+      ? (family: (typeof families)[number]) => [family.root, ...family.subagents].some((s) => effectiveUnreadSessionIds.has(s.id))
+      : (family: (typeof families)[number]) => [family.root, ...family.subagents].some((s) => runningSessionIds.has(s.id));
+    return families
+      .filter(matches)
+      .sort((a, b) => b.latestModified.localeCompare(a.latestModified));
+  }, [archivedSessions, effectiveUnreadSessionIds, runningSessionIds, statusFilter, treeSessions, trimmedSessionQuery]);
+
+  // Imperative actions for AppShell (locate active session, toggle unread).
+  useImperativeHandle(sidebarActionsRef, () => ({
+    revealSession: (sessionId: string) => {
+      const target = allSessions.find((session) => session.id === sessionId);
+      if (!target) return;
+      setStatusFilter("all");
+      setSessionQuery("");
+      setContentSearch(false);
+      const isChat = target.workspaceKind === "chat" || isChatCwd(target.cwd);
+      if (isChat) {
+        writeChatsCollapsed(false);
+        if (archivedChats.has(target.id)) setShowArchivedChats(true);
+      } else {
+        writeProjectsSectionCollapsed(false);
+        const root = target.projectRoot || target.cwd;
+        if (archivedProjectRoots.has(root)) {
+          setArchiveExpanded(true);
+          setExpandedArchivedProjects((prev) => prev.has(root) ? prev : new Set([...prev, root]));
+        } else {
+          setCollapsedProjects((prev) => {
+            if (!prev.has(root)) return prev;
+            const next = new Set(prev);
+            next.delete(root);
+            return next;
+          });
+        }
+        if (archivedSessions.has(target.id)) {
+          setProjectsShowingArchived((prev) => prev.has(root) ? prev : new Set([...prev, root]));
+        }
+      }
+      if (locatedTimerRef.current) clearTimeout(locatedTimerRef.current);
+      setLocatedSessionId(sessionId);
+      locatedTimerRef.current = setTimeout(() => {
+        setLocatedSessionId((current) => current === sessionId ? null : current);
+        locatedTimerRef.current = null;
+      }, 1100);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const container = listScrollRef.current;
+          if (!container) return;
+          const row = Array.from(container.querySelectorAll<HTMLElement>("[data-session-id]"))
+            .find((el) => el.dataset.sessionId === sessionId);
+          row?.scrollIntoView({ block: "center", behavior: motionScrollBehavior() });
+        });
+      });
+    },
+    toggleSessionUnread,
+  }), [allSessions, archivedChats, archivedProjectRoots, archivedSessions, isChatCwd, toggleSessionUnread]);
+
   const setChatsFolded = (folded: boolean) => {
     writeChatsCollapsed(folded);
     if (folded) setChatSessionPages(0);
@@ -1683,10 +2044,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         node={node}
         familySessions={[family.root, ...family.subagents]}
         selectedSessionId={selectedSessionId}
+        locatedSessionId={locatedSessionId}
         runningSessionIds={runningSessionIds}
-        unreadSessionIds={unreadSessionIds}
+        unreadSessionIds={effectiveUnreadSessionIds}
         onSelectSession={handleSelectSessionFromList}
         onRenamed={loadSessions}
+        onToggleUnread={toggleSessionUnread}
+        onAutoName={onAutoNameSession}
+        autoNamingSessionIds={autoNamingSessionIds}
         onContinueInProject={setContinueChat}
         chatActions={{
           pinned: pinnedChats.has(id),
@@ -1709,6 +2074,19 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     onTogglePin: () => toggleSessionPin(id),
   });
 
+  const archivedSearchSessionIds = useMemo(() => {
+    const ids = new Set<string>(archivedSessions);
+    for (const family of listSessionFamilies(allSessions)) {
+      const root = family.root;
+      const rootArchived = archivedSessions.has(root.id)
+        || (root.workspaceKind !== "chat" && !isChatCwd(root.cwd) && archivedProjectRoots.has(root.projectRoot || root.cwd));
+      if (!rootArchived) continue;
+      ids.add(root.id);
+      for (const sub of family.subagents) ids.add(sub.id);
+    }
+    return ids;
+  }, [allSessions, archivedProjectRoots, archivedSessions, isChatCwd]);
+
   const renderProjectGroup = (group: ReturnType<typeof groupByProject>[number], archived = false) => {
     // Archived projects open folded and unfold only for this visit.
     const isCollapsed = !trimmedSessionQuery && (archived
@@ -1730,8 +2108,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const showingArchived = projectsShowingArchived.has(group.projectRoot);
     const showingAllSessions = projectsShowingAllSessions.has(group.projectRoot);
     const containsSelection = (node: SessionTreeNode) => selectedSessionId !== null && treeContainsSession(node, selectedSessionId);
-    // Keep the current family visible without displacing any of the first five roots.
-    const previewTree = groupTree.filter((node, index) => index < MAX_VISIBLE_PROJECT_SESSIONS || containsSelection(node));
+    const containsUnread = (node: SessionTreeNode): boolean => effectiveUnreadSessionIds.has(node.session.id)
+      || node.children.some(containsUnread);
+    // Keep the current family and any unread families visible without displacing the first five roots.
+    const previewTree = groupTree.filter((node, index) => (
+      index < MAX_VISIBLE_PROJECT_SESSIONS || containsSelection(node) || containsUnread(node)
+    ));
     const visibleGroupTree = trimmedSessionQuery || showingAllSessions ? groupTree : previewTree;
     const hiddenSessionCount = groupTree.length - previewTree.length;
     const branchSubtitle = isActive && currentWt?.branch
@@ -1767,13 +2149,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
     const isMenuOpen = projectMenu?.root === group.projectRoot;
     const displayName = (archived ? archivedDisplayNames : projectDisplayNames).get(group.projectRoot) ?? group.displayName;
+    const defaultProjectName = defaultProjectDisplayNames.get(group.projectRoot) ?? group.displayName;
+    const projectKeyForRename = orderKey(group);
+    const isRenamingProject = !archived && renamingProjectRoot === group.projectRoot;
     const rowTitle = branchSubtitle ? `${group.projectRoot} · ${branchSubtitle}` : group.projectRoot;
 
     return (
       <div key={group.projectRoot} className={`sidebar-project-tree-group${isCollapsed ? " is-collapsed" : ""}${isActive ? " is-active" : ""}${archived ? " is-archived" : ""}`}>
         <div
-          className={`sidebar-project-tree-row${isMenuOpen ? " is-menu-open" : ""}`}
-          {...(!archived && !trimmedSessionQuery ? projectDrag(group.projectRoot, pinnedProjects.has(projectUiIdentity(group.projectRoot))) : undefined)}
+          className={`sidebar-project-tree-row${isMenuOpen ? " is-menu-open" : ""}${isRenamingProject ? " is-renaming" : ""}`}
+          {...(!archived && !trimmedSessionQuery && !isRenamingProject ? projectDrag(group.projectRoot, pinnedProjects.has(projectUiIdentity(group.projectRoot))) : undefined)}
           onContextMenuCapture={(event) => {
             if (!event.currentTarget.dataset.projectDragging) return;
             event.preventDefault();
@@ -1781,53 +2166,86 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           }}
           onContextMenu={(e) => openProjectMenu(e, group.projectRoot, archived)}
         >
-          <button
-            type="button"
-            className="sidebar-project-tree-row-main"
-            data-sidebar-tree-row
-            tabIndex={0}
-            role="treeitem"
-            aria-selected={isActive}
-            onClick={toggleCollapse}
-            aria-expanded={!isCollapsed}
-            aria-label={`${displayName} · ${rowTitle}`}
-            onMouseEnter={(e) => scheduleProjectPathHint(e.currentTarget, group.projectRoot)}
-            onMouseLeave={hideProjectPathHint}
-            onClickCapture={hideProjectPathHint}
-            onKeyDown={(e) => handleSidebarTreeKeyDown(e, {
-              activate: toggleCollapse,
-              expand: () => {
-                if (isCollapsed) toggleCollapse();
-              },
-              collapse: () => {
-                if (!isCollapsed) toggleCollapse();
-              },
-            })}
-          >
-            <span className="sidebar-project-tree-folder" aria-hidden="true">
-              <AtelierIcon kind="folder" size={16} open={!isCollapsed} active={isActive} />
-            </span>
-            <span className="sidebar-project-tree-name">
-              {displayName}
-            </span>
-            {isCollapsed && (
-              <span className="sidebar-project-tree-meta">
-                {runningCount > 0 && (
-                  <span className="sidebar-project-tree-chip is-running" title={t("sidebar.runningCount", { count: runningCount })}>
-                    {runningCount}
-                  </span>
-                )}
-                {unreadCount > 0 && (
-                  <span className="sidebar-project-tree-chip is-unread" title={t("sidebar.unreadCount", { count: unreadCount })}>
-                    {unreadCount}
-                  </span>
-                )}
+          {isRenamingProject ? (
+            <div className="sidebar-project-tree-row-main sidebar-project-rename-row">
+              <span className="sidebar-project-tree-folder" aria-hidden="true">
+                <AtelierIcon kind="folder" size={16} open={!isCollapsed} active={isActive} />
               </span>
-            )}
-          </button>
+              <input
+                ref={projectRenameInputRef}
+                type="text"
+                className="sidebar-project-rename-input"
+                value={projectRenameValue}
+                maxLength={MAX_PROJECT_NAME_LENGTH}
+                placeholder={t("sidebar.renameProjectPlaceholder", { name: defaultProjectName })}
+                aria-label={t("sidebar.renameProject")}
+                onChange={(e) => setProjectRenameValue(e.target.value)}
+                onBlur={() => commitProjectRename(group.projectRoot, projectKeyForRename, defaultProjectName)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitProjectRename(group.projectRoot, projectKeyForRename, defaultProjectName);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRenamingProjectRoot(null);
+                  }
+                }}
+                autoFocus
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="sidebar-project-tree-row-main"
+              data-sidebar-tree-row
+              tabIndex={0}
+              role="treeitem"
+              aria-selected={isActive}
+              onClick={toggleCollapse}
+              aria-expanded={!isCollapsed}
+              aria-label={`${displayName} · ${rowTitle}`}
+              onMouseEnter={(e) => scheduleProjectPathHint(e.currentTarget, group.projectRoot)}
+              onMouseLeave={hideProjectPathHint}
+              onClickCapture={hideProjectPathHint}
+              onKeyDown={(e) => handleSidebarTreeKeyDown(e, {
+                activate: toggleCollapse,
+                expand: () => {
+                  if (isCollapsed) toggleCollapse();
+                },
+                collapse: () => {
+                  if (!isCollapsed) toggleCollapse();
+                },
+                rename: !archived ? () => startProjectRename(group.projectRoot, displayName) : undefined,
+                openMenu: () => openProjectMenuFromKeyboard(e.currentTarget, group.projectRoot, archived),
+              })}
+            >
+              <span className="sidebar-project-tree-folder" aria-hidden="true">
+                <AtelierIcon kind="folder" size={16} open={!isCollapsed} active={isActive} />
+              </span>
+              <span className="sidebar-project-tree-name">
+                {displayName}
+              </span>
+              {isCollapsed && (
+                <span className="sidebar-project-tree-meta">
+                  {runningCount > 0 && (
+                    <span className="sidebar-project-tree-chip is-running" title={t("sidebar.runningCount", { count: runningCount })}>
+                      {runningCount}
+                    </span>
+                  )}
+                  {unreadCount > 0 && (
+                    <span className="sidebar-project-tree-chip is-unread" title={t("sidebar.unreadCount", { count: unreadCount })}>
+                      {unreadCount}
+                    </span>
+                  )}
+                </span>
+              )}
+            </button>
+          )}
           {/* Hover-only overlay at the row's trailing edge: it covers the tail of a
               long name instead of reserving width the rest of the time. */}
-          <div className="sidebar-project-tree-row-actions" data-no-drag>
+          {!isRenamingProject && <div className="sidebar-project-tree-row-actions" data-no-drag>
             {/* No new session in an archived project until it is restored. */}
             {!archived && (
             <button
@@ -1851,7 +2269,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             >
               <AtelierIcon kind="more" size={14} />
             </button>
-          </div>
+          </div>}
         </div>
         {!isCollapsed && (
           <div className="sidebar-project-tree-children">
@@ -1867,10 +2285,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 familySessions={nodeFamily ? [nodeFamily.root, ...nodeFamily.subagents] : undefined}
                 showMatchingDescendants={Boolean(trimmedSessionQuery)}
                 selectedSessionId={selectedSessionId}
+                locatedSessionId={locatedSessionId}
                 runningSessionIds={runningSessionIds}
-                unreadSessionIds={unreadSessionIds}
+                unreadSessionIds={effectiveUnreadSessionIds}
                 onSelectSession={handleSelectSessionFromList}
                 onRenamed={loadSessions}
+                onToggleUnread={toggleSessionUnread}
+                onAutoName={onAutoNameSession}
+                autoNamingSessionIds={autoNamingSessionIds}
                 archiveActions={sessionArchiveActions(node.session.id)}
                 onFork={forkSession}
                 onSessionDeleted={(id) => {
@@ -1924,10 +2346,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                       node={node}
                       familySessions={nodeFamily ? [nodeFamily.root, ...nodeFamily.subagents] : undefined}
                       selectedSessionId={selectedSessionId}
+                      locatedSessionId={locatedSessionId}
                       runningSessionIds={runningSessionIds}
-                      unreadSessionIds={unreadSessionIds}
+                      unreadSessionIds={effectiveUnreadSessionIds}
                       onSelectSession={handleSelectSessionFromList}
                       onRenamed={loadSessions}
+                      onToggleUnread={toggleSessionUnread}
+                      onAutoName={onAutoNameSession}
+                      autoNamingSessionIds={autoNamingSessionIds}
                       archiveActions={sessionArchiveActions(node.session.id)}
                       onFork={forkSession}
                       onSessionDeleted={(id) => {
@@ -1965,10 +2391,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             archiveActions={sessionArchiveActions(family.root.id)}
             onFork={forkSession}
             selectedSessionId={selectedSessionId}
+            locatedSessionId={locatedSessionId}
             runningSessionIds={runningSessionIds}
-            unreadSessionIds={unreadSessionIds}
+            unreadSessionIds={effectiveUnreadSessionIds}
             onSelectSession={handleSelectSessionFromList}
             onRenamed={loadSessions}
+            onToggleUnread={toggleSessionUnread}
+            onAutoName={onAutoNameSession}
+            autoNamingSessionIds={autoNamingSessionIds}
             onSessionDeleted={(id) => {
               onSessionDeleted?.(id);
               loadSessions();
@@ -2043,6 +2473,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         disabled: !chatsCollapsed,
         onSelect: () => setChatsFolded(false),
       },
+      ...(chatUnreadIds.length > 0 ? [
+        { kind: "separator" as const },
+        {
+          label: t("sidebar.markAllRead"),
+          onSelect: () => markAllSessionsRead(chatUnreadIds),
+        },
+      ] : []),
     ];
     setChatsMenuOpen(true);
     setChatsMenuPos(null);
@@ -2102,6 +2539,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         disabled: controlsDisabled || !canExpandAllProjects,
         onSelect: expandAllProjects,
       },
+      ...(projectUnreadIds.length > 0 ? [
+        { kind: "separator" as const },
+        {
+          label: t("sidebar.markAllRead"),
+          onSelect: () => markAllSessionsRead(projectUnreadIds),
+        },
+      ] : []),
     ];
     setProjectViewMenuOpen(true);
     setProjectViewMenuPos(null);
@@ -2115,7 +2559,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   };
 
   return (
-    <div className="session-sidebar" style={{ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0, height: "100%", overflow: "hidden" }}>
+    <div ref={sidebarRootRef} className="session-sidebar" style={{ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0, height: "100%", overflow: "hidden" }}>
       {/* Header */}
       <div
         className={`session-sidebar-header${desktopPlatform === "macos" ? " session-sidebar-header--mac-inset" : ""}`}
@@ -2130,11 +2574,22 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           <div className="sidebar-search-wrap" data-no-drag data-tauri-drag-region={desktopPlatform ? "false" : undefined}>
             <AtelierIcon kind="search" size={12} className="sidebar-search-icon" />
             <input
+              ref={searchInputRef}
               type="search"
               className="sidebar-search-input"
               value={sessionQuery}
               onChange={(e) => setSessionQuery(e.target.value)}
               onKeyDown={(e) => {
+                if (e.key === "ArrowDown" && !isImeComposing(e)) {
+                  const target = contentSearch
+                    ? sidebarRootRef.current?.querySelector<HTMLElement>("button[data-session-search-result]")
+                    : listScrollRef.current?.querySelector<HTMLElement>("[data-sidebar-tree-row]");
+                  if (target) {
+                    e.preventDefault();
+                    target.focus();
+                  }
+                  return;
+                }
                 if (e.key === "Enter") {
                   // Committing an IME candidate must not fire the search.
                   if (isImeComposing(e) || !sessionQuery.trim()) return;
@@ -2148,6 +2603,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   e.stopPropagation();
                   if (contentSearch) setContentSearch(false);
                   else if (sessionQuery) setSessionQuery("");
+                  else if (statusFilter !== "all") setStatusFilter("all");
                   else e.currentTarget.blur();
                 }
               }}
@@ -2206,8 +2662,65 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         open={contentSearch}
         query={sessionQuery}
         selectedSessionId={selectedSessionId}
+        archivedSessionIds={archivedSearchSessionIds}
+        unreadSessionIds={effectiveUnreadSessionIds}
+        onReturnToSearch={() => searchInputRef.current?.focus()}
         onSelectSession={handleSelectSessionFromList}
       >
+      <>
+      {!trimmedSessionQuery && (statusFilter !== "all" || allUnreadSessionIds.length > 0 || activeRunningTreeCount > 0) && (
+        <div className="sidebar-status-bar" role="toolbar" aria-label={t("sidebar.filterSessions")}>
+          <div className="sidebar-status-pills" role="group" aria-label={t("sidebar.filterSessions")}>
+            <button
+              type="button"
+              className={`sidebar-status-pill${statusFilter === "all" ? " is-active" : ""}`}
+              aria-pressed={statusFilter === "all"}
+              onClick={() => setStatusFilter("all")}
+            >
+              {t("sidebar.filterAll")}
+            </button>
+            {(allUnreadSessionIds.length > 0 || statusFilter === "unread") && (
+              <button
+                type="button"
+                className={`sidebar-status-pill is-unread${statusFilter === "unread" ? " is-active" : ""}`}
+                aria-pressed={statusFilter === "unread"}
+                onClick={() => setStatusFilter((current) => current === "unread" ? "all" : "unread")}
+              >
+                <span className="sidebar-status-dot is-unread" aria-hidden="true" />
+                <span>{t("sidebar.filterUnread")}</span>
+                {allUnreadSessionIds.length > 0 && (
+                  <span className="sidebar-status-count">{allUnreadSessionIds.length}</span>
+                )}
+              </button>
+            )}
+            {(activeRunningTreeCount > 0 || statusFilter === "running") && (
+              <button
+                type="button"
+                className={`sidebar-status-pill is-running${statusFilter === "running" ? " is-active" : ""}`}
+                aria-pressed={statusFilter === "running"}
+                onClick={() => setStatusFilter((current) => current === "running" ? "all" : "running")}
+              >
+                <AtelierIcon kind="spinner" size={11} className="session-running-spinner" aria-hidden="true" />
+                <span>{t("sidebar.filterRunning")}</span>
+                {activeRunningTreeCount > 0 && (
+                  <span className="sidebar-status-count">{activeRunningTreeCount}</span>
+                )}
+              </button>
+            )}
+          </div>
+          {allUnreadSessionIds.length > 0 && (
+            <button
+              type="button"
+              className="sidebar-status-mark-read"
+              onClick={() => markAllSessionsRead(allUnreadSessionIds)}
+              title={t("sidebar.markAllRead")}
+              aria-label={t("sidebar.markAllRead")}
+            >
+              <AtelierIcon kind="check" size={12} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
       <div
         ref={listScrollRef}
         className="sidebar-project-tree"
@@ -2215,6 +2728,69 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         aria-label={`${t("sidebar.chats")} / ${t("sidebar.projects")}`}
         onScroll={handleListScroll}
       >
+        {statusFilter !== "all" && !trimmedSessionQuery ? (
+          <div className="sidebar-status-triage-list">
+            {statusFilterFamilies.length === 0 ? (
+              <div className="sidebar-filter-empty">
+                <span className="sidebar-empty-text">
+                  {statusFilter === "unread" ? t("sidebar.noUnreadSessions") : t("sidebar.noRunningSessions")}
+                </span>
+                <button
+                  type="button"
+                  className="sidebar-filter-reset"
+                  onClick={() => setStatusFilter("all")}
+                >
+                  {t("sidebar.showAllSessions")}
+                </button>
+              </div>
+            ) : (
+              statusFilterFamilies.map((family) => {
+                const [node] = buildSessionTree([family.root, ...family.subagents]);
+                if (!node) return null;
+                const isChat = family.root.workspaceKind === "chat" || isChatCwd(family.root.cwd);
+                const rootId = family.root.id;
+                const projectRoot = family.root.projectRoot || family.root.cwd;
+                const subtitle = isChat
+                  ? t("sidebar.chats")
+                  : (projectDisplayNames.get(projectRoot)
+                    ?? archivedDisplayNames.get(projectRoot)
+                    ?? getProjectDisplayName(projectRoot, activeProjectRoots));
+                return (
+                  <SessionFamilyItem
+                    key={rootId}
+                    sessionsById={sessionsById}
+                    node={node}
+                    familySessions={[family.root, ...family.subagents]}
+                    subtitle={subtitle}
+                    selectedSessionId={selectedSessionId}
+                    locatedSessionId={locatedSessionId}
+                    runningSessionIds={runningSessionIds}
+                    unreadSessionIds={effectiveUnreadSessionIds}
+                    onSelectSession={handleSelectSessionFromList}
+                    onRenamed={loadSessions}
+                    onToggleUnread={toggleSessionUnread}
+                    onAutoName={onAutoNameSession}
+                    autoNamingSessionIds={autoNamingSessionIds}
+                    onContinueInProject={isChat ? setContinueChat : undefined}
+                    chatActions={isChat ? {
+                      pinned: pinnedChats.has(rootId),
+                      archived: archivedChats.has(rootId),
+                      onTogglePin: () => toggleSessionPin(rootId),
+                      onToggleArchive: () => toggleSessionArchive(rootId),
+                    } : undefined}
+                    archiveActions={isChat ? undefined : sessionArchiveActions(rootId)}
+                    onFork={isChat ? undefined : (session) => { void forkSession(session); }}
+                    onSessionDeleted={(deletedId) => {
+                      onSessionDeleted?.(deletedId);
+                      loadSessions();
+                    }}
+                  />
+                );
+              })
+            )}
+          </div>
+        ) : (
+        <>
         <div className={`sidebar-project-tree-header sidebar-chats-header${chatsMenuOpen ? " is-menu-open" : ""}`}>
           <button
             type="button"
@@ -2408,7 +2984,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             {archivedProjects.map((group) => renderProjectGroup(group, true))}
           </ArchivedProjectsSection>
         )}
+        </>
+        )}
       </div>
+      </>
       </SessionSearch>
       {chatsMenuOpen && chatsMenuPos && (
         <ChatsSectionMenu
@@ -2417,6 +2996,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           onClose={closeChatsMenu}
           canCollapse={!chatsCollapsed}
           canExpand={chatsCollapsed}
+          unreadCount={chatUnreadIds.length}
+          onMarkAllRead={() => {
+            markAllSessionsRead(chatUnreadIds);
+            closeChatsMenu();
+          }}
           onCollapse={() => {
             setChatsFolded(true);
             closeChatsMenu();
@@ -2436,6 +3020,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           canCollapseAll={canCollapseAllProjects}
           canExpandAll={canExpandAllProjects}
           controlsDisabled={projectViewMode !== "grouped"}
+          unreadCount={projectUnreadIds.length}
+          onMarkAllRead={() => {
+            markAllSessionsRead(projectUnreadIds);
+            closeProjectViewMenu();
+          }}
           onModeChange={changeProjectViewMode}
           onCollapseAll={collapseAllProjects}
           onExpandAll={expandAllProjects}
@@ -2505,10 +3094,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             closeProjectMenu();
             onOpenTerminal(cwd);
           } : undefined}
+          onCopyPath={() => void copyProjectPath(projectMenu.root)}
           onReveal={() => void revealProjectInFileManager(projectMenu.root)}
           archived={projectMenu.archived === true}
           onArchive={() => archiveProject(projectMenu.root)}
           onRestore={() => restoreProject(projectMenu.root)}
+          onRenameProject={!projectMenu.archived && !projectMenu.composer ? () => {
+            const root = projectMenu.root;
+            const currentLabel = projectDisplayNames.get(root)
+              ?? resolveCustomProjectName(root, undefined, sessionUiRef.current.state.projectNames)
+              ?? getProjectDisplayName(root, activeProjectRoots);
+            startProjectRename(root, currentLabel);
+          } : undefined}
           pinned={pinnedProjects.has(projectUiIdentity(projectMenu.root))}
           onTogglePin={() => {
             const root = projectMenu.root;
@@ -2574,10 +3171,14 @@ function SessionFamilyItem({
   node,
   depth = 0,
   selectedSessionId,
+  locatedSessionId,
   runningSessionIds,
   unreadSessionIds,
   onSelectSession,
   onRenamed,
+  onToggleUnread,
+  onAutoName,
+  autoNamingSessionIds,
   onSessionDeleted,
   onContinueInProject,
   chatActions,
@@ -2599,10 +3200,14 @@ function SessionFamilyItem({
   sideFamily?: SessionInfo[];
   depth?: number;
   selectedSessionId: string | null;
+  locatedSessionId?: string | null;
   runningSessionIds: Set<string>;
   unreadSessionIds: Set<string>;
   onSelectSession: (s: SessionInfo) => void;
   onRenamed?: () => void;
+  onToggleUnread?: (id: string) => void;
+  onAutoName?: (id: string) => void;
+  autoNamingSessionIds?: ReadonlySet<string>;
   onSessionDeleted?: (id: string) => void;
   /** Chats only: copy the conversation into a project. */
   onContinueInProject?: (session: SessionInfo) => void;
@@ -2636,6 +3241,7 @@ function SessionFamilyItem({
     ? node.session.relation.originSessionId ?? node.session.parentSessionId
     : undefined;
   const forkOrigin = forkOriginId ? sessionsById?.get(forkOriginId) : undefined;
+  const isSubagent = node.session.relation?.kind === "subagent";
 
   return (
     <div
@@ -2647,16 +3253,20 @@ function SessionFamilyItem({
       <div style={{ position: "relative" }}>
         <SessionItem
           session={node.session}
-          isSubagentChild={Boolean(node.session.relation?.kind === "subagent")}
+          isSubagentChild={Boolean(isSubagent)}
           isSelected={familySessions
             ? familySessions.some((session) => session.id === selectedSessionId)
             : node.session.id === selectedSessionId}
+          isLocated={locatedSessionId === node.session.id}
           isRunning={familySessions
             ? familySessions.some((session) => runningSessionIds.has(session.id))
             : runningSessionIds.has(node.session.id)}
           isUnread={unreadSessionIds.has(node.session.id)}
           onClick={() => onSelectSession(node.session)}
           onRenamed={onRenamed}
+          onToggleUnread={isSubagent ? undefined : onToggleUnread}
+          onAutoName={depth === 0 && !isCloudWorkspaceHint(node.session.cwd) ? onAutoName : undefined}
+          isAutoNaming={autoNamingSessionIds?.has(node.session.id) === true}
           onDeleted={(id) => onSessionDeleted?.(id)}
           onContinueInProject={depth === 0 ? onContinueInProject : undefined}
           chatActions={depth === 0 ? chatActions : undefined}
@@ -2680,10 +3290,14 @@ function SessionFamilyItem({
               node={child}
               depth={depth + 1}
               selectedSessionId={selectedSessionId}
+              locatedSessionId={locatedSessionId}
               runningSessionIds={runningSessionIds}
               unreadSessionIds={unreadSessionIds}
               onSelectSession={onSelectSession}
               onRenamed={onRenamed}
+              onToggleUnread={onToggleUnread}
+              onAutoName={onAutoName}
+              autoNamingSessionIds={autoNamingSessionIds}
               onSessionDeleted={onSessionDeleted}
               sideFamily={sideFamily ?? familySessions}
               showMatchingDescendants={showMatchingDescendants}
@@ -2793,10 +3407,14 @@ interface ChatRowActions extends SessionArchiveActions {
 function SessionItem({
   session,
   isSelected,
+  isLocated = false,
   isRunning,
   isUnread,
   onClick,
   onRenamed,
+  onToggleUnread,
+  onAutoName,
+  isAutoNaming = false,
   onDeleted,
   onContinueInProject,
   chatActions,
@@ -2814,10 +3432,14 @@ function SessionItem({
 }: {
   session: SessionInfo;
   isSelected: boolean;
+  isLocated?: boolean;
   isRunning?: boolean;
   isUnread?: boolean;
   onClick: () => void;
   onRenamed?: () => void;
+  onToggleUnread?: (id: string) => void;
+  onAutoName?: (id: string) => void;
+  isAutoNaming?: boolean;
   onDeleted?: (id: string) => void;
   onContinueInProject?: (session: SessionInfo) => void;
   chatActions?: ChatRowActions;
@@ -2865,7 +3487,10 @@ function SessionItem({
   // immediate setTimeout can fire before the input exists).
   useEffect(() => {
     if (renaming) {
-      const id = requestAnimationFrame(() => inputRef.current?.select());
+      const id = requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
       return () => cancelAnimationFrame(id);
     }
   }, [renaming]);
@@ -2906,6 +3531,16 @@ function SessionItem({
   const reportActionError = useCallback((message: string) => {
     appNotify.error({ message });
   }, []);
+
+  const copySessionId = useCallback(async () => {
+    setMenuOpen(false);
+    try {
+      await copyText(session.id);
+      appNotify.success({ message: t("sidebar.sessionIdCopied", { id: shortSessionId(session.id) }) });
+    } catch (error) {
+      reportActionError(t("sidebar.copyFailed", { error: error instanceof Error ? error.message : String(error) }));
+    }
+  }, [reportActionError, session.id, t]);
 
   const commitRename = useCallback(async () => {
     const name = renameValue.trim();
@@ -2961,9 +3596,17 @@ function SessionItem({
     () => (archive?.onTogglePin ? { pinned: archive.pinned === true, onTogglePin: archive.onTogglePin } : undefined),
     [archive],
   );
+  const canAutoName = Boolean(onAutoName && !cloud && !isSubagentChild);
+  const autoNameDisabled = session.messageCount === 0 || isAutoNaming;
+  const canToggleUnread = Boolean(onToggleUnread && !isSubagentChild);
+
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false);
+  }, []);
+  useMenuNavigation(menuOpen && Boolean(menuPos), menuRef, closeMenu);
 
   // "…" menu: fixed-position portal so the sidebar's overflow/backdrop-filter can't clip it
-  const MENU_WIDTH = 190;
+  const MENU_WIDTH = 204;
   // Desktop shell: the same actions as the DOM menu below, as a native popup.
   // `menuOpen` stays true while it is up so the trailing "…" button does not
   // swap back to the timestamp; `menuPos` stays null, so no DOM menu renders.
@@ -2972,6 +3615,13 @@ function SessionItem({
     setMenuOpen(true);
     const shown = await showNativeMenu([
       { label: t("sidebar.rename"), onSelect: startRename },
+      ...(canAutoName
+        ? [{ label: isAutoNaming ? t("title.generating") : t("title.generate"), disabled: autoNameDisabled, onSelect: () => onAutoName?.(session.id) }]
+        : []),
+      { label: t("sidebar.copySessionId"), onSelect: () => void copySessionId() },
+      ...(canToggleUnread
+        ? [{ label: t(isUnread ? "sidebar.markRead" : "sidebar.markUnread"), onSelect: () => onToggleUnread?.(session.id) }]
+        : []),
       ...(onFork ? [{ label: t("sidebar.fork"), onSelect: () => onFork(session) }] : []),
       ...(pin
         ? [{ label: t(pin.pinned ? "sidebar.unpinChat" : "sidebar.pinChat"), onSelect: pin.onTogglePin }]
@@ -2992,31 +3642,52 @@ function SessionItem({
         ? [{ label: t("sidebar.compactionCount", { count: session.compactionCount ?? 0 }), disabled: true }]
         : []),
       ...(session.worktreeBranch ? [{ label: session.worktreeBranch, disabled: true }] : []),
+      { label: `ID: ${shortSessionId(session.id)}`, disabled: true },
     ], at);
     setMenuOpen(false);
     return shown;
-  }, [archive, beginDeleteConfirmation, onContinueInProject, onFork, pin, session, locale, startRename, t]);
+  }, [archive, autoNameDisabled, beginDeleteConfirmation, canAutoName, canToggleUnread, copySessionId, isAutoNaming, isUnread, locale, onAutoName, onContinueInProject, onFork, onToggleUnread, pin, session, startRename, t]);
+
+  const openDomMenuAtAnchor = useCallback((anchor: MenuAnchor) => {
+    const left = Math.max(8, Math.min(anchor.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
+    setMenuPos({ top: anchor.bottom + 4, left });
+    // The menu measures itself and flips above the row when the space below
+    // is too small, so the delete entry stays reachable.
+    setMenuAnchor(anchor);
+    setMenuOpen(true);
+  }, []);
+
+  const openMenuAtPoint = useCallback((clientX: number, clientY: number) => {
+    if (!finished && canUseNativeMenu()) {
+      void showNativeSessionMenu({ x: clientX, y: clientY }).then((shown) => {
+        if (!shown) openDomMenuAtAnchor({ top: clientY, bottom: clientY, right: clientX + MENU_WIDTH });
+      });
+      return;
+    }
+    openDomMenuAtAnchor({ top: clientY, bottom: clientY, right: clientX + MENU_WIDTH });
+  }, [finished, openDomMenuAtAnchor, showNativeSessionMenu]);
+
+  const openMenuFromKeyboard = useCallback(() => {
+    if (session.transient || workerRow) return;
+    const target = menuButtonRef.current ?? rowRef.current;
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    openDomMenuAtAnchor({ top: rect.top, bottom: rect.bottom, right: rect.right });
+  }, [openDomMenuAtAnchor, session.transient, workerRow]);
 
   const toggleMenu = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     if (menuOpen) { setMenuOpen(false); return; }
     const rect = e.currentTarget.getBoundingClientRect();
-    const openDomMenu = () => {
-      const left = Math.max(8, Math.min(rect.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
-      setMenuPos({ top: rect.bottom + 4, left });
-      // The menu measures itself and flips above the row when the space below
-      // is too small, so the delete entry stays reachable.
-      setMenuAnchor({ top: rect.top, bottom: rect.bottom, right: rect.right });
-      setMenuOpen(true);
-    };
+    const anchor = { top: rect.top, bottom: rect.bottom, right: rect.right };
     if (!finished && canUseNativeMenu()) {
       void showNativeSessionMenu(menuPointBelow(e.currentTarget)).then((shown) => {
-        if (!shown) openDomMenu();
+        if (!shown) openDomMenuAtAnchor(anchor);
       });
       return;
     }
-    openDomMenu();
-  }, [finished, menuOpen, showNativeSessionMenu]);
+    openDomMenuAtAnchor(anchor);
+  }, [finished, menuOpen, openDomMenuAtAnchor, showNativeSessionMenu]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (finished) { e.preventDefault(); return toggleMenu(e); }
@@ -3035,15 +3706,13 @@ function SessionItem({
       e.stopPropagation();
       return;
     }
-    // Replace the webview's own context menu (Reload / Inspect) with the row's actions.
-    if (isTauriDesktop() && !session.transient) {
-      // Suppresses the webview menu (Reload / Inspect); the row actions open
-      // natively only while native popups are on, otherwise via the "…" button.
+    // Open the themed session row menu at the cursor on both desktop and web.
+    if (!session.transient) {
       e.preventDefault();
       e.stopPropagation();
-      void showNativeSessionMenu({ x: e.clientX, y: e.clientY });
+      openMenuAtPoint(e.clientX, e.clientY);
     }
-  }, [finished, toggleMenu, cloud, workerRow, onRenamed, session.cwd, session.id, session.name, session.path, session.transient, showNativeSessionMenu]);
+  }, [finished, toggleMenu, cloud, workerRow, onRenamed, openMenuAtPoint, session.cwd, session.id, session.name, session.path, session.transient]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -3075,12 +3744,24 @@ function SessionItem({
   // The menu's real height decides whether it opens downward or upward.
   const placedMenuPos = useMenuPlacement(menuOpen ? menuAnchor : null, menuRef);
 
+  const rowTooltip = [
+    subtitle ? `${title} · ${subtitle}` : title,
+    isFork ? (forkSourceTitle ? t("sidebar.forkedFrom", { title: forkSourceTitle }) : t("sidebar.forkRow")) : null,
+    !session.transient
+      ? [
+        session.worktreeBranch || session.branch || null,
+        t("sidebar.messagesCount", { count: session.messageCount }),
+        `#${shortSessionId(session.id)}`,
+      ].filter(Boolean).join(" · ")
+      : null,
+  ].filter(Boolean).join("\n");
 
   // Fixed-height outer wrapper — content swaps in place so the list never reflows
   return (
     <div
       ref={rowRef}
-      className={`session-item${isSelected ? " is-selected" : ""}${finished ? " is-finished" : ""}${isRunning ? " is-running" : ""}${isUnread ? " is-unread" : ""}`}
+      data-session-id={session.id}
+      className={`session-item${isSelected ? " is-selected" : ""}${isLocated ? " is-located" : ""}${finished ? " is-finished" : ""}${isRunning ? " is-running" : ""}${isUnread ? " is-unread" : ""}`}
       data-sidebar-tree-row
       tabIndex={0}
       role="treeitem"
@@ -3102,6 +3783,7 @@ function SessionItem({
         },
         rename: startRename,
         requestDelete: beginDeleteConfirmation,
+        openMenu: openMenuFromKeyboard,
       })}
       onContextMenu={confirmDelete || renaming ? undefined : handleContextMenu}
       onMouseEnter={() => {
@@ -3179,10 +3861,11 @@ function SessionItem({
           ) : null}
           <span
             className="session-item-title"
-            title={[
-              subtitle ? `${title} · ${subtitle}` : title,
-              isFork ? (forkSourceTitle ? t("sidebar.forkedFrom", { title: forkSourceTitle }) : t("sidebar.forkRow")) : null,
-            ].filter(Boolean).join("\n")}
+            title={rowTooltip}
+            onDoubleClick={!workerRow && !session.transient ? (e) => {
+              e.stopPropagation();
+              startRename();
+            } : undefined}
             style={{
               flex: 1,
               minWidth: 0,
@@ -3190,7 +3873,7 @@ function SessionItem({
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
               fontSize: "var(--fs-body)",
-              fontWeight: "var(--fw-regular)",
+              fontWeight: isUnread ? "var(--fw-semibold)" : "var(--fw-regular)",
               lineHeight: 1.4,
               color: "var(--text)",
             }}
@@ -3289,105 +3972,114 @@ function SessionItem({
                 {t("projects.resume")}
               </button> : <>
               <button
+                type="button"
                 role="menuitem"
+                className="session-item-menu-btn"
                 onClick={() => { setMenuOpen(false); startRename(); }}
-                style={{
-                  display: "flex", alignItems: "center", gap: 8,
-                  width: "100%", height: 30, padding: "0 8px",
-                  background: "transparent", border: 0, borderRadius: "var(--radius-md)",
-                  color: "var(--text)", cursor: "pointer",
-                  fontSize: "var(--fs-body)", textAlign: "left",
-                }}
               >
                 <AtelierIcon kind="pencil" size={14} style={{ flexShrink: 0 }} />
-                {t("sidebar.rename")}
+                <span>{t("sidebar.rename")}</span>
               </button>
+              {canAutoName && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="session-item-menu-btn"
+                  disabled={autoNameDisabled}
+                  title={session.messageCount === 0 ? t("appshell.afterFirstMessage") : t("title.generateSession")}
+                  onClick={() => { setMenuOpen(false); onAutoName?.(session.id); }}
+                >
+                  <AtelierIcon
+                    kind={isAutoNaming ? "spinner" : "bolt"}
+                    size={14}
+                    className={isAutoNaming ? "session-running-spinner" : undefined}
+                    style={{ flexShrink: 0 }}
+                  />
+                  <span>{isAutoNaming ? t("title.generating") : t("title.generate")}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="session-item-menu-btn"
+                title={t("sidebar.copySessionIdTitle", { id: session.id })}
+                onClick={() => { void copySessionId(); }}
+              >
+                <AtelierIcon kind="copy" size={14} style={{ flexShrink: 0 }} />
+                <span>{t("sidebar.copySessionId")}</span>
+              </button>
+              {canToggleUnread && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="session-item-menu-btn"
+                  onClick={() => { setMenuOpen(false); onToggleUnread?.(session.id); }}
+                >
+                  <AtelierIcon kind={isUnread ? "check" : "unread"} size={14} style={{ flexShrink: 0 }} />
+                  <span>{t(isUnread ? "sidebar.markRead" : "sidebar.markUnread")}</span>
+                </button>
+              )}
+              <div className="session-item-menu-sep" role="separator" />
               {onFork && (
                 <button
+                  type="button"
                   role="menuitem"
+                  className="session-item-menu-btn"
                   onClick={() => { setMenuOpen(false); onFork(session); }}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 8,
-                    width: "100%", height: 30, padding: "0 8px",
-                    background: "transparent", border: 0, borderRadius: "var(--radius-md)",
-                    color: "var(--text)", cursor: "pointer",
-                    fontSize: "var(--fs-body)", textAlign: "left",
-                  }}
                 >
                   <AtelierIcon kind="fork" size={14} style={{ flexShrink: 0 }} />
-                  {t("sidebar.fork")}
+                  <span>{t("sidebar.fork")}</span>
                 </button>
               )}
               {pin && (
                 <button
+                  type="button"
                   role="menuitem"
+                  className="session-item-menu-btn"
                   onClick={() => { setMenuOpen(false); pin.onTogglePin(); }}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 8,
-                    width: "100%", height: 30, padding: "0 8px",
-                    background: "transparent", border: 0, borderRadius: "var(--radius-md)",
-                    color: "var(--text)", cursor: "pointer",
-                    fontSize: "var(--fs-body)", textAlign: "left",
-                  }}
                 >
                   <AtelierIcon kind="pin" size={14} active={pin.pinned} style={{ flexShrink: 0 }} />
-                  {t(pin.pinned ? "sidebar.unpinChat" : "sidebar.pinChat")}
+                  <span>{t(pin.pinned ? "sidebar.unpinChat" : "sidebar.pinChat")}</span>
                 </button>
               )}
               {onContinueInProject && (
                 <button
+                  type="button"
                   role="menuitem"
+                  className="session-item-menu-btn"
                   onClick={() => { setMenuOpen(false); onContinueInProject(session); }}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 8,
-                    width: "100%", height: 30, padding: "0 8px",
-                    background: "transparent", border: 0, borderRadius: "var(--radius-md)",
-                    color: "var(--text)", cursor: "pointer",
-                    fontSize: "var(--fs-body)", textAlign: "left",
-                  }}
                 >
                   <AtelierIcon kind="folder" size={14} style={{ flexShrink: 0 }} />
-                  {t("sidebar.continueInProject")}
+                  <span>{t("sidebar.continueInProject")}</span>
                 </button>
               )}
               {archive && (
                 <button
+                  type="button"
                   role="menuitem"
+                  className="session-item-menu-btn"
                   onClick={() => { setMenuOpen(false); archive.onToggleArchive(); }}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 8,
-                    width: "100%", height: 30, padding: "0 8px",
-                    background: "transparent", border: 0, borderRadius: "var(--radius-md)",
-                    color: "var(--text)", cursor: "pointer",
-                    fontSize: "var(--fs-body)", textAlign: "left",
-                  }}
                 >
                   <AtelierIcon kind="archive" size={14} style={{ flexShrink: 0 }} />
-                  {t(archive.archived ? "sidebar.unarchiveChat" : "sidebar.archiveChat")}
+                  <span>{t(archive.archived ? "sidebar.unarchiveChat" : "sidebar.archiveChat")}</span>
                 </button>
               )}
               <button
+                type="button"
                 role="menuitem"
-                className="is-danger"
+                className="session-item-menu-btn is-danger"
                 title={t("sidebar.deleteWithShiftClick")}
                 onClick={(e) => {
                   setMenuOpen(false);
                   if (e.shiftKey) void performDelete();
                   else beginDeleteConfirmation();
                 }}
-                style={{
-                  display: "flex", alignItems: "center", gap: 8,
-                  width: "100%", height: 30, padding: "0 8px",
-                  background: "transparent", border: 0, borderRadius: "var(--radius-md)",
-                  color: "var(--danger)", cursor: "pointer",
-                  fontSize: "var(--fs-body)", textAlign: "left",
-                }}
               >
                 <AtelierIcon kind="trash" size={14} style={{ flexShrink: 0 }} />
-                {t("sidebar.delete")}
+                <span>{t("sidebar.delete")}</span>
               </button>
-              <div style={{ height: 1, margin: "4px 3px", background: "var(--border)" }} />
-              <div style={{ padding: "3px 8px 5px", color: "var(--text-dim)", fontSize: "var(--fs-micro)", lineHeight: 1.6 }}>
+              <div className="session-item-menu-sep" role="separator" />
+              <div className="session-item-menu-meta">
                 <div title={session.created}>
                   {formatRelativeTime(session.modified, locale)} · {t("sidebar.messagesCount", { count: session.messageCount })}
                 </div>
@@ -3400,6 +4092,15 @@ function SessionItem({
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{session.worktreeBranch}</span>
                   </div>
                 )}
+                <button
+                  type="button"
+                  className="session-item-menu-id"
+                  title={t("sidebar.copySessionIdTitle", { id: session.id })}
+                  onClick={() => { void copySessionId(); }}
+                >
+                  <span className="session-item-menu-id-text">ID: {shortSessionId(session.id)}</span>
+                  <AtelierIcon kind="copy" size={10} style={{ flexShrink: 0 }} />
+                </button>
               </div>
               </>}
             </div>,
