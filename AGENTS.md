@@ -1,5 +1,18 @@
 # Pi Web - Development Notes
 
+## 先看这里：不要在 `main` 上开发 / STOP: do not work on `main`
+
+用户只使用**稳定版**，`main`（Beta）不再维护，只是留着。**所有改动都从 `stable` 开始，合并请求也提到 `stable`**：
+
+```bash
+git fetch origin
+git switch -c <branch> origin/stable   # 然后先读 RULES.md 和 AGENTS.md
+gh pr create --base stable
+```
+
+切换后以 `stable` 上的 `RULES.md` 和 `AGENTS.md` 为准，本文件下面的内容只适用于 `main`。
+All work branches from `origin/stable` and targets `stable`; read `RULES.md` there first.
+
 ## Quick Start
 
 ```bash
