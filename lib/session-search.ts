@@ -200,6 +200,18 @@ export async function searchSessionContents(
           match: titleHit[0],
           after: title.slice(titleHit.index + titleHit[0].length),
         });
+      } else {
+        const idHit = matcher.exec(session.id);
+        if (idHit) {
+          response.results.push({
+            session,
+            blockIndex: 0,
+            titleMatch: true,
+            before: session.id.slice(0, idHit.index),
+            match: idHit[0],
+            after: session.id.slice(idHit.index + idHit[0].length),
+          });
+        }
       }
     }
   }
