@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { userHome } from "./user-home";
+import { osHomeDir } from "./user-home";
 
 /**
  * Where pi's file tools go for the path a model gave them.
@@ -26,9 +26,9 @@ function windowsShellPath(path: string): string {
 /** Throws on a `file://` URL that names no local path, as the tool itself does. */
 function place(rawPath: string, cwd: string): string {
   let path = process.platform === "win32" ? windowsShellPath(rawPath) : rawPath;
-  if (path === "~") return userHome();
+  if (path === "~") return osHomeDir();
   if (path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"))) {
-    return join(userHome(), path.slice(2));
+    return join(osHomeDir(), path.slice(2));
   }
   if (path.startsWith("file://")) path = fileURLToPath(path);
   return isAbsolute(path) ? resolve(path) : resolve(cwd, path);

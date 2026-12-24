@@ -25,6 +25,7 @@ import {
   preferUserPowerShellExtension,
   preferUserProjectCommandExtensions,
 } from "./project-command-env";
+import { getSessionUiStateRevision } from "./session-ui-state";
 import { cacheSessionPath, getLatestModelChange, getLatestResponseModel, getSessionListVersion, invalidateSessionListCache, invalidateSessionManagerCache, invalidateSessionPathCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { computeLiveSessionTotalActiveMs } from "./session-timing";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
@@ -765,6 +766,8 @@ export class AgentSessionWrapper {
    */
   evictIfDiskAhead(): boolean {
     if (!this.isAlive() || this.isRunning()) return false;
+    // A prompt whose delivery failed after a compaction exists only here, waiting for Recall.
+    if (this.parkedDuringCompaction.length > 0) return false;
     const diskLatestId = readLatestSessionEntryId(this.sessionFile);
     if (!diskLatestId || this.inner.sessionManager.getEntry(diskLatestId)) return false;
     if (this.isRunning()) return false;
@@ -3495,7 +3498,9 @@ function trackStartingSession(cwd: string): () => void {
 /** Commands that append to the session file or branch from its leaf. */
 const LEAF_WRITING_COMMANDS: ReadonlySet<string> = new Set([
   "prompt", "bash", "compact", "fork", "fork_branch", "clone", "navigate_tree",
-  "set_model", "set_thinking_level", "set_session_name",
+  "set_model", "set_thinking_level", "set_session_name", "set_tools",
+  // An idle session delivers these as a prompt itself, without another pass through the route.
+  "queue_composer", "send_composer_message",
 ]);
 
 /**
@@ -3822,7 +3827,8 @@ export function notifyRunningChange(): void {
   const ids = getRunningRpcSessionIds();
   // List changes (including an unpersisted prompt appearing/disappearing)
   // must reach every window even when the running id set stays unchanged.
-  const snapshot = JSON.stringify({ ids: [...ids].sort(), version: getSessionListVersion() });
+  // So must marks, pins and names saved in another window.
+  const snapshot = JSON.stringify({ ids: [...ids].sort(), version: getSessionListVersion(), ui: getSessionUiStateRevision() });
   if (snapshot === lastRunningSnapshot) return;
   lastRunningSnapshot = snapshot;
   for (const listener of listeners) {

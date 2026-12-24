@@ -24,6 +24,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const { getRpcSession, startRpcSession } = await jiti.import("./../../../lib/rpc-manager.ts");
 const { POST } = await jiti.import("./[id]/route.ts");
+const { PATCH } = await jiti.import("./../sessions/[id]/route.ts");
 
 after(async () => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -106,6 +107,29 @@ test("a wrapper the file has not moved past keeps serving its commands", async (
   // The wrapper's own appends leave the file ending where the wrapper ends: no eviction.
   assert.equal(getRpcSession(sessionId), session, "a healthy wrapper is not rebuilt");
   assert.equal(session.inner.sessionManager.getLeafId(), readEntries(sessionFile).at(-1).id);
+});
+
+test("the sidebar's rename follows the CLI's turns too", async (t) => {
+  const { sessionId, sessionFile } = await openSession(t);
+  const cliLeaf = appendFromCli(sessionFile);
+  const response = await PATCH(
+    new Request(`http://localhost/api/sessions/${sessionId}`, { method: "PATCH", body: JSON.stringify({ name: "from the sidebar" }) }),
+    { params: Promise.resolve({ id: sessionId }) },
+  );
+  assert.equal(response.status, 200);
+  const last = readEntries(sessionFile).at(-1);
+  assert.equal(last.name, "from the sidebar");
+  assert.equal(last.parentId, cliLeaf);
+});
+
+test("changing the tools keeps the CLI's turns on the branch", async (t) => {
+  const { sessionId, sessionFile } = await openSession(t);
+  const cliLeaf = appendFromCli(sessionFile);
+  const response = await post(sessionId, { type: "set_tools", toolNames: ["read"] });
+  assert.equal(response.status, 200);
+  const entries = readEntries(sessionFile);
+  assert.ok(entries.slice(entries.findIndex((entry) => entry.id === cliLeaf) + 1).some((entry) => entry.parentId === cliLeaf));
+  assert.ok(getRpcSession(sessionId)?.inner.sessionManager.getEntry(cliLeaf));
 });
 
 test("a read-only command keeps the wrapper it has", async (t) => {

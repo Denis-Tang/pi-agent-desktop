@@ -18,7 +18,7 @@ import {
   readSessionHeader,
 } from "@/lib/session-reader";
 import { sessionPathKey } from "@/lib/session-path";
-import { abortSubagent, getLiveRpcSession, getRpcSession, getRpcSessionInfos } from "@/lib/rpc-manager";
+import { abortSubagent, getLiveRpcSession, evictStaleRpcSession, getRpcSession, getRpcSessionInfos } from "@/lib/rpc-manager";
 import { projectTreeForResponse, toSummaryTree } from "@/lib/project-tree";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { computeSessionStats } from "@/lib/session-stats";
@@ -206,6 +206,8 @@ export async function PATCH(
     // the file is also a stub the runtime is about to write over. So whenever
     // the session is live, let its own manager record the name. Unlike the
     // set_session_name command this accepts "", which clears the title.
+    // One the pi CLI has moved past would hang the name off its old leaf (upstream #2075).
+    evictStaleRpcSession(id, "set_session_name");
     const live = getRpcSession(id);
     if (live?.isAlive()) {
       live.inner.setSessionName(name.trim());

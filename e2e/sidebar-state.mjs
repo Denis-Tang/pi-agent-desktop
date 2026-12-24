@@ -72,8 +72,6 @@ try {
     });
     assert.ok(response.ok, `ui-state: ${response.status}`);
   };
-  /** The user comes back to this window: it reads the state again. */
-  const refocus = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   const until = async (check, message) => {
     const end = Date.now() + 15_000;
     while (!(await check())) {
@@ -111,7 +109,6 @@ try {
 
   // --- The open session is read, unless the user marks it by hand here ---
   await setUnread(OPEN, true);
-  await refocus();
   await until(async () => !(await isUnread(OPEN)), "a mark from another window must not stay on the open session");
   const more = async (name) => {
     await page.locator(".app-topbar-more-trigger").click();
@@ -124,7 +121,6 @@ try {
 
   // --- Filters: the number on a pill is the number of rows behind it ---
   await setUnread(OTHER, true);
-  await refocus();
   await until(async () => (await page.locator(".sidebar-status-pill.is-unread .sidebar-status-count").textContent()) === "2", "both are counted");
   await page.locator(".sidebar-status-pill.is-unread").click();
   assert.equal(await page.locator(".sidebar-status-triage-list [data-session-id]").count(), 2);

@@ -381,6 +381,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [legacyUiFlags, setLegacyUiFlags] = useState<LegacySessionUiFlags>(readLegacySessionUiFlags);
   const legacyMigrationStartedRef = useRef(false);
   const unreadMigrationStartedRef = useRef(false);
+  const [unreadMigrated, setUnreadMigrated] = useState(() => getPref(APP_PREF_KEYS.unreadSessionsMigrated) !== null);
   const uiFlags = useMemo(() => {
     const pinned = new Set<string>(legacyUiFlags.pinnedSessionIds);
     const archived = new Set<string>(legacyUiFlags.archivedSessionIds);
@@ -759,9 +760,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // Persist unread markers as a cold-paint cache so reloads never flash before
   // /api/sessions/ui-state returns; the server state is canonical once synced.
   useEffect(() => {
-    saveUnreadSessionIds(effectiveUnreadSessionIds);
+    // Until the older marks are on the server, this is their only copy.
+    saveUnreadSessionIds(unreadMigrated ? effectiveUnreadSessionIds : new Set([...effectiveUnreadSessionIds, ...unreadSessionIds]));
     onUnreadSessionIdsChange?.(effectiveUnreadSessionIds);
-  }, [effectiveUnreadSessionIds, onUnreadSessionIdsChange]);
+  }, [effectiveUnreadSessionIds, onUnreadSessionIdsChange, unreadMigrated, unreadSessionIds]);
 
   // Sessions marked unread by hand in this window: the open one keeps that mark
   // until it is left, any other mark on the open session is cleared below.
@@ -858,9 +860,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // Once per browser profile: afterwards localStorage is only a cold-paint cache, and
   // sending it again would bring back marks that were read in another window.
   useEffect(() => {
-    if (!sessionUiSynced || loading || unreadMigrationStartedRef.current) return;
+    // A failed list leaves nothing to match the marks against: wait for one that loads.
+    if (unreadMigrated || !sessionUiSynced || loading || error || unreadMigrationStartedRef.current) return;
     unreadMigrationStartedRef.current = true;
-    if (getPref(APP_PREF_KEYS.unreadSessionsMigrated) !== null) return;
     const eligibleIds = new Set(
       allSessions
         .filter((session) => session.relation?.kind !== "subagent")
@@ -875,9 +877,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     void Promise.all(chunkForSessionUiRequests(localOnly).map((chunk) => (
       applySessionUi({ action: "set", ids: chunk, unread: true })
     ))).then((results) => {
-      if (results.every(Boolean)) setPref(APP_PREF_KEYS.unreadSessionsMigrated, "1");
+      if (!results.every(Boolean)) return;
+      setPref(APP_PREF_KEYS.unreadSessionsMigrated, "1");
+      setUnreadMigrated(true);
     });
-  }, [allSessions, applySessionUi, loading, runningSessionIds, sessionUiSynced, uiFlags.unread, unreadSessionIds]);
+  }, [allSessions, applySessionUi, error, loading, runningSessionIds, sessionUiSynced, uiFlags.unread, unreadMigrated, unreadSessionIds]);
 
   useEffect(() => {
     if (chatSessionPages === 0) removePref(APP_PREF_KEYS.chatSessionPages);
@@ -1930,7 +1934,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const canCollapseAllProjects = activeProjects.some((group) => !collapsedProjects.has(group.projectRoot));
   const canExpandAllProjects = activeProjects.some((group) => collapsedProjects.has(group.projectRoot));
   const timelineFamilies = projectViewMode === "timeline"
-    ? sessionFamilies.filter((family) => (trimmedSessionQuery || !archivedSessions.has(family.root.id)) && (
+    ? sessionFamilies.filter((family) => (
+        trimmedSessionQuery || !archivedSessions.has(family.root.id)
+        // "Show in sidebar" on an archived session lists it while it is open.
+        || (family.root.id === selectedSessionId && projectsShowingArchived.has(family.root.projectRoot || family.root.cwd))
+      ) && (
         !archivedProjectRoots.has(family.root.projectRoot ?? family.root.cwd)
       )).sort((a, b) => b.root.modified.localeCompare(a.root.modified))
     : [];

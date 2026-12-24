@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { notifyRunningChange } from "@/lib/rpc-manager";
 import {
   readSessionUiState,
   SessionUiStateFullError,
@@ -59,6 +60,7 @@ export async function POST(req: Request) {
   const { request } = parsed;
   try {
     const state = await updateSessionUiState(request);
+    notifyRunningChange();
     // A name with no room left was not stored (nothing was written): say so,
     // rather than answer with a state that quietly lacks it.
     if (request.action === "rename-project" && request.name !== null && storedProjectName(state, request.projectKey) !== request.name) {
