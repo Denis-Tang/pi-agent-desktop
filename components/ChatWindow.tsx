@@ -377,7 +377,7 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
     handleRecallQueue,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadSlashCommands, scrollUserMsgToTop,
-    loadContext, activeLeafId, scrollToBottom, scrollToMessage,
+    loadContext, activeLeafId, scrollToBottom, scrollToMessage, resumeLiveFollow,
   } = useAgentSession({
     session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
     chatWorkspace: chatOnly,
@@ -1857,7 +1857,7 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
               aria-hidden={!(showScrollToBottom && !pendingScrollRestore)}
               title={t("chat.scrollToLatest")}
               aria-label={t("chat.scrollToLatest")}
-              onClick={() => scrollToBottom("smooth")}
+              onClick={resumeLiveFollow}
             >
               <AtelierIcon kind="down" size={16} aria-hidden="true" />
             </button>

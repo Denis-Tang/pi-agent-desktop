@@ -10,8 +10,10 @@ interface ChatsSectionMenuProps {
   pos: { top: number; left: number };
   canCollapse: boolean;
   canExpand: boolean;
+  unreadCount?: number;
   onCollapse: () => void;
   onExpand: () => void;
+  onMarkAllRead?: () => void;
   onClose?: () => void;
 }
 
@@ -21,8 +23,10 @@ export function ChatsSectionMenu({
   pos,
   canCollapse,
   canExpand,
+  unreadCount = 0,
   onCollapse,
   onExpand,
+  onMarkAllRead,
   onClose = () => {},
 }: ChatsSectionMenuProps) {
   const { t } = useI18n();
@@ -42,6 +46,14 @@ export function ChatsSectionMenu({
       <button type="button" role="menuitem" disabled={!canExpand} onClick={onExpand}>
         {t("sidebar.expandChats")}
       </button>
+      {onMarkAllRead && (
+        <>
+          <div className="project-view-menu-separator" role="separator" />
+          <button type="button" role="menuitem" disabled={unreadCount === 0} onClick={onMarkAllRead}>
+            {t("sidebar.markAllRead")}
+          </button>
+        </>
+      )}
     </div>,
     document.body,
   );

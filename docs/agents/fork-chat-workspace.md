@@ -42,6 +42,9 @@ returned by `/api/sessions`.
   panel is theirs only as a viewer of their own folder (see "Files on this computer").
 - `AppShell` closes and suppresses project-only chrome while a chat is active.
   The window title and topbar subtitle never expose the hidden cwd.
+- A legacy chat's `read` guard places a path with `resolvePiToolPath()` (`lib/pi-tool-path.ts`), which
+  mirrors what pi's file tools open (`file://` URLs, a kept leading `@`, other spellings of a name). Any
+  difference is a way out; its test runs the real tools, so re-check it after an SDK bump.
 - `ChatInput` hides `@` file completions and `#` session mentions. Folder chats
   accept `!` and `!!` commands under the same attachment rules as projects.
   The run menu offers "Show chat folder" after the server returns the folder.

@@ -2,7 +2,7 @@ import { closeSync, mkdirSync, openSync, realpathSync, statSync, writeSync } fro
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { splitAttachedFiles } from "./chat-attachments";
-import { userHome } from "./user-home";
+import { osHomeDir, userHome } from "./user-home";
 
 /**
  * The two ways a chat reaches the user's own files, both bound to what the user said:
@@ -97,8 +97,11 @@ const SECRET_FILE_NAMES = new Set([".netrc", ".npmrc", ".pypirc", ".git-credenti
  * somewhere should not hand over a login.
  */
 export function isSensitivePath(realPath: string): boolean {
-  const home = safeRealpath(userHome()) ?? userHome();
-  if (SECRET_HOME_DIRS.some((dir) => isInside(join(home, dir), realPath))) return true;
+  // PI_AGENT_HOME moves pi's data, not the logins kept in the real home directory.
+  for (const base of new Set([userHome(), osHomeDir()])) {
+    const home = safeRealpath(base) ?? base;
+    if (SECRET_HOME_DIRS.some((dir) => isInside(join(home, dir), realPath))) return true;
+  }
   if (SECRET_FILE_NAMES.has(basename(realPath))) return true;
   const agentDir = safeRealpath(getAgentDir()) ?? getAgentDir();
   // Pi's own settings, keys and tokens live as JSON beside the sessions folder.

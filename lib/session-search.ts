@@ -1,5 +1,6 @@
 import { open, stat } from "node:fs/promises";
 import type { SessionInfo } from "./types";
+import { isSessionIdQuery } from "./sidebar-session-filter.ts";
 
 const MAX_FILES = 500;
 const MAX_RESULTS = 30;
@@ -200,6 +201,18 @@ export async function searchSessionContents(
           match: titleHit[0],
           after: title.slice(titleHit.index + titleHit[0].length),
         });
+      } else {
+        const idHit = isSessionIdQuery(query) ? matcher.exec(session.id) : null;
+        if (idHit) {
+          response.results.push({
+            session,
+            blockIndex: 0,
+            titleMatch: true,
+            before: session.id.slice(0, idHit.index),
+            match: idHit[0],
+            after: session.id.slice(idHit.index + idHit[0].length),
+          });
+        }
       }
     }
   }

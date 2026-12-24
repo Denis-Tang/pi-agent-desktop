@@ -36,7 +36,7 @@ export const MAX_ARCHIVED_PROJECTS = 1000;
 export const ARCHIVED_PROJECTS_MAX_BYTES = 512 * 1024;
 
 /** Epoch ms, keyed by the FAMILY ROOT session id. */
-export interface SessionUiFamilyState { pinnedAt?: number; archivedAt?: number }
+export interface SessionUiFamilyState { pinnedAt?: number; archivedAt?: number; unreadAt?: number }
 /** Keyed by projectKey (`workspaceKeyOf`). */
 export interface SessionUiProjectState { pinnedAt?: number; addedAt?: number; root: string }
 /** Fork: a project moved to the sidebar's Archive group, keyed by projectKey. */
@@ -69,11 +69,13 @@ export interface SessionUiState {
 /** Where a moved project goes, next to its anchor. */
 export type ProjectMovePosition = "before" | "after";
 /** One family's flags before a change, for undo; null = absent. */
-export interface SessionUiFlagsSnapshot { id: string; pinnedAt: number | null; archivedAt: number | null }
+export interface SessionUiFlagsSnapshot { id: string; pinnedAt: number | null; archivedAt: number | null; unreadAt?: number | null }
 
 export type SessionUiStateRequest =
   | { action: "set"; ids: string[]; pinned: boolean }
   | { action: "set"; ids: string[]; archived: boolean }
+  /** Fork: marks session rows unread or read, synced across windows and port changes. */
+  | { action: "set"; ids: string[]; unread: boolean }
   /** Undo: writes back exact prior values (null = absent). */
   | { action: "restore"; entries: SessionUiFlagsSnapshot[] }
   | { action: "pin-project"; projectKey: string; root: string; pinned: boolean }
@@ -227,7 +229,8 @@ function normalizeFamily(value: unknown): SessionUiFamilyState | null {
   const family: SessionUiFamilyState = {};
   if (isTimestamp(value.pinnedAt)) family.pinnedAt = value.pinnedAt;
   if (isTimestamp(value.archivedAt)) family.archivedAt = value.archivedAt;
-  return family.pinnedAt === undefined && family.archivedAt === undefined ? null : family;
+  if (isTimestamp(value.unreadAt)) family.unreadAt = value.unreadAt;
+  return family.pinnedAt === undefined && family.archivedAt === undefined && family.unreadAt === undefined ? null : family;
 }
 
 function normalizeArchivedProject(value: unknown): SessionUiArchivedProjectState | null {
@@ -362,16 +365,23 @@ export function parseSessionUiStateRequest(body: unknown): ParseResult {
   switch (body.action) {
     case "set": {
       const hasPinned = hasOwn(body, "pinned");
-      if (hasPinned === hasOwn(body, "archived")) return { ok: false, error: "Send exactly one of pinned or archived" };
-      const value = hasPinned ? body.pinned : body.archived;
-      if (typeof value !== "boolean") return { ok: false, error: `${hasPinned ? "pinned" : "archived"} must be a boolean` };
+      const hasArchived = hasOwn(body, "archived");
+      const hasUnread = hasOwn(body, "unread");
+      if (Number(hasPinned) + Number(hasArchived) + Number(hasUnread) !== 1) {
+        return { ok: false, error: "Send exactly one of pinned, archived or unread" };
+      }
+      const field = hasPinned ? "pinned" : hasArchived ? "archived" : "unread";
+      const value = hasPinned ? body.pinned : hasArchived ? body.archived : body.unread;
+      if (typeof value !== "boolean") return { ok: false, error: `${field} must be a boolean` };
       const ids = parseIds(body.ids);
       if (!ids.ok) return ids;
       return {
         ok: true,
         request: hasPinned
           ? { action: "set", ids: ids.ids, pinned: value }
-          : { action: "set", ids: ids.ids, archived: value },
+          : hasArchived
+            ? { action: "set", ids: ids.ids, archived: value }
+            : { action: "set", ids: ids.ids, unread: value },
       };
     }
     case "restore": {
@@ -392,7 +402,13 @@ export function parseSessionUiStateRequest(body: unknown): ParseResult {
         if (pinnedAt === undefined || archivedAt === undefined) {
           return { ok: false, error: "pinnedAt and archivedAt must be timestamps or null" };
         }
-        entries.push({ id: entry.id, pinnedAt, archivedAt });
+        if (hasOwn(entry, "unreadAt")) {
+          const unreadAt = parseSnapshotValue(entry.unreadAt);
+          if (unreadAt === undefined) return { ok: false, error: "unreadAt must be a timestamp or null" };
+          entries.push({ id: entry.id, pinnedAt, archivedAt, unreadAt });
+        } else {
+          entries.push({ id: entry.id, pinnedAt, archivedAt });
+        }
       }
       return { ok: true, request: { action: "restore", entries } };
     }
@@ -452,13 +468,13 @@ export function parseSessionUiStateRequest(body: unknown): ParseResult {
 }
 
 function sameFamily(a: SessionUiFamilyState | undefined, b: SessionUiFamilyState): boolean {
-  return a?.pinnedAt === b.pinnedAt && a?.archivedAt === b.archivedAt;
+  return a?.pinnedAt === b.pinnedAt && a?.archivedAt === b.archivedAt && a?.unreadAt === b.unreadAt;
 }
 
 /** Stores `next` for `id` (an empty entry is removed) and says whether that changed anything. */
 function writeFamily(sessions: Record<string, SessionUiFamilyState>, id: string, next: SessionUiFamilyState): boolean {
   const previous = hasOwn(sessions, id) ? sessions[id] : undefined;
-  const empty = next.pinnedAt === undefined && next.archivedAt === undefined;
+  const empty = next.pinnedAt === undefined && next.archivedAt === undefined && next.unreadAt === undefined;
   if (empty) {
     if (!previous) return false;
     delete sessions[id];
@@ -475,6 +491,14 @@ function nextFamily(
   now: number,
 ): SessionUiFamilyState {
   const next: SessionUiFamilyState = { ...previous };
+  if ("unread" in request) {
+    if (!request.unread) {
+      delete next.unreadAt;
+    } else if (next.unreadAt === undefined) {
+      next.unreadAt = now;
+    }
+    return next;
+  }
   if ("pinned" in request) {
     if (!request.pinned) {
       delete next.pinnedAt;
@@ -653,9 +677,12 @@ export function applySessionUiStateRequest(
       break;
     case "restore":
       for (const entry of request.entries) {
+        const previous = hasOwn(next.sessions, entry.id) ? next.sessions[entry.id] : undefined;
         const family: SessionUiFamilyState = {};
         if (entry.pinnedAt !== null) family.pinnedAt = entry.pinnedAt;
         if (entry.archivedAt !== null) family.archivedAt = entry.archivedAt;
+        const unreadAt = entry.unreadAt !== undefined ? entry.unreadAt : (previous?.unreadAt ?? null);
+        if (unreadAt !== null) family.unreadAt = unreadAt;
         if (writeFamily(next.sessions, entry.id, family)) changed = true;
       }
       break;

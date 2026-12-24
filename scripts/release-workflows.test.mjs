@@ -217,7 +217,7 @@ test("nothing reintroduces a literal homedir() into an fs call", async () => {
     "lib/enabled-models-runtime.ts",
     "lib/linked-directory.ts",
     "app/api/skills/route.ts",
-    "lib/chat-workspace-policy.ts",
+    "lib/pi-tool-path.ts",
     "lib/chat-file-access.ts",
   ];
 
@@ -229,7 +229,8 @@ test("nothing reintroduces a literal homedir() into an fs call", async () => {
       /\bhomedir\s*\(/,
       `${file} calls homedir() directly — use userHome() from lib/user-home.ts instead`,
     );
-    assert.match(code, /userHome\s*\(/, `${file} should resolve the home directory via userHome()`);
+    // osHomeDir() is the same runtime lookup, for what must match the pi SDK.
+    assert.match(code, /\b(?:userHome|osHomeDir)\s*\(/, `${file} should resolve the home directory via lib/user-home.ts`);
   }
 });
 
