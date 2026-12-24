@@ -254,6 +254,10 @@ interface ProjectContextMenuProps {
   /** S2: the project sits above the others while pinned. */
   pinned?: boolean;
   onTogglePin?: () => void;
+  /** Custom project alias (stored in session UI state `projectNames`). */
+  onRenameProject?: () => void;
+  /** Copies the project's filesystem path to the clipboard. */
+  onCopyPath?: () => void;
   /** S6: deletes every session of the project that is not running; null hides it (none to delete). */
   deleteSessionsCount?: number;
   onDeleteSessions?: () => void;
@@ -274,7 +278,7 @@ export function ProjectContextMenuPanel({
   fetching, worktreeBusy, worktreeError, confirmRemove, newBranch,
   canReveal, revealLabel, projectRevealError, t,
   onShowBranches, onShowWorktrees, onShowNewWorktree, onBackToActions, composer = false, onOpenTerminal, onReveal, archived = false, onArchive, onRestore,
-  pinned = false, onTogglePin, deleteSessionsCount = 0, onDeleteSessions,
+  pinned = false, onTogglePin, onRenameProject, onCopyPath, deleteSessionsCount = 0, onDeleteSessions,
   onSwitchBranch, onFetch, onSelectWorktree, onRequestRemove, onConfirmRemove, onCancelRemove,
   onNewBranchChange, onCreateWorktree,
   onClose = () => {},
@@ -316,6 +320,11 @@ export function ProjectContextMenuPanel({
         <button type="button" role="menuitem" onClick={onRestore}>
           {t("sidebar.restoreProject")}
         </button>
+        {onCopyPath && (
+          <button type="button" role="menuitem" onClick={onCopyPath}>
+            {t("sidebar.copyProjectPath")}
+          </button>
+        )}
         {canReveal && (
           <button type="button" role="menuitem" onClick={onReveal}>
             {revealLabel}
@@ -340,6 +349,11 @@ export function ProjectContextMenuPanel({
             {t("sidebar.openTerminalHere")}
           </button>
         )}
+        {onCopyPath && (
+          <button type="button" role="menuitem" onClick={onCopyPath}>
+            {t("sidebar.copyProjectPath")}
+          </button>
+        )}
         {canReveal && (
           <button type="button" role="menuitem" onClick={onReveal}>
             {revealLabel}
@@ -347,6 +361,11 @@ export function ProjectContextMenuPanel({
         )}
         {projectRevealError && (
           <div className="sidebar-project-context-menu-hint" role="alert">{projectRevealError}</div>
+        )}
+        {onRenameProject && (
+          <button type="button" role="menuitem" onClick={onRenameProject}>
+            {t("sidebar.renameProject")}
+          </button>
         )}
         {onTogglePin && (
           <button type="button" role="menuitem" onClick={onTogglePin}>
