@@ -19,9 +19,11 @@ interface ProjectViewMenuProps {
   canCollapseAll: boolean;
   canExpandAll: boolean;
   controlsDisabled: boolean;
+  unreadCount?: number;
   onModeChange: (mode: ProjectViewMode) => void;
   onCollapseAll: () => void;
   onExpandAll: () => void;
+  onMarkAllRead?: () => void;
   onClose?: () => void;
 }
 
@@ -38,9 +40,11 @@ export function ProjectViewMenu({
   canCollapseAll,
   canExpandAll,
   controlsDisabled,
+  unreadCount = 0,
   onModeChange,
   onCollapseAll,
   onExpandAll,
+  onMarkAllRead,
   onClose = () => {},
 }: ProjectViewMenuProps) {
   const { t } = useI18n();
@@ -92,6 +96,19 @@ export function ProjectViewMenu({
       >
         {t("sidebar.expandAllProjects")}
       </button>
+      {onMarkAllRead && (
+        <>
+          <div className="project-view-menu-separator" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={unreadCount === 0}
+            onClick={onMarkAllRead}
+          >
+            {t("sidebar.markAllRead")}
+          </button>
+        </>
+      )}
     </div>,
     document.body,
   );

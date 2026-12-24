@@ -109,19 +109,20 @@ function render(overrides = {}) {
   return renderToStaticMarkup(React.createElement(ProjectContextMenuPanel, props));
 }
 
-test("the actions page offers branches and worktrees next to the existing entries", () => {
-  const html = render();
-  for (const key of ["sidebar.switchBranch", "sidebar.worktrees", "sidebar.openTerminalHere", "Reveal", "sidebar.archiveProject"]) {
+test("the actions page offers branches, worktrees, rename, and copy path next to the existing entries", () => {
+  const html = render({ onCopyPath: noop, onRenameProject: noop });
+  for (const key of ["sidebar.switchBranch", "sidebar.worktrees", "sidebar.openTerminalHere", "sidebar.copyProjectPath", "sidebar.renameProject", "Reveal", "sidebar.archiveProject"]) {
     assert.ok(html.includes(key), key);
   }
   assert.doesNotMatch(html, /sidebar-project-context-menu--wide/);
 });
 
-test("an archived project's menu offers only restore and reveal", () => {
-  const html = render({ archived: true });
+test("an archived project's menu offers restore, copy path, and reveal without active-only actions", () => {
+  const html = render({ archived: true, onCopyPath: noop, onRenameProject: noop });
   assert.ok(html.includes("sidebar.restoreProject"));
+  assert.ok(html.includes("sidebar.copyProjectPath"));
   assert.ok(html.includes("Reveal"));
-  for (const key of ["sidebar.switchBranch", "sidebar.worktrees", "sidebar.openTerminalHere", "sidebar.archiveProject"]) {
+  for (const key of ["sidebar.switchBranch", "sidebar.worktrees", "sidebar.openTerminalHere", "sidebar.renameProject", "sidebar.archiveProject"]) {
     assert.ok(!html.includes(key), key);
   }
 });
