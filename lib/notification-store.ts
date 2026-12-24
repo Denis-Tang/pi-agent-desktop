@@ -11,8 +11,13 @@ export interface AppNoticeInput {
   /** Keep an in-progress operation or an actionable error visible until updated/dismissed. */
   persistent?: boolean;
   /**
-   * Notices with an action do not auto-expire. The caller owns the translated
-   * label and keeps the handler current; the store only owns presentation.
+   * Opt an actionable notice (such as a reversible Undo toast) into automatic
+   * expiry. Actionable errors omit this so they stay visible until dismissed.
+   */
+  autoExpire?: boolean;
+  /**
+   * Notices with an action do not auto-expire by default. The caller owns the
+   * translated label and keeps the handler current; the store only owns presentation.
    */
   action?: {
     label: string;
@@ -87,7 +92,8 @@ function startNoticeExit(ids: readonly string[]): void {
 }
 
 function autoExpires(notice: AppNotice): boolean {
-  return !notice.exiting && !notice.action && !notice.persistent;
+  if (notice.exiting || notice.persistent) return false;
+  return !notice.action || notice.autoExpire === true;
 }
 
 function scheduleExpiry(): void {
