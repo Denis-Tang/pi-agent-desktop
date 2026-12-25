@@ -45,7 +45,8 @@ test("a started Worker task supplies the chat with a desktop id and a project pl
   assert.equal(session.transient, true);
   assert.ok(isWorkerProjectCwdHint(session.cwd));
   assert.equal(session.firstMessage, "Review changes");
-  assert.deepEqual(session.worker, worker);
+  assert.deepEqual(session.worker, { ...worker, streamingCapable: false });
+  assert.equal(startedWorkerSession(serverId, serverName, task, "test", "0.7.0").worker.streamingCapable, true);
   assert.equal(startedWorkerSession(serverId, serverName, task, "test", "0.2.0").worker.workerOutdated, true);
 });
 
