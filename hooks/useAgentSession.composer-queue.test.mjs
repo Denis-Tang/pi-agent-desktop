@@ -22,7 +22,7 @@ function callback(name, overrides = {}) {
   };
   return { env, run: new Script(ts.transpileModule(node.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText).runInNewContext(env) };
 }
-test('ordinary streaming send enters the editable outbox with images', async () => {
+test('an explicit follow-up enters the editable outbox with images', async () => {
   const calls = [];
   const { run } = callback('handleFollowUp', { sendAgentCommand: async (sid, body) => calls.push({ sid, body }) });
   await run('later', [{ data: 'aGVsbG8=', mimeType: 'image/png' }]);

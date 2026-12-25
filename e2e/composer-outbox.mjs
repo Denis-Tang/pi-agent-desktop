@@ -61,12 +61,18 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = 'http://127.0.0.1:' + server.address().port;
 let browser;
 try {
-  browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true });
+  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined), headless: true });
   for (const theme of ['light', 'dark']) for (const width of [1280, 390, 320]) {
     current = makeSession();
     const page = await browser.newPage({ viewport: { width, height: 760 }, hasTouch: width === 320, isMobile: width === 320, reducedMotion: 'reduce' });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(() => localStorage.setItem('pi-locale', 'zh-CN'));
+    const requiresCtrl = theme === 'dark' || width <= 640;
+    const sendKey = requiresCtrl ? 'Control+Enter' : 'Enter';
+    const followUpKey = requiresCtrl ? 'Control+Alt+Enter' : 'Alt+Enter';
+    await page.addInitScript(requiresCtrl => {
+      localStorage.setItem('pi-locale', 'zh-CN');
+      localStorage.setItem('pi-enter-send-mode', requiresCtrl ? 'ctrlEnter' : 'enter');
+    }, requiresCtrl);
     await page.route('**/*', route => route.request().url().startsWith(base) ? route.continue() : route.abort());
     await page.goto(base); await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
     const editor = page.locator('textarea'), main = page.locator('.composer-send-button');
@@ -84,20 +90,86 @@ try {
       assert.deepEqual(await captureEditor(page), before);
     }
     await checkComposerGeometry(page, 'outbox');
-    await editor.fill('做完之后再检查一下测试');
-    assert.equal(await main.getAttribute('data-action'), 'queue');
-    await main.click();
     const rows = page.locator('.composer-outbox-row');
+    const queueClick = () => main.click({ modifiers: ['Alt'] });
+    const steer = async (action, text) => {
+      const before = current.sent.length;
+      const response = page.waitForResponse(r => r.url() === base + '/command' && r.request().postDataJSON()?.streamingBehavior === 'steer');
+      await action();
+      assert.equal((await response).status(), 200);
+      assert.equal(current.sent.length, before + 1);
+      assert.equal(current.sent.at(-1).behavior, 'steer');
+      assert.ok(current.sent.at(-1).message.includes(text));
+      assert.equal(await rows.count(), 0, 'steer must bypass the editable outbox');
+      assert.equal(await editor.inputValue(), '');
+      assert.equal(await main.getAttribute('data-action'), 'stop');
+    };
+    assert.equal(await editor.getAttribute('placeholder'), '向当前任务补充消息…');
+    await editor.fill('点击补充给当前任务');
+    assert.equal(await main.getAttribute('data-action'), 'steer');
+    assert.equal(await main.getAttribute('aria-label'), '发送给当前任务');
+    assert.ok((await main.getAttribute('title')).endsWith(`${requiresCtrl ? 'Ctrl/Cmd+Alt+Enter' : 'Alt+Enter'} 或 Alt+点击：完成后发送`));
+    await steer(() => main.click(), '点击补充给当前任务');
+    await editor.fill('用键盘补充给当前任务');
+    await steer(() => editor.press(sendKey), '用键盘补充给当前任务');
+
+    if (theme === 'light' && width === 1280) {
+      // IME owns Enter until the composition is confirmed, including Alt+Enter.
+      await editor.fill('中文输入');
+      const start = await editor.evaluate(el => {
+        const key = altKey => new KeyboardEvent('keydown', { key: 'Enter', altKey, bubbles: true, cancelable: true });
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        el.dispatchEvent(key(false)); el.dispatchEvent(key(true));
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+        if (el.dispatchEvent(key(false))) throw new Error('Post-composition Enter must be consumed');
+        return Date.now();
+      });
+      assert.equal(await editor.inputValue(), '中文输入');
+      assert.equal(current.sent.length, 2);
+      assert.equal(await rows.count(), 0);
+      await page.waitForFunction(start => Date.now() - start > 100, start);
+      await steer(() => editor.press(sendKey), '中文输入');
+
+      await editor.fill('/rev');
+      await page.getByText('Review changes', { exact: true }).waitFor();
+      await editor.press(sendKey);
+      assert.equal(await editor.inputValue(), '/review ');
+      await steer(() => editor.press(sendKey), '/review');
+
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==';
+      const attach = async () => {
+        await page.locator('input[type=file]').setInputFiles([
+          { name: 'pixel.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') },
+          { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('attached notes') },
+        ]);
+        await page.locator('.chat-input-shell img').waitFor();
+        await page.getByRole('button', { name: 'notes.txt', exact: true }).waitFor();
+      };
+      await attach();
+      await steer(() => main.click(), 'attached notes');
+      assert.deepEqual(current.sent.at(-1).images, [{ type: 'image', data: png, mimeType: 'image/png' }]);
+      await attach();
+      await queueClick(); await rows.waitFor();
+      assert.equal(current.sent.at(-1).behavior, 'steer');
+      await rows.getByRole('button', { name: '编辑待发送消息', exact: true }).click();
+      await rows.waitFor({ state: 'hidden' });
+      await page.locator('.chat-input-shell img').waitFor();
+      await page.getByRole('button', { name: 'notes.txt', exact: true }).waitFor();
+      await page.locator('.composer-clear-button').click();
+    }
+    const sentBeforeQueue = current.sent.length;
+    await editor.fill('做完之后再检查一下测试');
+    await editor.press(followUpKey);
     await rows.waitFor(); assert.equal(await editor.inputValue(), '');
     assert.equal(await main.getAttribute('data-action'), 'stop');
-    assert.equal(current.sent.length, 0);
+    assert.equal(current.sent.length, sentBeforeQueue);
     // Editing must merge into a draft already in progress.
     await editor.fill('已经在写的新草稿');
     await page.getByRole('button', { name: '编辑待发送消息', exact: true }).click();
     await rows.waitFor({ state: 'hidden' });
     assert.match(await editor.inputValue(), /做完之后再检查一下测试/); assert.match(await editor.inputValue(), /已经在写的新草稿/);
-    await main.click(); await rows.waitFor();
-    await editor.fill('这是第二条补充消息'); await main.click();
+    await queueClick(); await rows.waitFor();
+    await editor.fill('这是第二条补充消息'); await queueClick();
     await page.waitForFunction(() => document.querySelectorAll('.composer-outbox-row').length === 2);
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.chat-composer')).backgroundColor === getComputedStyle(document.querySelector('.composer-outbox')).backgroundColor);
     // Persist server-owned pending entries over a page reload.
@@ -115,22 +187,22 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('.composer-outbox-row').length === 1);
     await page.getByRole('button', { name: '立即发送', exact: true }).click();
     await rows.waitFor({ state: 'hidden' });
-    assert.equal(current.sent.length, 1); assert.equal(current.sent[0].behavior, 'steer');
+    assert.equal(current.sent.length, sentBeforeQueue + 1); assert.equal(current.sent.at(-1).behavior, 'steer');
     // Stop must leave pending messages in place, with no automatic restart.
-    await editor.fill('停止后保留这条消息'); await main.click(); await rows.waitFor();
+    await editor.fill('停止后保留这条消息'); await queueClick(); await rows.waitFor();
     await main.click(); await page.waitForFunction(() => document.querySelector('.composer-send-button').dataset.action === 'send');
-    assert.equal(await rows.count(), 1); assert.equal(current.sent.length, 1);
+    assert.equal(await rows.count(), 1); assert.equal(current.sent.length, sentBeforeQueue + 1);
     // Sending the preserved item while idle starts it rather than stranding it.
     await page.getByRole('button', { name: '立即发送', exact: true }).click(); await rows.waitFor({ state: 'hidden' });
-    assert.equal(current.sent.length, 2);
-    // An ordinary queued message starts once the running task settles.
-    await editor.fill('自动继续处理'); await main.click(); await rows.waitFor();
+    assert.equal(current.sent.length, sentBeforeQueue + 2);
+    // An explicit follow-up starts once the running task settles.
+    await editor.fill('自动继续处理'); await queueClick(); await rows.waitFor();
     await page.evaluate(() => window.__fixture.finish()); await rows.waitFor({ state: 'hidden' });
-    assert.equal(current.sent.length, 3); assert.equal(current.sent[2].behavior, 'followUp');
+    assert.equal(current.sent.length, sentBeforeQueue + 3); assert.equal(current.sent.at(-1).behavior, 'followUp');
     // Reproduce the reported race: background delivery claims a row after the
     // user clicks it, but before that action reaches the server.
     for (const action of ['send', 'edit', 'delete']) {
-      await editor.fill('竞态测试 ' + action); await main.click(); await rows.waitFor();
+      await editor.fill('竞态测试 ' + action); await queueClick(); await rows.waitFor();
       const before = current.sent.length;
       const actionType = action === 'send' ? 'send_composer_message' : 'take_composer_message';
       await page.route(base + '/command', async route => {
@@ -153,7 +225,7 @@ try {
     }
     assert.deepEqual(errors, []);
     await page.close(); current.inner.finish(); current.wrapper.destroy();
-    console.log(`${theme} ${width}: one action, queue/edit/delete/steer, reload, stop, automatic delivery, concentric geometry passed`);
+    console.log(`${theme} ${width}: one action, default steer, Alt follow-up, edit/delete, reload, stop, automatic delivery and concentric geometry passed`);
   }
 } finally {
   if (browser) await browser.close();
