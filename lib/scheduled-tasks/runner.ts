@@ -133,7 +133,9 @@ export async function executeRun(
     onSessionReady?.(sessionId);
 
     let resolveDone!: () => void;
-    const promptDone = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const runDone = new Promise<void>((resolve) => { resolveDone = resolve; });
+    let promptFinished = false;
+    let stopped = false;
     let lastAssistant: Record<string, unknown> | undefined;
     let promptError: string | undefined;
     const askedFor = new Set<string>();
@@ -149,12 +151,16 @@ export async function executeRun(
         if (message?.role === "assistant") lastAssistant = message;
       } else if (event.type === "prompt_error") {
         promptError = typeof event.errorMessage === "string" ? event.errorMessage : "Prompt failed";
-      } else if (event.type === "prompt_done") {
-        resolveDone();
+      } else if (event.type === "prompt_done" || (event.type === "agent_settled" && promptFinished)) {
+        if (event.type === "prompt_done") promptFinished = true;
+        if (event.subagentsActive !== true) {
+          stopped = event.aborted === true;
+          resolveDone();
+        }
       }
     });
 
-    // send() resolves once the prompt is accepted; the run itself ends with prompt_done.
+    // The initial prompt can finish while background work will trigger further turns.
     const admitted = await Promise.race([
       session.send({ type: "prompt", message: task.prompt }).then(() => true),
       gaveUp.then(() => false),
@@ -165,9 +171,10 @@ export async function executeRun(
       return timeLimit();
     }
 
-    await Promise.race([promptDone, gaveUp]);
+    await Promise.race([runDone, gaveUp]);
     if (timedOut) return timeLimit();
 
+    if (stopped) return { status: "aborted", error: "Stopped by the user", errorCode: "stopped", sessionId, countsAsFailure: false };
     if (promptError) return { status: "failed", error: promptError, sessionId, countsAsFailure: true };
     const stopReason = lastAssistant?.stopReason;
     if (stopReason === "error") {

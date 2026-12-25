@@ -31,6 +31,7 @@ import type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 export type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 import { isVerboseLogging } from "../bin/pi-web-options.js";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
+import { SessionToolWaits } from "./session-tool-waits";
 import { IDLE_SESSION_CAP_GRACE_MS, selectIdleSessionsToEvict, type IdleSessionCandidate, type IdleSessionCapLimits } from "./idle-session-cap";
 import type { AgentSession, LoadExtensionsResult, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { PRODUCT_NAME } from "./branding";
@@ -267,6 +268,7 @@ type ExtensionUiRequestBody = Record<string, unknown> & {
 type WrapperMcpHost = Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pick<McpHost, "debugSnapshot">>;
 
 type AgentSessionWrapperOptions = {
+  toolWaits?: SessionToolWaits;
   exactSystemPrompt?: () => string;
   /** A cloud task uses an isolated SDK loadout and never binds host extensions. */
   cloudTask?: string;
@@ -592,6 +594,8 @@ export class AgentSessionWrapper {
   private idleLastResetAt: number | null = null;
   private lastEventType: string | null = null;
   private lastEventAt: number | null = null;
+  private readonly toolWaits?: SessionToolWaits;
+  get hasShellWork(): boolean { return this.toolWaits?.active === true; }
   private lastCommandType: string | null = null;
   private lastCommandAt: number | null = null;
 
@@ -599,6 +603,8 @@ export class AgentSessionWrapper {
     public readonly inner: AgentSessionLike,
     options: AgentSessionWrapperOptions = {},
   ) {
+    this.toolWaits = options.toolWaits;
+    this.toolWaits?.bind(inner, () => this.isAlive() && !this.isRunning() && !this.composerQueue.snapshot().length);
     this.exactSystemPrompt = options.exactSystemPrompt;
     this.cloudTask = options.cloudTask;
     this.cloudSwarm = options.cloudSwarm;
@@ -616,7 +622,10 @@ export class AgentSessionWrapper {
         type: "prompt", message: item.message, images: item.images,
         streamingBehavior: steer ? "steer" : "followUp",
       }),
-      changed: (items, pendingVersion) => this.emit({ type: "composer_queue_update", items, pendingVersion }),
+      changed: (items, pendingVersion) => {
+        this.emit({ type: "composer_queue_update", items, pendingVersion });
+        if (!items.length) this.toolWaits?.scheduleDelivery();
+      },
       failed: error => this.emit({
         type: "prompt_error",
         errorMessage: error instanceof Error ? error.message : String(error),
@@ -817,7 +826,7 @@ export class AgentSessionWrapper {
    * prompt that started during the probe cannot be disposed.
    */
   evictIfDiskAhead(): boolean {
-    if (!this.isAlive() || this.isRunning()) return false;
+    if (!this.isAlive() || this.isRunning() || this.hasShellWork) return false;
     const diskLatestId = readLatestSessionEntryId(this.sessionFile);
     if (!diskLatestId || this.inner.sessionManager.getEntry(diskLatestId)) return false;
     if (this.isRunning()) return false;
@@ -925,6 +934,9 @@ export class AgentSessionWrapper {
     this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
       this.lastEventType = typeof event.type === "string" ? event.type : null;
       this.lastEventAt = Date.now();
+      if (event.type === "queue_update" && Array.isArray(event.steering)) {
+        this.toolWaits?.setSteering(event.steering.length > 0);
+      }
       if (event.type === "agent_start") {
         this.agentRunNeedsCompletion = true;
         this.runStartedAt ??= Date.now();
@@ -1034,6 +1046,7 @@ export class AgentSessionWrapper {
   }
 
   private notifyAgentRunCompleteIfIdle(): void {
+    this.toolWaits?.scheduleDelivery();
     if (!this.isRunning()) this.runStartedAt = null;
     if (!this.agentRunNeedsCompletion || this.isRunning() || this.composerQueue.snapshot().length) return;
     this.agentRunNeedsCompletion = false;
@@ -1048,7 +1061,7 @@ export class AgentSessionWrapper {
     if (this.suppressCompletionNotifications) return;
     // A subagent of this session is still at work: each report starts a run here, and the run
     // after the last one is the end of the task (#1434).
-    if (hasUnsettledSubagentRun(this.sessionId)) return;
+    if (this.hasShellWork || hasUnsettledSubagentRun(this.sessionId)) return;
     this.autoTitleAfterRun();
     recordRecentRunOutcome(this.sessionId, this.lastFinishedRun);
     // A stopped run still reports its "aborted" outcome; listeners decide what to announce.
@@ -1140,7 +1153,7 @@ export class AgentSessionWrapper {
 
   /** The end of a run of this session's, marked when its subagents keep the task going: no chime yet. */
   private withSubagentsActive(event: AgentEvent): AgentEvent {
-    return hasUnsettledSubagentRun(this.sessionId) ? { ...event, subagentsActive: true } : event;
+    return this.hasShellWork || hasUnsettledSubagentRun(this.sessionId) ? { ...event, subagentsActive: true } : event;
   }
 
   /** Parked prompts as queue rows: a plain one is a steer, as the TUI parks Enter during compaction. */
@@ -1595,7 +1608,7 @@ export class AgentSessionWrapper {
       this.idleDeadlineAt = null;
       // A subagent run that waits for a slot (or its MCP servers) holds this SDK session and will
       // prompt it: disposing it now would leave that run on a dead session that records nothing (#1590).
-      if (!this.forceShutdownOnIdle && (this.isRunning() || this.cloudSwarmMemberSignal?.aborted === false || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
+      if (!this.forceShutdownOnIdle && (this.isRunning() || this.hasShellWork || this.cloudSwarmMemberSignal?.aborted === false || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
         sessionId: this.sessionId,
         sessionFile: this.sessionFile || undefined,
       }))) {
@@ -1682,7 +1695,7 @@ export class AgentSessionWrapper {
    * disk yet is never a candidate: shutting it down would lose it.
    */
   idleCapCandidate(now: number = Date.now()): IdleSessionCandidate | null {
-    if (!this.isAlive() || this.isRunning() || this.forceShutdownOnIdle || this.cloudSwarmMemberSignal?.aborted === false) return null;
+    if (!this.isAlive() || this.isRunning() || this.hasShellWork || this.forceShutdownOnIdle || this.cloudSwarmMemberSignal?.aborted === false) return null;
     if (this.listeners.size > 0 || this.pendingUiRequests.size > 0 || this.activeCustomUis.size > 0) return null;
     if (this.composerQueue.snapshot().length > 0) return null;
     if (now - this.lastUsedAt < IDLE_SESSION_CAP_GRACE_MS) return null;
@@ -1729,7 +1742,7 @@ export class AgentSessionWrapper {
   }
 
   private isSessionRunningForReplacement(): boolean {
-    return this.inner.isBashRunning
+    return this.hasShellWork || this.inner.isBashRunning
       || this.inner.isStreaming
       || this.inner.isCompacting
       || this.pendingPromptCount > 0;
@@ -2013,6 +2026,7 @@ export class AgentSessionWrapper {
         return null;
 
       case "abort": {
+        this.toolWaits?.cancel();
         this.cloudSwarm?.cancel();
         this.composerQueue.pause();
         this.forceShutdownOnIdle = true;
@@ -2200,7 +2214,7 @@ export class AgentSessionWrapper {
       }
 
       case "navigate_tree": {
-        if (this.inner.isBashRunning) {
+        if (this.hasShellWork || this.inner.isBashRunning) {
           throw new Error("Cannot navigate while a shell command is running");
         }
         // `summarize` asks pi to summarize the branch being left onto the target (pi's
@@ -2486,6 +2500,7 @@ export class AgentSessionWrapper {
   destroy(): void {
     if (!this._alive) return;
     this._alive = false;
+    this.toolWaits?.cancel();
     this.cloudSwarm?.cancel();
     this.composerQueue.dispose();
     this.closingAt ??= Date.now();
@@ -2552,6 +2567,7 @@ export class AgentSessionWrapper {
     // Closing starts before the first await, so a request that arrives while
     // extensions shut down starts a fresh wrapper instead of prompting this one.
     this.closing = true;
+    this.toolWaits?.cancel();
     this.cloudSwarm?.cancel();
     this.closingAt ??= Date.now();
 
@@ -3667,7 +3683,7 @@ export async function setRpcSessionTools(
   }
 
   if (existing.isCloudSession?.() || cloudCwdIdentity(existing.cwd)) assertCloudRpcCommand("set_tools");
-  if (existing.isRunning()) throw new Error("Cannot change tools while the session is running");
+  if (existing.isRunning() || existing.hasShellWork) throw new Error("Cannot change tools while the session is running");
   if (existing.isChat()) {
     throw new Error("Tool presets are unavailable in chats.");
   }
@@ -3880,6 +3896,10 @@ export function notifyRunningChange(): void {
   for (const listener of listeners) {
     try { listener(ids); } catch { /* ignore listener errors */ }
   }
+}
+
+export function getShellWorkSessionIds(): string[] {
+  return Array.from(getRegistry().values()).filter((session) => session.hasShellWork).map((session) => session.sessionId);
 }
 
 export function getRunningRpcSessionIds(): string[] {
@@ -4227,6 +4247,7 @@ async function startUnlockedRpcSession(
     // are off when the server accepts connections from other machines.
     const chatFilesEnabled = legacyChat && !isNetworkExposedServer();
     const chatGrants = chatFilesEnabled ? new ChatFileGrants() : undefined;
+    const toolWaits = new SessionToolWaits();
     const chatSessionRef: {
       current?: { resourceLoader: { getSkills(): { skills: { filePath: string; baseDir: string }[] } } };
     } = {};
@@ -4316,12 +4337,13 @@ async function startUnlockedRpcSession(
               ...(chatWorkspace ? [] : [createReadOnlyMcpPolicyExtension()]),
               createArtifactGuideExtension(),
               ...(legacyChat ? [] : [
-                createProjectCommandBashExtension({ cwd: sessionCwd, settings: settingsManager }),
-                createProjectCommandPowerShellExtension({ cwd: sessionCwd }),
+                createProjectCommandBashExtension({ cwd: sessionCwd, settings: settingsManager, background: toolWaits.shell }),
+                createProjectCommandPowerShellExtension({ cwd: sessionCwd, background: toolWaits.shell }),
                 createSubagentExtension(
                   SUBAGENT_CONTROLLER.extensionRuntime,
                   () => listSubagentProfiles(sessionCwd),
                   isBuiltInSubagentsEnabled,
+                  toolWaits.getYieldSignal,
                 ),
               ]),
               ...(chatGrants ? [createChatDownloadsExtension({ grants: chatGrants })] : []),
@@ -4467,7 +4489,7 @@ async function startUnlockedRpcSession(
             changed: () => { invalidateSessionListCache(); notifyRunningChange(); },
           };
         }));
-    const cloudBridge = cloudTask !== undefined ? createCloudTools(cloudTask) : undefined;
+    const cloudBridge = cloudTask !== undefined ? createCloudTools(cloudTask, undefined, toolWaits.shell) : undefined;
     const { session: inner, modelFallbackMessage } = cloudBridge
       ? await createCloudAgentSession(sessionOptions,
           cloudMember ? cloudSwarmFileTools(cloudBridge) : [...cloudBridge, ...cloudSwarm!.tools()],
@@ -4541,6 +4563,7 @@ async function startUnlockedRpcSession(
       }
       : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
+      toolWaits,
       exactSystemPrompt,
       cloudTask,
       cloudSwarm,
