@@ -12,6 +12,14 @@ header when they still belong to that conversation.
 
 Settings › General › "Name sessions automatically" (`autoTitle` in Pi Web's `settings.json`, `lib/session-title-settings.ts`, `/api/session-title/settings`; off by default because it is one more request to the session's model) has the server run the same generator once: `AgentSessionWrapper.autoTitleAfterRun()` fires from `notifyAgentRunCompleteIfIdle()` after the first run that ends `done`, and only for a session with no name. It never renames a named session, re-checks the name before writing (the user may have renamed it meanwhile), and skips wrappers with suppressed completion notifications (subagents). A failure is logged and retried after the next run. The rename goes out as `session_info_changed`, which refreshes every sidebar and the topbar.
 
+## Responsive tool waits
+
+During a run the default send uses `prompt` with `streamingBehavior: "steer"`; Alt + send opts into the editable outbox. Only an admitted SDK `queue_update` with steering text releases supported waits. `SessionToolWaits` belongs to one wrapper: it stays signalled through the tool batch and resets when the SDK consumes or recalls the steer. It never runs two model turns concurrently.
+
+The built-in project Bash and PowerShell tools also yield after 10 seconds. The command keeps its original timeout. The wrapper stays loaded but accepts prompts while jobs are pending. Completion wakes the same conversation after settlement; the existing `subagentsActive` wire flag also delays completion notifications and scheduled-run accounting for these jobs. Stop cancels owned shell jobs and pending reports. This is not restart persistence. Direct `!` commands and user-provided tool overrides are not wrapped. See `lib/session-tool-waits.integration.test.mjs`.
+
+New subagents default to background unless explicitly configured otherwise. Foreground `Agent` and `get_subagent_result(wait: true)` release only their wait on steer. See `lib/subagent-parent-completion.integration.test.mjs`.
+
 ## Editable composer outbox
 
 `lib/composer-queue.ts` owns individually identified pending composer messages, including images.

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { stripTypeScriptTypes } from "node:module";
+import { Script } from "node:vm";
 
 const source = (await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const sessionItemSource = source.slice(source.indexOf("function SessionItem("));
@@ -89,6 +91,54 @@ test("subagent completion stays silent and never becomes unread", () => {
     source,
     /filter\(\(session\) => session\.relation\?\.kind !== "subagent"\)[\s\S]*?unreadEligibleIds\.has\(id\)/,
   );
+});
+
+test("idle between background turns does not mark a session unread or announce completion", () => {
+  const start = source.indexOf("    const previous = previousRunningSessionIdsRef.current;");
+  const body = source.slice(start, source.indexOf("\n  }, [", start));
+  // Each effect invocation gets its own local bindings, but shares the refs.
+  const complete = new Script(`{\n${stripTypeScriptTypes(body)}\n}`);
+  const id = "session-id";
+  const marked = [];
+  const notifications = [];
+  let chimes = 0;
+  let unread = new Set();
+  const context = {
+    allSessions: [{ id, name: "Shell session" }],
+    selectedSessionId: "other-session",
+    previousRunningSessionIdsRef: { current: new Set([id]) },
+    runningSessionIds: new Set(),
+    subagentsActiveSessionIds: new Set([id]),
+    previousSuppressedCompletionSessionIdsRef: { current: new Set() },
+    suppressedCompletionSessionIds: new Set(),
+    sessionUiRef: { current: { state: { sessions: {} } } },
+    SESSION_ID_PATTERN: /.*/,
+    isScheduledRunSession: () => false,
+    loadSessions() {},
+    setUnreadSessionIds: (update) => { unread = update(unread); },
+    chunkForSessionUiRequests: (ids) => ids.length ? [ids] : [],
+    applySessionUi: (change) => marked.push(change),
+    onBackgroundTaskDone: () => { chimes++; },
+    notifyDesktop: (notification) => notifications.push(notification),
+  };
+  complete.runInNewContext(context);
+  assert.equal(context.previousRunningSessionIdsRef.current.size, 0, "the running set is still the real foreground state");
+  assert.equal(unread.has(id), false);
+  assert.equal(marked.length, 0);
+  assert.equal(chimes, 0);
+  assert.equal(notifications.length, 0);
+
+  // The report starts a new real turn; the end of that turn produces one completion.
+  context.runningSessionIds = new Set([id]);
+  context.subagentsActiveSessionIds = new Set();
+  complete.runInNewContext(context);
+  context.runningSessionIds = new Set();
+  complete.runInNewContext(context);
+  assert.equal(unread.has(id), true);
+  assert.equal(marked.length, 1);
+  assert.equal(marked[0].unread, true);
+  assert.equal(chimes, 1);
+  assert.equal(notifications.length, 1);
 });
 
 test("includes project activity counts in accessible labels", () => {

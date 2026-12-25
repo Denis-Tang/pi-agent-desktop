@@ -618,6 +618,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     return listenForPanelEscape(document, () => setProjectPickerOpen(false));
   }, [projectPickerOpen]);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [subagentsActiveSessionIds, setSubagentsActiveSessionIds] = useState<Set<string>>(() => new Set());
   const [suppressedCompletionSessionIds, setSuppressedCompletionSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
@@ -655,6 +656,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         sessions: SessionInfo[];
         sessionListVersion: number;
         runningSessionIds?: string[];
+        subagentsActiveSessionIds?: string[];
         completionNotificationSuppressedSessionIds?: string[];
         chatWorkspaceCwd?: string | null;
       };
@@ -666,6 +668,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       // live SSE stream is connected, a slow session-list fetch cannot overwrite it.
       if (!sseAuthoritativeRef.current) {
         setRunningSessionIds(new Set(data.runningSessionIds ?? []));
+        setSubagentsActiveSessionIds(new Set(data.subagentsActiveSessionIds ?? []));
         setSuppressedCompletionSessionIds(new Set(data.completionNotificationSuppressedSessionIds ?? []));
       }
       // Drop markers for deleted sessions and for subagents, whose completion
@@ -901,6 +904,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         if (data.type !== "running") return;
         sseAuthoritativeRef.current = true;
         setRunningSessionIds(new Set(data.runningSessionIds ?? []));
+        setSubagentsActiveSessionIds(new Set(data.subagentsActiveSessionIds ?? []));
         setSuppressedCompletionSessionIds(new Set(data.completionNotificationSuppressedSessionIds ?? []));
         sessionUiRef.current.noteRevision(data.sessionUiStateRevision);
         if (typeof data.sessionListVersion === "number"
@@ -1023,8 +1027,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         .filter((session) => session.relation?.kind === "scheduled")
         .map((session) => session.id),
     );
+    // A background report starts a new turn: its end, not the idle gap, is the completion.
     const completedWithNotifications = completedInBackground.filter(
-      (id) => !previousSuppressedCompletionSessionIdsRef.current.has(id)
+      (id) => !subagentsActiveSessionIds.has(id)
+        && !previousSuppressedCompletionSessionIdsRef.current.has(id)
         && !suppressedCompletionSessionIds.has(id)
         && !knownSubagentIds.has(id)
         && !knownScheduledIds.has(id)
@@ -1073,7 +1079,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
     previousRunningSessionIdsRef.current = runningSessionIds;
     previousSuppressedCompletionSessionIdsRef.current = suppressedCompletionSessionIds;
-  }, [runningSessionIds, suppressedCompletionSessionIds, selectedSessionId, loadSessions, allSessions, onBackgroundTaskDone, applySessionUi]);
+  }, [runningSessionIds, subagentsActiveSessionIds, suppressedCompletionSessionIds, selectedSessionId, loadSessions, allSessions, onBackgroundTaskDone, applySessionUi]);
 
   // A session that just started running has no row yet: pi had not flushed it
   // to disk when the list was last fetched. /api/sessions merges live runs, so

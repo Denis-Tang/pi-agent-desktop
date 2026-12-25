@@ -337,8 +337,8 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
   soundEnabledRef.current = soundEnabled;
   const extensionDialogShownRef = useRef(false);
   const wrappedOnAgentEnd = useCallback((end: AgentEndInfo) => {
-    // A stopped run did not finish anything: no completion sound (pi's `agent_settled.aborted`).
-    if (!end.aborted && completionNotificationsEnabled && soundEnabledRef.current) {
+    // A stopped run or one with a background report still pending does not announce completion.
+    if (!end.aborted && !end.subagentsActive && completionNotificationsEnabled && soundEnabledRef.current) {
       playDoneSoundRef.current();
     }
     onAgentEnd?.(end);

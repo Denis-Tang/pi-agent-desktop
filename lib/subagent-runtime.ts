@@ -66,6 +66,7 @@ interface HostSession {
   readonly cwd: string;
   isAlive(): boolean;
   isRunning(): boolean;
+  refreshBackgroundContext?(): void;
   waitUntilReady(): Promise<void>;
   waitForCompactionContinuation?(): Promise<void> | undefined;
   /**
@@ -302,9 +303,8 @@ function getSubagentRuns(): Map<string, StoredSubagentExecution> {
 
 /**
  * Take a run out of the run map unless a newer run of that session took its place; true when it
- * was still there. Runs call it from `finally` too: a throw before the result entry is written (a
- * session file append failing) must not leave it there, where it would read as running and keep
- * `hasUnsettledSubagentRun()` true for its parent until the server restarts.
+ * was still there. The queue's rejection path settles and drops a run even if writing its result
+ * failed. An enqueue failure drops it directly because the caller receives the error.
  */
 function dropSubagentRun(sessionId: string, stored: StoredSubagentExecution): boolean {
   const runs = getSubagentRuns();
@@ -629,6 +629,24 @@ function childModelRuntime(parent: HostSession): ModelRuntime {
 export function createSubagentController(
   dependencies: SubagentRuntimeDependencies,
 ): SubagentController {
+  /** Hand off the run to any requested notification before the parent can see it as settled. */
+  function settleRun(
+    request: StartSubagentRequest | ResumeSubagentRequest,
+    stored: StoredSubagentExecution,
+    result: SubagentRunInfo,
+    resolveCompletion: (run: SubagentRunInfo) => void,
+  ): void {
+    stored.run = result;
+    try {
+      request.onSettled?.(result);
+    } catch (error) {
+      console.error("[pi-web] failed to hand off subagent completion:", error instanceof Error ? error.message : error);
+    }
+    const dropped = dropSubagentRun(result.sessionId, stored);
+    resolveCompletion(result);
+    if (dropped) dependencies.invalidateSessionList();
+  }
+
   async function start(request: StartSubagentRequest): Promise<SubagentExecution> {
     const enabled = dependencies.isBuiltInSubagentsEnabled ?? isBuiltInSubagentsEnabled;
     if (!enabled()) throw new Error("Pi Web built-in sub-agents are disabled");
@@ -897,8 +915,6 @@ export function createSubagentController(
           });
           stored.run = result;
           request.onUpdate?.(result);
-          getSubagentRuns().delete(initialRun.sessionId);
-          dependencies.invalidateSessionList();
           return result;
         }
         stored.run = { ...stored.run, status: "running" };
@@ -947,39 +963,28 @@ export function createSubagentController(
         result = recordResult(sessionManager, result);
         stored.run = result;
         request.onUpdate?.(result);
-        getSubagentRuns().delete(initialRun.sessionId);
-        dependencies.invalidateSessionList();
         return result;
       };
-      const execute = async (): Promise<SubagentRunInfo> => {
-        try {
-          return await runToResult();
-        } finally {
-          if (dropSubagentRun(initialRun.sessionId, stored)) dependencies.invalidateSessionList();
-        }
+      const finish = (result: SubagentRunInfo) => {
+        request.signal?.removeEventListener("abort", handleParentAbort);
+        settleRun(request, stored, result, resolveCompletion);
       };
 
       const finishQueuedAbort = async () => {
         if (stored.run.status !== "queued") return;
-        try {
-          const result: SubagentRunInfo = { ...initialRun, status: "aborted", completedAt: new Date().toISOString() };
-          const cleanupError = await cleanupWorktree(parent.cwd, isolatedWorktree);
-          const finalResult = recordResult(sessionManager, cleanupError ? { ...result, worktreeCleanupError: cleanupError } : result);
-          stored.run = finalResult;
-          request.onUpdate?.(finalResult);
-          getSubagentRuns().delete(initialRun.sessionId);
-          dependencies.invalidateSessionList();
-          resolveCompletion(finalResult);
-        } finally {
-          if (dropSubagentRun(initialRun.sessionId, stored)) dependencies.invalidateSessionList();
-        }
+        const result: SubagentRunInfo = { ...initialRun, status: "aborted", completedAt: new Date().toISOString() };
+        const cleanupError = await cleanupWorktree(parent.cwd, isolatedWorktree);
+        const finalResult = recordResult(sessionManager, cleanupError ? { ...result, worktreeCleanupError: cleanupError } : result);
+        stored.run = finalResult;
+        request.onUpdate?.(finalResult);
+        finish(finalResult);
       };
       let queued: ReturnType<SubagentQueue<SubagentRunInfo>["enqueue"]>;
       try {
         queued = getSubagentQueue().enqueue(
           parentSessionId,
           readSubagentSettings().maxConcurrent,
-          execute,
+          runToResult,
           (state) => {
             if (state === "queued") {
               sessionManager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "queued" });
@@ -997,10 +1002,10 @@ export function createSubagentController(
       }
       stored.cancelQueued = queued.cancel;
       if (stored.abortRequested) queued.cancel();
-      void queued.promise.then(resolveCompletion, (error) => {
-        if (dropSubagentRun(initialRun.sessionId, stored)) dependencies.invalidateSessionList();
-        resolveCompletion({ ...initialRun, status: "failed", completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) });
-      });
+      void queued.promise.then((run) => {
+        // Queue cancellation already settled the run in finishQueuedAbort().
+        if (run) finish(run);
+      }, (error) => finish({ ...initialRun, status: "failed", completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) }));
 
       return { run: stored.run, completion: stored.completion };
     } catch (error) {
@@ -1031,6 +1036,7 @@ export function createSubagentController(
     }
     if (!wrapper.isAlive()) throw new Error("Subagent session is no longer available");
     if (wrapper.isRunning()) throw new Error("Subagent is already running");
+    wrapper.refreshBackgroundContext?.();
     // Checked again after the awaits above: two parallel `resume` calls of one child both read it
     // settled, and the second would replace the first's stored run and prompt the session twice.
     // Nothing below awaits before dispatchRun() stores this run.
@@ -1086,8 +1092,6 @@ export function createSubagentController(
       if (stored.abortRequested) {
         const result = recordResult(manager, { ...initialRun, status: "aborted", completedAt: new Date().toISOString() });
         stored.run = result;
-        getSubagentRuns().delete(request.sessionId);
-        resolveCompletion(result);
         return result;
       }
       stored.run = { ...stored.run, status: "running" };
@@ -1135,33 +1139,22 @@ export function createSubagentController(
       result = recordResult(manager, result);
       stored.run = result;
       request.onUpdate?.(result);
-      getSubagentRuns().delete(request.sessionId);
-      dependencies.invalidateSessionList();
       return result;
     };
-    const execute = async (): Promise<SubagentRunInfo> => {
-      try {
-        return await runToResult();
-      } finally {
-        if (dropSubagentRun(request.sessionId, stored)) dependencies.invalidateSessionList();
-      }
+    const finish = (result: SubagentRunInfo) => {
+      request.signal?.removeEventListener("abort", handleParentAbort);
+      settleRun(request, stored, result, resolveCompletion);
     };
-    const finishQueuedAbort = () => {
+    const finishQueuedAbort = async () => {
       if (stored.run.status !== "queued") return;
-      try {
-        const result = recordResult(manager, { ...initialRun, status: "aborted", completedAt: new Date().toISOString() });
-        stored.run = result;
-        request.onUpdate?.(result);
-        getSubagentRuns().delete(request.sessionId);
-        dependencies.invalidateSessionList();
-        resolveCompletion(result);
-      } finally {
-        if (dropSubagentRun(request.sessionId, stored)) dependencies.invalidateSessionList();
-      }
+      const result = recordResult(manager, { ...initialRun, status: "aborted", completedAt: new Date().toISOString() });
+      stored.run = result;
+      request.onUpdate?.(result);
+      finish(result);
     };
     let queued: ReturnType<SubagentQueue<SubagentRunInfo>["enqueue"]>;
     try {
-      queued = getSubagentQueue().enqueue(parentSessionId, readSubagentSettings().maxConcurrent, execute, (state) => {
+      queued = getSubagentQueue().enqueue(parentSessionId, readSubagentSettings().maxConcurrent, runToResult, (state) => {
         if (state === "queued") manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "queued" });
         stored.run = { ...stored.run, status: state };
         request.onUpdate?.(stored.run);
@@ -1174,10 +1167,9 @@ export function createSubagentController(
     }
     stored.cancelQueued = queued.cancel;
     if (stored.abortRequested) queued.cancel();
-    void queued.promise.then(resolveCompletion, (error) => {
-      if (dropSubagentRun(request.sessionId, stored)) dependencies.invalidateSessionList();
-      resolveCompletion({ ...initialRun, status: "failed", completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) });
-    });
+    void queued.promise.then((run) => {
+      if (run) finish(run);
+    }, (error) => finish({ ...initialRun, status: "failed", completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) }));
     return { run: stored.run, completion };
   }
 
@@ -1243,6 +1235,7 @@ export function createSubagentController(
     }
     if (takeResultConsumed(run)) return;
     if (!parent.isAlive()) throw new Error(`Parent session is no longer available: ${run.parentSessionId}`);
+    parent.refreshBackgroundContext?.();
     const delivery = parent.inner.sendCustomMessage(parentNotificationMessage(run), { deliverAs: "followUp", triggerTurn: true });
     // pi starts the turn before its first await, and resolves only once that turn settled. From
     // here the parent's own run stands for this result: its end must not see the result as pending.

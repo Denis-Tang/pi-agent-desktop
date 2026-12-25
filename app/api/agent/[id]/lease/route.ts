@@ -25,7 +25,7 @@ export async function POST(
     running: alive && session!.isRunning(),
     // An extension dialog waiting for an answer.
     awaitingInput: alive && session!.isAwaitingInput(),
-    // A subagent under this session, at any depth, whose end starts a turn here.
-    subagentsActive: hasUnsettledSubagentRun(id),
+    // Background work whose completion can start a turn here.
+    subagentsActive: session?.hasShellWork || hasUnsettledSubagentRun(id),
   }, { headers: { "Cache-Control": "no-store" } });
 }

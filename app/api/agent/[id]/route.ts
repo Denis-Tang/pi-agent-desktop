@@ -5,6 +5,7 @@ import { isCloudCwd } from "@/lib/cloud-cwd";
 import { isLocalRequest } from "@/lib/remote-access";
 import { startRpcSession, getRpcSession, evictStaleRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
 import { getComposerQueueVersion, getPendingComposerMessages } from "@/lib/composer-queue";
+import { hasUnsettledSubagentRun } from "@/lib/subagent-runtime";
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
 import { readRelayMark } from "@/lib/relay/mark";
 import { recordUsage } from "@/lib/telemetry/store";
@@ -115,6 +116,8 @@ export async function GET(
     }
 
     const state = await session.send({ type: "get_state" }) as Record<string, unknown>;
+    // Silence intermediate settlements when the client recovers a missed terminal event.
+    if (session.hasShellWork || hasUnsettledSubagentRun(id)) state.subagentsActive = true;
     // Status reads leave out the system prompt, most of the reply (agentStatusUrl()).
     if (new URL(req.url).searchParams.get("systemPrompt") === "0") delete state.systemPrompt;
     return NextResponse.json({ running: true, state });

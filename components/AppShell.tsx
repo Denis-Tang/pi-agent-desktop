@@ -1656,6 +1656,7 @@ export function AppShell() {
     // An open update reminder holds the same corner; the next complex run tries again.
     if (
       end
+      && !end.subagentsActive
       && !isHiddenRelation(selectedSession?.relation)
       && !document.querySelector(".native-update-reminder")
       && shouldShowStarPrompt(loadStarPromptState(), end, Date.now())
@@ -1664,8 +1665,8 @@ export function AppShell() {
     }
     if (selectedSession) hydrateSelectedSession(selectedSession.id);
 
-    // A stopped run did not finish a task: refresh, but announce nothing.
-    if (end?.aborted) return;
+    // An aborted turn or one waiting for a background report refreshes silently.
+    if (end?.aborted || end?.subagentsActive) return;
     if (isHiddenRelation(selectedSession?.relation)) return;
     if (!shouldShowBrowserNotification()) return;
     const targetSession = selectedSession;

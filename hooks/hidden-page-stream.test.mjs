@@ -289,6 +289,43 @@ test("a running session keeps its stream while hidden and lets go a grace after 
   }
 });
 
+for (const terminal of ["prompt_done", "agent_settled", "status poll"]) {
+  test(`${terminal} unlocks the conversation without announcing completion while background work is active`, async () => {
+    const state = await setup();
+    try {
+      await connectIdle(state, {
+        runState: { isAgentRunActive: true, isPromptRunning: terminal === "prompt_done" },
+      });
+      const [source] = state.open();
+      assert.equal(state.hook.result.agentRunning, true);
+
+      if (terminal === "status poll") {
+        state.server.state = { isRunning: false, subagentsActive: true };
+        await state.tick(15_000);
+      } else {
+        source.emit({ type: "agent_settled", subagentsActive: true });
+        if (terminal === "prompt_done") source.emit({ type: terminal, subagentsActive: true });
+        await settle();
+        state.hook.flush();
+      }
+      assert.equal(state.hook.result.agentRunning, false);
+      assert.equal(state.ends.length, 1);
+      assert.equal(state.ends[0].subagentsActive, true, "refresh without completion feedback");
+      assert.deepEqual(state.sources, [source], "use the existing event connection");
+
+      source.emit({ type: "agent_start" });
+      source.emit({ type: "agent_settled" });
+      await settle();
+      state.hook.flush();
+      assert.equal(state.hook.result.agentRunning, false);
+      assert.equal(state.ends.length, 2);
+      assert.notEqual(state.ends[1].subagentsActive, true, "the report turn can announce completion");
+    } finally {
+      await teardown(state);
+    }
+  });
+}
+
 test("the server's own run at the end of the grace keeps the stream", async () => {
   const state = await setup();
   try {

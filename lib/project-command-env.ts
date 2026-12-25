@@ -5,10 +5,12 @@ import {
   createPowerShellToolDefinition,
   getAgentDir,
   type BashOperations,
+  type ExtensionAPI,
   type InlineExtension,
   type LoadExtensionsResult,
 } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
+import type { BackgroundShell } from "./background-shell.ts";
 import { isDesktopServerEnvironment, isDesktopServerVariable, isHostSecretVariable } from "./host-env.ts";
 
 const HOST_EXTENSION_NAME = "pi-web-project-command-environment";
@@ -151,15 +153,43 @@ export function createProjectCommandBashOperations(
   };
 }
 
+type ShellToolExecute = ReturnType<typeof createBashToolDefinition>["execute"];
+
+// Nested callers must await the real structured exit result, not a handoff notice.
+function trackNestedShellCalls(pi: ExtensionAPI, shell: "bash" | "powershell"): WeakSet<object> {
+  const nestedCalls = new WeakSet<object>();
+  pi.on("tool_call", (event) => {
+    // Pi passes these same validated params to execute. Key by params rather
+    // than guessing from the call ID; blocked calls need no cleanup.
+    if (event.toolName === shell && event.parentToolCallId !== undefined) nestedCalls.add(event.input);
+  });
+  return nestedCalls;
+}
+
+async function executeProjectShell(
+  background: BackgroundShell | undefined,
+  definition: ReturnType<typeof createBashToolDefinition>,
+  ...args: Parameters<ShellToolExecute>
+): ReturnType<ShellToolExecute> {
+  try {
+    return await definition.execute(...args);
+  } catch (error) {
+    if (!background?.isYield(error)) throw error;
+    return { content: [{ type: "text", text: error.message }], details: undefined };
+  }
+}
+
 export function createProjectCommandBashExtension(options: {
   cwd: string;
   settings: ProjectShellSettings;
+  background?: BackgroundShell;
 }): InlineExtension {
   return {
     name: HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
       const displayDefinition = createBashToolDefinition(options.cwd);
+      const nestedCalls = options.background && trackNestedShellCalls(pi, "bash");
       pi.registerTool({
         ...displayDefinition,
         // This stands in for pi's built-in bash, so like it, it is active only when named:
@@ -168,13 +198,13 @@ export function createProjectCommandBashExtension(options: {
         // `defaultTools` leaves out (#1235).
         defaultActive: false,
         execute(toolCallId, params, signal, onUpdate, context) {
+          const operations = createProjectCommandBashOperations({ shellPath: options.settings.getShellPath() });
+          const background = nestedCalls?.has(params) ? undefined : options.background;
           const executionDefinition = createBashToolDefinition(options.cwd, {
             commandPrefix: options.settings.getShellCommandPrefix(),
-            operations: createProjectCommandBashOperations({
-              shellPath: options.settings.getShellPath(),
-            }),
+            operations: background?.wrap("bash", operations) ?? operations,
           });
-          return executionDefinition.execute(toolCallId, params, signal, onUpdate, context);
+          return executeProjectShell(background, executionDefinition, toolCallId, params, signal, onUpdate, context);
         },
       });
     },
@@ -187,22 +217,23 @@ export function createProjectCommandBashExtension(options: {
  * registers `powershell` on every platform and resolves the PowerShell executable only
  * when a command runs, so this needs no platform check either.
  */
-export function createProjectCommandPowerShellExtension(options: { cwd: string }): InlineExtension {
+export function createProjectCommandPowerShellExtension(options: { cwd: string; background?: BackgroundShell }): InlineExtension {
   return {
     name: POWERSHELL_HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
+      const nestedCalls = options.background && trackNestedShellCalls(pi, "powershell");
       pi.registerTool({
         ...createPowerShellToolDefinition(options.cwd),
         // Active only when named (`defaultTools`, the PowerShell switch, a preset), as pi's own is (#1235).
         defaultActive: false,
         execute(toolCallId, params, signal, onUpdate, context) {
+          const operations = createProjectCommandBashOperations({ localOperations: createLocalPowerShellOperations() });
+          const background = nestedCalls?.has(params) ? undefined : options.background;
           const executionDefinition = createPowerShellToolDefinition(options.cwd, {
-            operations: createProjectCommandBashOperations({
-              localOperations: createLocalPowerShellOperations(),
-            }),
+            operations: background?.wrap("powershell", operations) ?? operations,
           });
-          return executionDefinition.execute(toolCallId, params, signal, onUpdate, context);
+          return executeProjectShell(background, executionDefinition, toolCallId, params, signal, onUpdate, context);
         },
       });
     },
