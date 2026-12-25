@@ -9,6 +9,7 @@ import {
   type LoadExtensionsResult,
 } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
+import type { BackgroundShell } from "./background-shell.ts";
 import { isDesktopServerEnvironment, isDesktopServerVariable, isHostSecretVariable } from "./host-env.ts";
 
 const HOST_EXTENSION_NAME = "pi-web-project-command-environment";
@@ -151,9 +152,25 @@ export function createProjectCommandBashOperations(
   };
 }
 
+type ShellToolExecute = ReturnType<typeof createBashToolDefinition>["execute"];
+
+async function executeProjectShell(
+  background: BackgroundShell | undefined,
+  definition: ReturnType<typeof createBashToolDefinition>,
+  ...args: Parameters<ShellToolExecute>
+): ReturnType<ShellToolExecute> {
+  try {
+    return await definition.execute(...args);
+  } catch (error) {
+    if (!background?.isYield(error)) throw error;
+    return { content: [{ type: "text", text: error.message }], details: undefined };
+  }
+}
+
 export function createProjectCommandBashExtension(options: {
   cwd: string;
   settings: ProjectShellSettings;
+  background?: BackgroundShell;
 }): InlineExtension {
   return {
     name: HOST_EXTENSION_NAME,
@@ -168,13 +185,12 @@ export function createProjectCommandBashExtension(options: {
         // `defaultTools` leaves out (#1235).
         defaultActive: false,
         execute(toolCallId, params, signal, onUpdate, context) {
+          const operations = createProjectCommandBashOperations({ shellPath: options.settings.getShellPath() });
           const executionDefinition = createBashToolDefinition(options.cwd, {
             commandPrefix: options.settings.getShellCommandPrefix(),
-            operations: createProjectCommandBashOperations({
-              shellPath: options.settings.getShellPath(),
-            }),
+            operations: options.background?.wrap("bash", operations) ?? operations,
           });
-          return executionDefinition.execute(toolCallId, params, signal, onUpdate, context);
+          return executeProjectShell(options.background, executionDefinition, toolCallId, params, signal, onUpdate, context);
         },
       });
     },
@@ -187,7 +203,7 @@ export function createProjectCommandBashExtension(options: {
  * registers `powershell` on every platform and resolves the PowerShell executable only
  * when a command runs, so this needs no platform check either.
  */
-export function createProjectCommandPowerShellExtension(options: { cwd: string }): InlineExtension {
+export function createProjectCommandPowerShellExtension(options: { cwd: string; background?: BackgroundShell }): InlineExtension {
   return {
     name: POWERSHELL_HOST_EXTENSION_NAME,
     hidden: true,
@@ -197,12 +213,11 @@ export function createProjectCommandPowerShellExtension(options: { cwd: string }
         // Active only when named (`defaultTools`, the PowerShell switch, a preset), as pi's own is (#1235).
         defaultActive: false,
         execute(toolCallId, params, signal, onUpdate, context) {
+          const operations = createProjectCommandBashOperations({ localOperations: createLocalPowerShellOperations() });
           const executionDefinition = createPowerShellToolDefinition(options.cwd, {
-            operations: createProjectCommandBashOperations({
-              localOperations: createLocalPowerShellOperations(),
-            }),
+            operations: options.background?.wrap("powershell", operations) ?? operations,
           });
-          return executionDefinition.execute(toolCallId, params, signal, onUpdate, context);
+          return executeProjectShell(options.background, executionDefinition, toolCallId, params, signal, onUpdate, context);
         },
       });
     },

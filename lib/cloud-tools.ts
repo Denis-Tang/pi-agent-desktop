@@ -1,6 +1,7 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execCloudTask } from "./cloud-task";
+import type { BackgroundShell } from "./background-shell";
 
 // cloud.py accepts 100,000 characters and returns at most 65,536 bytes. Stay
 // below both limits even with UTF-8 (and leave space for the output notice).
@@ -287,7 +288,7 @@ const filePath = Type.String({ description: "Relative POSIX path in the Debian t
 const number = (description: string, minimum = 1, maximum = Number.MAX_SAFE_INTEGER) =>
   Type.Optional(Type.Integer({ description, minimum, maximum }));
 
-export function createCloudTools(task: string, execute: typeof execCloudTask = execCloudTask): ToolDefinition[] {
+export function createCloudTools(task: string, execute: typeof execCloudTask = execCloudTask, background?: BackgroundShell): ToolDefinition[] {
   async function run(command: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!command.trim() || command.includes("\0") || Buffer.byteLength(command) > COMMAND_BYTES) {
@@ -332,12 +333,32 @@ PI_CLOUD_FILE_PY\n`;
       promptSnippet: "Execute POSIX sh commands in the remote Debian task repository",
       parameters: Type.Object({ command: Type.String(), timeout: number("Seconds to wait (maximum 180), including time in the task queue; a dispatched command may continue until the worker's deadline", 1, 180) }),
       async execute(_id, { command, timeout }, signal) {
-        if (timeout !== undefined) {
-          const deadline = AbortSignal.timeout(timeout * 1000);
-          signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        let output = "";
+        const remote = async (liveSignal?: AbortSignal) => {
+          if (timeout !== undefined) {
+            const deadline = AbortSignal.timeout(timeout * 1000);
+            liveSignal = liveSignal ? AbortSignal.any([liveSignal, deadline]) : deadline;
+          }
+          const { stdout, stderr, exitCode } = await run(command, liveSignal);
+          output = clipOutput([stdout, stderr].filter(Boolean).join(stdout.endsWith("\n") ? "" : "\n"));
+          return { exitCode };
+        };
+        let exitCode: number | null;
+        try {
+          const operations = background?.wrap("bash", {
+            async exec(_command, _cwd, options) {
+              const result = await remote(options.signal);
+              options.onData(Buffer.from(output));
+              return result;
+            },
+          });
+          ({ exitCode } = operations
+            ? await operations.exec(command, ".", { signal, onData: () => {} })
+            : await remote(signal));
+        } catch (error) {
+          if (background?.isYield(error)) return textResult(error.message);
+          throw error;
         }
-        const { stdout, stderr, exitCode } = await run(command, signal);
-        const output = clipOutput([stdout, stderr].filter(Boolean).join(stdout.endsWith("\n") ? "" : "\n"));
         if (exitCode !== 0) throw new Error(`Debian command exited with code ${exitCode}${output ? `\n${output}` : ""}`);
         return textResult(output || "(no output)", { exitCode });
       },
