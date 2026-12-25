@@ -34,6 +34,7 @@ import type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 export type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 import { isVerboseLogging } from "../bin/pi-web-options.js";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
+import { SessionToolWaits } from "./session-tool-waits";
 import { IDLE_SESSION_CAP_GRACE_MS, selectIdleSessionsToEvict, type IdleSessionCandidate, type IdleSessionCapLimits } from "./idle-session-cap";
 import type { AgentSession, LoadExtensionsResult, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { PRODUCT_NAME } from "./branding";
@@ -80,7 +81,7 @@ import {
   sideToolNames,
 } from "./side-session";
 import { SIDE_SESSION_NAME, sideChatNameFrom } from "./session-family";
-import { createSubagentController, getLiveSubagentStatus, hasUnsettledSubagentRun } from "./subagent-runtime";
+import { createSubagentController, getLiveSubagentStatus, getSessionIdsWithUnsettledSubagentRuns, hasUnsettledSubagentRun } from "./subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { generateSessionTitle } from "./session-title";
 import { isAutoTitleEnabled } from "./session-title-settings";
@@ -262,6 +263,7 @@ type ExtensionUiRequestBody = Record<string, unknown> & {
 type WrapperMcpHost = Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pick<McpHost, "debugSnapshot">>;
 
 type AgentSessionWrapperOptions = {
+  toolWaits?: SessionToolWaits;
   exactSystemPrompt?: () => string;
   chatOnly?: boolean;
   /** Standalone chats have a folder. Legacy chats share a restricted cwd. */
@@ -508,6 +510,7 @@ export class AgentSessionWrapper {
   private activeMutatingCommands = 0;
   private sessionReplacement: "fork" | "clone" | null = null;
   private agentRunNeedsCompletion = false;
+  private awaitingSettlement = false;
   // Whether the last run ended because it was stopped (pi 1.1's `agent_settled.aborted`), not finished.
   private lastRunAborted = false;
   private readonly manualCompactionWork = new Set<Promise<void>>();
@@ -576,6 +579,8 @@ export class AgentSessionWrapper {
   private idleLastResetAt: number | null = null;
   private lastEventType: string | null = null;
   private lastEventAt: number | null = null;
+  private readonly toolWaits?: SessionToolWaits;
+  get hasShellWork(): boolean { return this.toolWaits?.active === true; }
   private lastCommandType: string | null = null;
   private lastCommandAt: number | null = null;
 
@@ -583,6 +588,10 @@ export class AgentSessionWrapper {
     public readonly inner: AgentSessionLike,
     options: AgentSessionWrapperOptions = {},
   ) {
+    this.toolWaits = options.toolWaits;
+    // The SDK can report idle before asynchronous settlement hooks have returned.
+    this.toolWaits?.bind(inner, () => this.isAlive() && !this.awaitingSettlement && !this.isRunning(),
+      () => this.refreshBackgroundContext());
     this.exactSystemPrompt = options.exactSystemPrompt;
     this.policy = deriveSessionPolicy(options);
     this.onAgentRunComplete = options.onAgentRunComplete;
@@ -768,12 +777,31 @@ export class AgentSessionWrapper {
     if (!this.isAlive() || this.isRunning()) return false;
     // A prompt whose delivery failed after a compaction exists only here, waiting for Recall.
     if (this.parkedDuringCompaction.length > 0) return false;
-    const diskLatestId = readLatestSessionEntryId(this.sessionFile);
-    if (!diskLatestId || this.inner.sessionManager.getEntry(diskLatestId)) return false;
-    if (this.isRunning()) return false;
+    if (!this.diskAhead() || this.isRunning()) return false;
+    if (this.hasShellWork) {
+      this.refreshTranscript();
+      return false;
+    }
     this.destroy();
     invalidateSessionListCache();
     return true;
+  }
+
+  private diskAhead(): boolean {
+    const id = readLatestSessionEntryId(this.sessionFile);
+    return !!id && !this.inner.sessionManager.getEntry(id);
+  }
+
+  // Automatic reports bypass HTTP admission. Reload the canonical leaf without
+  // disposing the wrapper that owns the live jobs and scheduled-run listeners.
+  refreshBackgroundContext(): void {
+    if (!this.isRunning() && this.diskAhead()) this.refreshTranscript();
+  }
+
+  private refreshTranscript(): void {
+    this.inner.sessionManager.setSessionFile(this.sessionFile);
+    this.inner.refreshContext?.();
+    invalidateSessionListCache();
   }
 
   getPendingPromptPreview() {
@@ -875,6 +903,9 @@ export class AgentSessionWrapper {
     this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
       this.lastEventType = typeof event.type === "string" ? event.type : null;
       this.lastEventAt = Date.now();
+      if (event.type === "queue_update" && Array.isArray(event.steering)) {
+        this.toolWaits?.setSteering(event.steering.length > 0);
+      }
       if (event.type === "agent_start") {
         this.agentRunNeedsCompletion = true;
         this.runStartedAt ??= Date.now();
@@ -885,8 +916,12 @@ export class AgentSessionWrapper {
       }
       if (event.type === "auto_retry_start") this.retrying = true;
       if (event.type === "auto_retry_end" || event.type === "agent_start") this.retrying = false;
-      if (event.type === "agent_settled") this.lastRunAborted = event.aborted === true;
+      if (event.type === "agent_settled") {
+        this.awaitingSettlement = false;
+        this.lastRunAborted = event.aborted === true;
+      }
       if (event.type === "agent_end") {
+        this.awaitingSettlement = true;
         this.lastRunOutcome = agentRunOutcome(event);
         invalidateSessionListCache();
         notifyRunningChange();
@@ -984,6 +1019,7 @@ export class AgentSessionWrapper {
   }
 
   private notifyAgentRunCompleteIfIdle(): void {
+    this.toolWaits?.scheduleDelivery();
     if (!this.isRunning()) this.runStartedAt = null;
     if (!this.agentRunNeedsCompletion || this.isRunning() || this.composerQueue.snapshot().length) return;
     this.agentRunNeedsCompletion = false;
@@ -998,7 +1034,7 @@ export class AgentSessionWrapper {
     if (this.suppressCompletionNotifications) return;
     // A subagent of this session is still at work: each report starts a run here, and the run
     // after the last one is the end of the task (#1434).
-    if (hasUnsettledSubagentRun(this.sessionId)) return;
+    if (this.hasShellWork || hasUnsettledSubagentRun(this.sessionId)) return;
     this.autoTitleAfterRun();
     recordRecentRunOutcome(this.sessionId, this.lastFinishedRun);
     // A stopped run still reports its "aborted" outcome; listeners decide what to announce.
@@ -1090,7 +1126,7 @@ export class AgentSessionWrapper {
 
   /** The end of a run of this session's, marked when its subagents keep the task going: no chime yet. */
   private withSubagentsActive(event: AgentEvent): AgentEvent {
-    return hasUnsettledSubagentRun(this.sessionId) ? { ...event, subagentsActive: true } : event;
+    return this.hasShellWork || hasUnsettledSubagentRun(this.sessionId) ? { ...event, subagentsActive: true } : event;
   }
 
   /** Parked prompts as queue rows: a plain one is a steer, as the TUI parks Enter during compaction. */
@@ -1405,6 +1441,7 @@ export class AgentSessionWrapper {
       return await operation();
     } finally {
       this.resetIdleTimer();
+      this.toolWaits?.scheduleDelivery();
       // Abort/compact settle outside the run broadcasts above when the
       // session was idle beforehand (nothing to abort, compact finished
       // without touching a run).
@@ -1543,7 +1580,7 @@ export class AgentSessionWrapper {
       this.idleDeadlineAt = null;
       // A subagent run that waits for a slot (or its MCP servers) holds this SDK session and will
       // prompt it: disposing it now would leave that run on a dead session that records nothing (#1590).
-      if (!this.forceShutdownOnIdle && (this.isRunning() || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
+      if (!this.forceShutdownOnIdle && (this.isRunning() || this.hasShellWork || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
         sessionId: this.sessionId,
         sessionFile: this.sessionFile || undefined,
       }))) {
@@ -1630,7 +1667,7 @@ export class AgentSessionWrapper {
    * disk yet is never a candidate: shutting it down would lose it.
    */
   idleCapCandidate(now: number = Date.now()): IdleSessionCandidate | null {
-    if (!this.isAlive() || this.isRunning() || this.forceShutdownOnIdle) return null;
+    if (!this.isAlive() || this.isRunning() || this.hasShellWork || this.forceShutdownOnIdle) return null;
     if (this.listeners.size > 0 || this.pendingUiRequests.size > 0 || this.activeCustomUis.size > 0) return null;
     if (this.composerQueue.snapshot().length > 0) return null;
     if (now - this.lastUsedAt < IDLE_SESSION_CAP_GRACE_MS) return null;
@@ -1677,7 +1714,7 @@ export class AgentSessionWrapper {
   }
 
   private isSessionRunningForReplacement(): boolean {
-    return this.inner.isBashRunning
+    return this.hasShellWork || this.inner.isBashRunning
       || this.inner.isStreaming
       || this.inner.isCompacting
       || this.pendingPromptCount > 0;
@@ -1694,7 +1731,7 @@ export class AgentSessionWrapper {
     }
   }
 
-  async send(command: Record<string, unknown>): Promise<unknown> {
+  async send(command: Record<string, unknown>, admissionSignal?: AbortSignal): Promise<unknown> {
     const type = command.type as string;
     // A status read (the chat's reconciliation, every few seconds while it runs) would hide the
     // last command that did something; it never resets the idle timer either.
@@ -1719,6 +1756,7 @@ export class AgentSessionWrapper {
       if (type !== "get_state") this.resetIdleTimer();
       if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
       else if (type === "get_state") await this.waitForStateRead();
+      admissionSignal?.throwIfAborted();
       if (this.sessionReplacement && !allowedDuringReplacement) {
         throw new Error("Session is being copied to a new session");
       }
@@ -1757,6 +1795,7 @@ export class AgentSessionWrapper {
         // this submission starts a run or joins its streaming queue.
         const releaseAdmission = await this.acquirePromptAdmission();
         try {
+          admissionSignal?.throwIfAborted();
           if (this.inner.isBashRunning) {
             throw new Error("Cannot send a prompt while a shell command is running");
           }
@@ -1860,6 +1899,7 @@ export class AgentSessionWrapper {
           if (!streamingBehavior) this.lastRunAborted = false;
           let prompt: Promise<void>;
           try {
+            admissionSignal?.throwIfAborted();
             prompt = this.inner.prompt(command.message as string, {
               ...(promptImages?.length ? { images: promptImages } : {}),
               ...(streamingBehavior ? { streamingBehavior } : {}),
@@ -1940,6 +1980,8 @@ export class AgentSessionWrapper {
         return null;
 
       case "abort": {
+        this.emit({ type: "session_stop_requested" });
+        this.toolWaits?.cancel();
         this.composerQueue.pause();
         this.forceShutdownOnIdle = true;
         // Arm the forced cleanup now: the reset above ran before this flag,
@@ -2135,7 +2177,7 @@ export class AgentSessionWrapper {
       }
 
       case "navigate_tree": {
-        if (this.inner.isBashRunning) {
+        if (this.hasShellWork || this.inner.isBashRunning) {
           throw new Error("Cannot navigate while a shell command is running");
         }
         // `summarize` asks pi to summarize the branch being left onto the target (pi's
@@ -2380,6 +2422,7 @@ export class AgentSessionWrapper {
         } finally {
           this.resetIdleTimer();
           invalidateSessionListCache();
+          this.toolWaits?.scheduleDelivery();
           // executeBash emits no start/end SDK events (only output deltas);
           // keep the running-events stream in sync from the RPC boundary.
           notifyRunningChange();
@@ -2420,6 +2463,7 @@ export class AgentSessionWrapper {
   destroy(): void {
     if (!this._alive) return;
     this._alive = false;
+    this.toolWaits?.cancel();
     this.composerQueue.dispose();
     this.closingAt ??= Date.now();
     this.disposeMcpHost();
@@ -2485,6 +2529,7 @@ export class AgentSessionWrapper {
     // Closing starts before the first await, so a request that arrives while
     // extensions shut down starts a fresh wrapper instead of prompting this one.
     this.closing = true;
+    this.toolWaits?.cancel();
     this.closingAt ??= Date.now();
 
     this.shutdownPromise = (async () => {
@@ -3620,7 +3665,7 @@ export async function setRpcSessionTools(
   }
 
   if (existing.isCloudSession?.() || cloudCwdIdentity(existing.cwd)) rejectRemoteSession();
-  if (existing.isRunning()) throw new Error("Cannot change tools while the session is running");
+  if (existing.isRunning() || existing.hasShellWork) throw new Error("Cannot change tools while the session is running");
   if (existing.isChat()) {
     throw new Error("Tool presets are unavailable in chats.");
   }
@@ -3834,6 +3879,14 @@ export function notifyRunningChange(): void {
   for (const listener of listeners) {
     try { listener(ids); } catch { /* ignore listener errors */ }
   }
+}
+
+export function getBackgroundWorkSessionIds(): string[] {
+  const ids = new Set(getSessionIdsWithUnsettledSubagentRuns());
+  for (const session of getRegistry().values()) {
+    if (session.hasShellWork) ids.add(session.sessionId);
+  }
+  return [...ids];
 }
 
 export function getRunningRpcSessionIds(): string[] {
@@ -4169,6 +4222,7 @@ async function startUnlockedRpcSession(
     // are off when the server accepts connections from other machines.
     const chatFilesEnabled = legacyChat && !isNetworkExposedServer();
     const chatGrants = chatFilesEnabled ? new ChatFileGrants() : undefined;
+    const toolWaits = new SessionToolWaits();
     const chatSessionRef: {
       current?: { resourceLoader: { getSkills(): { skills: { filePath: string; baseDir: string }[] } } };
     } = {};
@@ -4274,12 +4328,13 @@ async function startUnlockedRpcSession(
               ...(chatWorkspace ? [] : [createReadOnlyMcpPolicyExtension()]),
               createArtifactGuideExtension(),
               ...(legacyChat ? [] : [
-                createProjectCommandBashExtension({ cwd: sessionCwd, settings: settingsManager }),
-                createProjectCommandPowerShellExtension({ cwd: sessionCwd }),
+                createProjectCommandBashExtension({ cwd: sessionCwd, settings: settingsManager, background: toolWaits.shell }),
+                createProjectCommandPowerShellExtension({ cwd: sessionCwd, background: toolWaits.shell }),
                 createSubagentExtension(
                   SUBAGENT_CONTROLLER.extensionRuntime,
                   () => listSubagentProfiles(sessionCwd),
                   isBuiltInSubagentsEnabled,
+                  toolWaits.getYieldSignal,
                 ),
               ]),
               ...(chatGrants ? [createChatDownloadsExtension({ grants: chatGrants })] : []),
@@ -4475,6 +4530,7 @@ async function startUnlockedRpcSession(
       }
       : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
+      toolWaits,
       exactSystemPrompt,
       chatOnly,
       chatWorkspace: chatWorkspace && !subagentResources,
