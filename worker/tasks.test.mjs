@@ -248,6 +248,170 @@ test('stop, interruption and duplicate follow-ups do not replay turns', { timeou
   assert.equal(seen.filter(event => userText(event.body) === 'crash').length, 1);
 });
 
+function bashCall(res, command, timeout) {
+  stream(res, { tool_calls: [{ index: 0, id: 'background-shell', type: 'function',
+    function: { name: 'bash', arguments: JSON.stringify({ command, timeout }) } }] }, 'tool_calls');
+}
+
+const gatedBash = 'printf started > bash-started; while ! test -f release-bash; do sleep .05; done; printf shell-output; printf done > bash-finished';
+
+test('an explicit followUp waits; a steer yields the same Bash early, and the run reports its completion', { timeout: 25_000 }, async t => {
+  let repo;
+  const release = () => repo && writeFile(join(repo, 'release-bash'), '').catch(() => {});
+  t.after(release);
+  const { rpc, tasks, dir, seen } = await fixture(t, (body, res) => {
+    const text = userText(body);
+    if (!body.messages.some(message => message.role === 'tool') && text === 'first') return bashCall(res, gatedBash, 20);
+    if (text.startsWith('Background shell task ')) {
+      if (body.messages.at(-1).role === 'tool') return stream(res, { content: 'Reported the shell result.' }, 'stop');
+      const id = /shell-[a-f0-9-]+/.exec(text)[0];
+      return stream(res, { tool_calls: [{ index: 0, id: 'read-completion', type: 'function',
+        function: { name: 'read_background_shell', arguments: JSON.stringify({ id }) } }] }, 'tool_calls');
+    }
+    stream(res, { content: `Answered ${text}.` }, 'stop');
+  });
+  const req = start();
+  repo = join(dir(req.id), 'repo');
+  const status = () => tasks({ action: 'status', id: req.id });
+  const { runKey } = await rpc(req);
+  const runDir = join(dir(req.id), 'runs', runKey);
+  await until(() => fs.existsSync(join(repo, 'bash-started')), Boolean);
+  const send = (prompt, streamingBehavior) => ({ action: 'send', id: req.id, requestId: randomUUID(), prompt,
+    streamingBehavior, expectedRunKey: runKey });
+  await assert.rejects(tasks(send('invalid', 'nextTurn')), /Invalid streaming behavior/);
+  await assert.rejects(tasks({ ...send('stale', 'steer'), expectedRunKey: randomUUID() }), /Worker run has changed/);
+  await assert.rejects(tasks({ ...send('invalid key', 'steer'), expectedRunKey: '../invalid' }), /Invalid expected run key/);
+  const follow = send('follow-up', 'followUp');
+  assert.equal((await rpc(follow)).runKey, runKey);
+  const events = async () => (await readFile(join(runDir, 'events.jsonl'), 'utf8')).trimEnd().split('\n')
+    .filter(Boolean).map(line => JSON.parse(line).event);
+  await until(events, value => value.some(event => event?.type === 'queue_update' && event.followUp.includes('follow-up')));
+  assert.equal(seen.length, 1, 'followUp must not yield the active Bash');
+  const steer = send('steer now', 'steer');
+  assert.equal((await rpc(steer)).runKey, runKey);
+  assert.equal((await rpc(steer)).runKey, runKey); // Retransmitted request id is not queued twice.
+  await until(status, value => value.output === 'Answered follow-up.', 5_000);
+  assert.deepEqual(seen.map(({ body }) => userText(body)), ['first', 'steer now', 'follow-up']);
+  assert.match(JSON.stringify(seen[1].body.messages), /shell-[a-f0-9-]+ \(bash\) is still running/);
+  assert.equal((await status()).state, 'running');
+  assert.equal(fs.existsSync(join(repo, 'bash-finished')), false);
+  // The SDK turn is done, but the Worker is still serving this run. A new
+  // message must be processed before the background command is released.
+  assert.equal((await rpc(send('while idle', 'steer'))).runKey, runKey);
+  await until(status, value => value.output === 'Answered while idle.', 5_000);
+  assert.equal(fs.existsSync(join(repo, 'bash-finished')), false);
+  await release();
+  const outcome = await until(status, terminal);
+  assert.equal(outcome.state, 'completed');
+  assert.equal(outcome.runKey, runKey);
+  assert.equal(outcome.output, 'Reported the shell result.');
+  assert.equal(await readFile(join(repo, 'bash-finished'), 'utf8'), 'done');
+  assert.equal(userText(seen[3].body), 'while idle');
+  assert.match(userText(seen[4].body), /^Background shell task shell-[a-f0-9-]+ \(bash\) completed successfully/);
+  assert.doesNotMatch(userText(seen[4].body), /shell-output/);
+  assert.match(JSON.stringify(seen[5].body.messages.at(-1)), /"role":"tool".*shell-output/);
+  assert.equal((await events()).filter(event => event?.type === 'message_end' && event.message.customType === 'pi-background-bash:completion').length, 1);
+  assert.deepEqual(await Promise.all(fs.readdirSync(join(runDir, 'closed-inbox')).map(name =>
+    readFile(join(runDir, 'closed-inbox', name), 'utf8'))), Array(3).fill('{"status":"consumed"}'));
+  assert.deepEqual(await tasks(steer), outcome); // Retry on a closed inbox returns the same receipt, not a new run.
+  await assert.rejects(tasks(send('late with key', 'steer')), /Worker run is closed/);
+  await assert.rejects(tasks({ ...send('late without key', 'followUp'), expectedRunKey: undefined }), /Worker run is closed/);
+  assert.equal((await status()).runKey, runKey);
+  assert.equal(fs.readdirSync(join(dir(req.id), 'runs')).length, 1);
+});
+
+test('Bash yields automatically after ten seconds and keeps its original timeout', { timeout: 25_000 }, async t => {
+  const { tasks, dir, seen } = await fixture(t, (body, res) => {
+    if (userText(body) === 'first' && !body.messages.some(message => message.role === 'tool')) {
+      return bashCall(res, gatedBash, 13);
+    }
+    stream(res, { content: /timed out/.test(userText(body)) ? 'Reported the timeout.' : 'Waiting in the background.' }, 'stop');
+  });
+  const req = start();
+  const status = () => tasks({ action: 'status', id: req.id });
+  await tasks(req);
+  const repo = join(dir(req.id), 'repo');
+  await until(() => fs.existsSync(join(repo, 'bash-started')), Boolean);
+  const started = fs.statSync(join(repo, 'bash-started')).mtimeMs;
+  const yielded = await until(status, value => value.output === 'Waiting in the background.');
+  assert.equal(yielded.state, 'running');
+  assert.ok(Date.now() - started >= 9500, 'the command did not wait ten seconds before yielding');
+  assert.match(JSON.stringify(seen[1].body.messages), /is still running/);
+  const done = await until(status, terminal);
+  assert.equal(done.state, 'completed');
+  assert.match(userText(seen[2].body), /timed out after 13 seconds/);
+  assert.equal(done.output, 'Reported the timeout.');
+  assert.equal(fs.existsSync(join(repo, 'bash-finished')), false);
+});
+
+test('stop terminates yielded Bash and archives undelivered SDK input without replaying it', { timeout: 20_000 }, async t => {
+  const { tasks, dir, seen } = await fixture(t, (body, res) => {
+    if (userText(body) === 'first') return bashCall(res, gatedBash, 15);
+    if (userText(body) === 'please respond') return stream(res, { content: 'Ready after steer.' });
+    stream(res, { content: 'Fresh message.' }, 'stop');
+  });
+  const req = start();
+  const repo = join(dir(req.id), 'repo');
+  const status = () => tasks({ action: 'status', id: req.id });
+  const { runKey } = await tasks(req);
+  await until(() => fs.existsSync(join(repo, 'bash-started')), Boolean);
+  await tasks({ action: 'send', id: req.id, requestId: randomUUID(), prompt: 'please respond', streamingBehavior: 'steer' });
+  await until(status, value => value.output === 'Ready after steer.', 5_000);
+  const follow = { action: 'send', id: req.id, requestId: randomUUID(), prompt: 'save but do not replay',
+    streamingBehavior: 'followUp', expectedRunKey: runKey };
+  await tasks(follow);
+  const runDir = join(dir(req.id), 'runs', runKey);
+  await until(() => readFile(join(runDir, 'events.jsonl'), 'utf8'), value => value.includes('"followUp":["save but do not replay"]'));
+  await tasks({ action: 'stop', id: req.id });
+  const stopped = await until(status, terminal);
+  assert.equal(stopped.state, 'stopped');
+  const archive = join(runDir, 'closed-inbox');
+  const receipt = fs.readdirSync(archive).find(name => name.includes(follow.requestId));
+  assert.deepEqual(readTaskFile(join(archive, receipt)), { status: 'submitted', prompt: follow.prompt });
+  assert.deepEqual(await tasks(follow), stopped);
+  await writeFile(join(repo, 'release-bash'), '');
+  await delay(250);
+  assert.equal(fs.existsSync(join(repo, 'bash-finished')), false);
+  assert.equal(seen.length, 2);
+  await tasks({ action: 'send', id: req.id, requestId: randomUUID(), prompt: 'fresh' });
+  assert.equal((await until(status, terminal)).state, 'completed');
+  assert.doesNotMatch(JSON.stringify(seen[2].body.messages), /save but do not replay/);
+  await assert.rejects(tasks({ ...follow, expectedRunKey: undefined }), /Worker run has changed/);
+});
+
+test('model failure archives submitted and pending messages without running them', { timeout: 20_000 }, async t => {
+  const finish = Promise.withResolvers();
+  t.after(finish.resolve);
+  const { tasks, dir, seen } = await fixture(t, async (_, res) => {
+    stream(res, { content: 'Model is working.' });
+    await finish.promise;
+    stream(res, {}, 'content_filter', false);
+  });
+  const req = start();
+  const { runKey } = await tasks(req);
+  const status = () => tasks({ action: 'status', id: req.id });
+  const runDir = join(dir(req.id), 'runs', runKey);
+  const follow = prompt => ({ action: 'send', id: req.id, requestId: randomUUID(), streamingBehavior: 'followUp',
+    expectedRunKey: runKey, prompt });
+  await until(status, value => value.output === 'Model is working.');
+  const first = follow('queued in the SDK');
+  await tasks(first);
+  await until(() => readFile(join(runDir, 'events.jsonl'), 'utf8'), value => value.includes('"followUp":["queued in the SDK"]'));
+  const second = follow('still in the inbox');
+  await tasks(second);
+  finish.resolve();
+  const failed = await until(status, terminal);
+  assert.equal(failed.state, 'failed');
+  assert.equal(seen.length, 1);
+  const archive = join(runDir, 'closed-inbox');
+  const files = fs.readdirSync(archive);
+  for (const [request, status] of [[first, 'submitted'], [second, 'pending']]) {
+    assert.deepEqual(readTaskFile(join(archive, files.find(file => file.includes(request.requestId)))), { status, prompt: request.prompt });
+    assert.deepEqual(await tasks(request), failed);
+  }
+  await assert.rejects(tasks(follow('late')), /Worker run is closed/);
+});
+
 test('stop reaches an in-progress checkout without starting Pi', { timeout: 15_000 }, async (t) => {
   const { tasks, seen, dir } = await fixture(t);
   const req = start(randomUUID(), { repo: 'owner/slow-checkout' });
@@ -256,6 +420,9 @@ test('stop reaches an in-progress checkout without starting Pi', { timeout: 15_0
   await until(() => readFile(join(dir(id), 'checkout-running'), 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
   }), item => item === 'yes');
+  const { runKey } = await tasks({ action: 'status', id });
+  await assert.rejects(tasks({ action: 'send', id, requestId: randomUUID(), streamingBehavior: 'steer',
+    expectedRunKey: runKey, prompt: 'not initialized' }), /Worker run is closed/);
   await tasks({ action: 'stop', id });
   const done = await until(() => tasks({ action: 'status', id }), terminal);
   assert.equal(done.state, 'stopped');
@@ -495,7 +662,7 @@ test('non-GitHub sessions share a folder or get private scratch directories with
   await tasks(send);
   assert.equal((await completed(scratch.id)).state, 'completed');
   for (const { body } of seen) {
-    assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), ['bash', 'edit', 'read', 'write']);
+    assert.deepEqual(body.tools.map(tool => tool.function.name).sort(), ['bash', 'edit', 'read', 'read_background_shell', 'write']);
   }
   for (const task of (await tasks({ action: 'list' })).tasks) {
     assert.ok(branchName(task.base) && branchName(task.branch));
@@ -503,7 +670,7 @@ test('non-GitHub sessions share a folder or get private scratch directories with
   }
 });
 
-test('probe is 0.6.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
+test('probe is 0.7.0 and main accepts a maximum-size image-only stdin request without launching a real checkout', async t => {
   const home = await mkdtemp(join(tmpdir(), 'worker-main-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const id = randomUUID();
@@ -520,10 +687,10 @@ test('probe is 0.6.0 and main accepts a maximum-size image-only stdin request wi
     return JSON.parse(result.stdout);
   };
   const fullProbe = rpc({ action: 'probe' });
-  assert.equal(fullProbe.version, '0.6.0');
+  assert.equal(fullProbe.version, '0.7.0');
   assert.equal(fullProbe.installed, true);
   assert.equal(typeof fullProbe.github, 'boolean');
-  assert.deepEqual(rpc({ action: 'probe', versionOnly: true }), { version: '0.6.0' });
+  assert.deepEqual(rpc({ action: 'probe', versionOnly: true }), { version: '0.7.0' });
   const pkg = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(await readFile(new URL('./package-lock.json', import.meta.url), 'utf8'));
   assert.equal(lock.version, pkg.version);

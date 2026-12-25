@@ -93,8 +93,8 @@ export function readTaskFile(path) {
   }
 }
 
-export function writeTaskFile(path, value) {
-  const temp = join(dirname(path), `.${randomUUID()}.tmp`);
+export function writeTaskFile(path, value, stagingDir = dirname(path)) {
+  const temp = join(stagingDir, `.${randomUUID()}.tmp`);
   try {
     writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
     // On Windows a status reader can briefly prevent replacement. Retry only
@@ -240,6 +240,61 @@ function listItem(dir, task) {
     updatedAt: taskUpdatedAt(dir, task, session), runKey, sessionBytes: session?.size ?? 0 };
 }
 
+const inboxEntry = /^(\d{8})-(steer|followUp)-([a-f0-9-]{36})\.json$/;
+const maxInboxBytes = 32 * 1024 * 1024; // Allows a maximum-sized image prompt while bounding the whole inbox.
+const maxInboxRequests = 32;
+
+export function runInbox(dir) {
+  if (!lstatSync(dir).isDirectory()) throw new TaskError('Invalid task directory');
+  return readdirSync(dir).sort().flatMap(name => {
+    const match = inboxEntry.exec(name);
+    return match ? [{ path: join(dir, name), seq: Number(match[1]), behavior: match[2], requestId: match[3] }] : [];
+  });
+}
+
+function inboxEntries(dir) {
+  try { return runInbox(dir); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+
+function hasReceipt(runDir, requestId) {
+  // Check the open name again in case the runner found a late entry and
+  // reopened the mailbox while the RPC was looking at the closed name.
+  return ['inbox', 'closed-inbox', 'inbox'].some(name => inboxEntries(join(runDir, name)).some(entry => entry.requestId === requestId));
+}
+
+function enqueue(runDir, req, requestId, current) {
+  const inbox = join(runDir, 'inbox');
+  const closed = () => new TaskError('Worker run is closed');
+  if (!active(current.state) || readTaskFile(join(runDir, 'stop.json')) || !directory(inbox)) throw closed();
+  let entries;
+  try { entries = runInbox(inbox); }
+  catch (error) { if (error.code === 'ENOENT') throw closed(); throw error; }
+  if (entries.some(entry => entry.requestId === requestId)) return current;
+  let count = 0, bytes = 0;
+  for (const entry of entries) {
+    const size = lstatSync(entry.path, { throwIfNoEntry: false })?.size ?? 0;
+    if (size <= '{"status":"consumed"}'.length) continue;
+    count++;
+    bytes += size;
+  }
+  const payload = { status: 'pending', prompt: prompt(req.prompt, req.images), images: req.images };
+  if (count >= maxInboxRequests || bytes + Buffer.byteLength(JSON.stringify(payload)) > maxInboxBytes) {
+    throw new TaskError('Worker message queue is full');
+  }
+  const seq = String((entries.at(-1)?.seq ?? 0) + 1).padStart(8, '0');
+  try {
+    // The atomic rename is both admission and the retry receipt. There is no
+    // second write that may fail after accepting a request. Closing the inbox
+    // renames the directory, so a new send cannot land after its final check.
+    writeTaskFile(join(inbox, `${seq}-${req.streamingBehavior}-${requestId}.json`), payload, runDir);
+  } catch (error) {
+    if (error.code === 'ENOENT') throw closed();
+    throw error;
+  }
+  return current;
+}
+
 function launch(root, dir, task, text, images, requestId) {
   const key = randomUUID();
   const runs = join(dir, 'runs');
@@ -346,7 +401,19 @@ export async function tasks(root, req) {
 
     if (current.finished) throw new TaskError(finishedMessage);
     const requestId = id(req.requestId, 'request ID');
-    if (task.requests.includes(requestId)) return current;
+    const behavior = req.streamingBehavior;
+    if (behavior !== undefined && behavior !== 'steer' && behavior !== 'followUp') throw new TaskError('Invalid streaming behavior');
+    if (req.expectedRunKey !== undefined && id(req.expectedRunKey, 'expected run key') !== task.run.key) {
+      throw new TaskError('Worker run has changed');
+    }
+    const runs = join(dir, 'runs');
+    const runDir = join(runs, task.run.key);
+    if (task.requests.includes(requestId) || hasReceipt(runDir, requestId)) return current;
+    if (req.expectedRunKey === undefined && readdirSync(runs).some(key => key !== task.run.key && uuid.test(key)
+      && directory(join(runs, key)) && hasReceipt(join(runs, key), requestId))) {
+      throw new TaskError('Worker run has changed');
+    }
+    if (behavior !== undefined) return enqueue(runDir, req, requestId, current);
     const text = prompt(req.prompt, req.images);
     if (active(current.state)) throw new TaskError('Task is still active');
     if (!readTaskFile(join(dir, 'checkout.json')) || !directory(taskWorkspace(root, dir, task))) {
