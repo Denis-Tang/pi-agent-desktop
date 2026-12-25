@@ -52,30 +52,38 @@ function pollDelay(signal: AbortSignal): Promise<void> {
   });
 }
 
+type WaitExitReason = "timeout" | "steer";
+
 /** Bound the caller's wait, not the child run. Abort only the local polling on exit. */
 async function waitForSubagent<T>(
   operation: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<T | undefined> {
+  yieldSignal?: AbortSignal,
+): Promise<{ reason: "completed"; value: T } | { reason: WaitExitReason }> {
   if (signal?.aborted) throw new Error("Result wait aborted");
+  if (yieldSignal?.aborted) return { reason: "steer" };
   const polling = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
+  let onYield: (() => void) | undefined;
   try {
     return await Promise.race([
       new Promise<never>((_resolve, reject) => {
         onAbort = () => reject(new Error("Result wait aborted"));
         signal?.addEventListener("abort", onAbort, { once: true });
       }),
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), timeoutMs);
+      new Promise<{ reason: WaitExitReason }>((resolve) => {
+        timer = setTimeout(() => resolve({ reason: "timeout" }), timeoutMs);
+        onYield = () => resolve({ reason: "steer" });
+        yieldSignal?.addEventListener("abort", onYield, { once: true });
       }),
-      operation(polling.signal),
+      operation(polling.signal).then((value) => ({ reason: "completed" as const, value })),
     ]);
   } finally {
     clearTimeout(timer);
     if (onAbort) signal?.removeEventListener("abort", onAbort);
+    if (onYield) yieldSignal?.removeEventListener("abort", onYield);
     polling.abort();
   }
 }
@@ -103,8 +111,11 @@ function withSubagentCandidates(text: string, sessionManager?: { getEntries?: ()
   return `${text}\nThis session's latest subagents:\n${list}`;
 }
 
-function waitTimeoutText(run: SubagentRunInfo | undefined, sessionId: string, timeoutMs: number): string {
-  const status = run ? subagentFinalText(run) : `Subagent ${sessionId}: status lookup is still pending.`;
+function waitEndedText(reason: WaitExitReason, run: SubagentRunInfo | undefined, sessionId: string, timeoutMs: number): string {
+  const status = run ? subagentFinalText(run) : `Subagent ${sessionId}: ${reason === "steer" ? "status was not available" : "status lookup is still pending"}.`;
+  if (reason === "steer") {
+    return `Wait yielded to a new user message. ${status} Only the wait ended; the subagent was not cancelled. Handle the user's message before waiting again.`;
+  }
   return `Wait budget exhausted (${timeoutMs / 1000} seconds). ${status} Only the wait ended; the subagent was not cancelled. Do not immediately repeat the same wait; continue independent work or return control to the user. Use a longer wait_timeout when planning a long task.`;
 }
 /**
@@ -290,6 +301,7 @@ export function createSubagentExtension(
   runtime: SubagentExtensionRuntime,
   getProfiles: SubagentProfileProvider,
   isEnabled: SubagentEnabledProvider = () => true,
+  getYieldSignal?: () => AbortSignal,
 ): InlineExtension {
   return {
     name: HOST_SUBAGENT_EXTENSION_NAME,
@@ -308,7 +320,7 @@ export function createSubagentExtension(
       pi.registerTool(defineTool({
         name: "Agent",
         label: "Agent",
-        description: `Delegate a focused task to a configured subagent. Each subagent runs as a full, inspectable Pi session. Use background mode for independent work and foreground mode when the result is needed immediately. Foreground completion waits default to 30 minutes; set wait_timeout (seconds) for longer tasks. If the wait budget is exhausted, the child keeps running and reports its completion automatically.\n\nAvailable agent types:\n${agentTypeDescription(profiles)}`,
+        description: `Delegate a focused task to a configured subagent. Each subagent runs as a full, inspectable Pi session. New subagents default to background unless their profile sets foreground. Use foreground only when the result is needed immediately. Foreground completion waits default to 30 minutes; set wait_timeout (seconds) for longer tasks. If the wait ends on timeout or a user steer, the child keeps running and reports its completion automatically.\n\nAvailable agent types:\n${agentTypeDescription(profiles)}`,
         promptSnippet: "Delegate a focused task to an inspectable subagent session",
         exposure: SUBAGENT_TOOL_EXPOSURE,
         promptGuidelines: [
@@ -326,14 +338,16 @@ export function createSubagentExtension(
             maxItems: MAX_SUBAGENT_INPUT_FILES,
           })),
           description: Type.String({ description: "Short activity label shown in the UI." }),
-          run_in_background: Type.Optional(Type.Boolean({ description: "Return immediately and notify this session when complete." })),
+          run_in_background: Type.Optional(Type.Boolean({ description: "True returns without waiting and notifies this session when complete; false waits in the foreground. Omit to use the profile's setting for a new subagent or the previous run's mode on resume." })),
           wait_timeout: waitTimeoutParameter(),
           model: Type.Optional(Type.String({ description: 'Optional provider/modelId override. Append ":<level>" (off, minimal, low, medium, high, xhigh, max) to also set the thinking level for this run, e.g. "provider/model:high".' })),
           isolation: Type.Optional(Type.String({ description: 'Set to "worktree" to run the subagent in an isolated git worktree.' })),
         }),
         async execute(toolCallId, params, signal, onUpdate, ctx) {
+          // Capture before dispatch: a steer can arrive while the child is being set up.
+          const yieldSignal = getYieldSignal?.();
           // Runtime cancellation follows this signal only while the Agent call is attached.
-          // A later parent Stop must not cancel a child whose foreground wait already expired.
+          // A later parent Stop must not cancel a child whose foreground wait already ended.
           const childAbort = new AbortController();
           const onParentAbort = () => childAbort.abort();
           if (signal?.aborted) childAbort.abort();
@@ -403,12 +417,15 @@ export function createSubagentExtension(
               };
             }
 
-            const run = await waitForSubagent(() => execution.completion, timeoutMs, signal);
-            if (!run) {
+            const outcome = await waitForSubagent(() => execution.completion, timeoutMs, signal, yieldSignal);
+            const run = outcome.reason === "completed" ? outcome.value : latestRun ?? execution.run;
+            // A terminal update can race with a yield. Return that result directly rather than
+            // including the report in a wait status and scheduling another copy of it.
+            if (outcome.reason !== "completed" && !TERMINAL_SUBAGENT_STATUSES.has(run.status)) {
               notifyOnCompletion(execution);
               return {
-                content: [{ type: "text", text: `${waitTimeoutText(latestRun ?? execution.run, execution.run.sessionId, timeoutMs)} Its completion report will arrive automatically.` }],
-                details: subagentToolDetails(latestRun ?? execution.run),
+                content: [{ type: "text", text: `${waitEndedText(outcome.reason, run, run.sessionId, timeoutMs)} Its completion report will arrive automatically.` }],
+                details: subagentToolDetails(run),
               };
             }
             return {
@@ -432,7 +449,7 @@ export function createSubagentExtension(
       pi.registerTool(defineTool({
         name: "get_subagent_result",
         label: "Get agent result",
-        description: "Retrieve a subagent session's latest result, such as a report no longer in the conversation. A background run's report arrives on its own when it completes.",
+        description: "Retrieve a subagent session's latest result, such as a report no longer in the conversation. A background run's report arrives on its own when it completes. If waiting, a user steer ends only the wait.",
         exposure: SUBAGENT_TOOL_EXPOSURE,
         parameters: Type.Object({
           agent_id: Type.String({ description: "Subagent session ID." }),
@@ -442,26 +459,27 @@ export function createSubagentExtension(
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
           let run: SubagentRunInfo | null | undefined;
           if (params.wait) {
+            const yieldSignal = getYieldSignal?.();
             const timeoutMs = waitTimeoutMs(params.wait_timeout);
             const settled = await waitForSubagent(async (pollSignal) => {
               for (;;) {
                 const found = await runtime.get(params.agent_id);
                 pollSignal.throwIfAborted();
                 run = found;
-                if (!run || TERMINAL_SUBAGENT_STATUSES.has(run.status)) return { run };
+                if (!run || TERMINAL_SUBAGENT_STATUSES.has(run.status)) return run;
                 await pollDelay(pollSignal);
               }
-            }, timeoutMs, signal);
-            if (!settled) return {
-              content: [{ type: "text", text: waitTimeoutText(run ?? undefined, params.agent_id, timeoutMs) }],
+            }, timeoutMs, signal, yieldSignal);
+            if (settled.reason === "completed") run = settled.value;
+            else if (!run || !TERMINAL_SUBAGENT_STATUSES.has(run.status)) return {
+              content: [{ type: "text", text: waitEndedText(settled.reason, run ?? undefined, params.agent_id, timeoutMs) }],
               details: run ? subagentToolDetails(run) : undefined,
             };
-            run = settled.run;
           } else {
             run = await runtime.get(params.agent_id);
           }
           if (!run) return { content: [{ type: "text", text: withSubagentCandidates(`Subagent not found: ${params.agent_id}`, ctx?.sessionManager) }], details: undefined, isError: true };
-          // A foreground call that hit its wait limit also owes a completion notification.
+          // A foreground call that yielded or hit its wait limit also owes a completion notification.
           // Mark every collected terminal run so either notification path can suppress duplicates.
           if (TERMINAL_SUBAGENT_STATUSES.has(run.status)) runtime.markResultConsumed(run);
           return {

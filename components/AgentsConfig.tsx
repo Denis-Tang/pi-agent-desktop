@@ -59,7 +59,7 @@ const EMPTY_PROFILE: EditableProfile = {
   loadExtensions: false,
   promptMode: "append",
   inheritContext: false,
-  runInBackground: false,
+  runInBackground: true,
   enabled: true,
 };
 
