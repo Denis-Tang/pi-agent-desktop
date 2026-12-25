@@ -17,6 +17,7 @@ import type { ScheduledTaskEvent } from "./scheduled-tasks/types";
 export interface RunningFrame {
   type: "running";
   runningSessionIds?: string[];
+  subagentsActiveSessionIds?: string[];
   completionNotificationSuppressedSessionIds?: string[];
   sessionListVersion?: number;
   sessionUiStateRevision?: number | null;

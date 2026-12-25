@@ -131,6 +131,7 @@ type AgentStateResponse = {
   isAgentRunActive?: boolean;
   isBashRunning?: boolean;
   isCompacting?: boolean;
+  subagentsActive?: boolean;
   /** In-memory partial assistant message, present while a run is streaming. */
   streamingMessage?: AgentMessage;
   extensionStatuses?: ExtensionStatusItem[];
@@ -212,6 +213,8 @@ export type BuiltinSlashCommandResult =
 /** How a run ended, for completion feedback: `aborted` when it was stopped rather than finished. */
 export interface AgentEndInfo {
   aborted: boolean;
+  /** A background shell job or subagent report can still start a turn; refresh, but do not announce completion. */
+  subagentsActive?: boolean;
   /** Top-level tool calls this view saw during the run (a run joined mid-way undercounts). */
   toolCalls?: number;
   /** Wall time since this view saw the run start. */
@@ -397,11 +400,12 @@ type SlashCommandsResponse = {
 function takeRunStats(
   ref: { current: { startedAt: number; toolCalls: number } | null },
   aborted: boolean,
+  subagentsActive = false,
 ): AgentEndInfo {
   const stats = ref.current;
   ref.current = null;
-  if (!stats) return { aborted };
-  return { aborted, toolCalls: stats.toolCalls, durationMs: Date.now() - stats.startedAt };
+  const end = { aborted, ...(subagentsActive ? { subagentsActive: true } : {}) };
+  return stats ? { ...end, toolCalls: stats.toolCalls, durationMs: Date.now() - stats.startedAt } : end;
 }
 
 export function useAgentSession(opts: UseAgentSessionOptions) {
@@ -1551,10 +1555,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return wasRunning;
   }, []);
 
-  const notifyPromptStage = useCallback((runId: number, aborted = false) => {
+  const notifyPromptStage = useCallback((runId: number, aborted = false, subagentsActive = false) => {
     if (notifiedPromptRunIdRef.current === runId) return false;
     notifiedPromptRunIdRef.current = runId;
-    onAgentEnd?.(takeRunStats(runStatsRef, aborted));
+    onAgentEnd?.(takeRunStats(runStatsRef, aborted, subagentsActive));
     return true;
   }, [onAgentEnd]);
 
@@ -1622,7 +1626,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     eventStreamGraceTimerRef.current = setTimeout(() => void checkServerIdle(), EVENT_STREAM_IDLE_GRACE_MS);
   }, [cancelEventStreamGrace, closeEvents, syncLiveModel]);
 
-  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId = promptRunIdRef.current) => {
+  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId = promptRunIdRef.current, subagentsActive = false) => {
     // Bail out before loadSession too: a stale finish for a previous run
     // must not overwrite the messages of the run currently streaming.
     if (promptRunIdRef.current !== runId) return;
@@ -1637,9 +1641,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       optimisticUserMessageKeyRef.current = null;
       const wasRunning = settleUiStage();
       if (promptWasPending) {
-        notifyPromptStage(runId);
+        notifyPromptStage(runId, false, subagentsActive);
       } else if (agentWasActive && wasRunning) {
-        onAgentEnd?.(takeRunStats(runStatsRef, false));
+        onAgentEnd?.(takeRunStats(runStatsRef, false, subagentsActive));
       }
       if (sid) scheduleEventStreamClose(sid);
     }
@@ -1658,7 +1662,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const state = data.state;
           syncLiveModel(state);
           if (!readAgentRunActivity(data).promptActive) {
-            await finishPromptWithoutStream(sid, runId);
+            await finishPromptWithoutStream(sid, runId, state?.subagentsActive === true);
             return;
           }
         }
@@ -1742,7 +1746,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
       }
-      await finishPromptWithoutStream(sid, runId);
+      await finishPromptWithoutStream(sid, runId, state?.subagentsActive === true);
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
@@ -1944,7 +1948,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           void loadSession(sid);
           scheduleEventStreamClose(sid);
         }
-        if (wasRunning) onAgentEnd?.(takeRunStats(runStatsRef, event.aborted === true));
+        if (wasRunning) onAgentEnd?.(takeRunStats(runStatsRef, event.aborted === true, event.subagentsActive === true));
         break;
       }
       case "prompt_done":
@@ -1953,7 +1957,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const promptWasPending = rpcPromptPendingRef.current;
           rpcPromptPendingRef.current = false;
           optimisticUserMessageKeyRef.current = null;
-          const firstNotification = notifyPromptStage(runId, event.aborted === true);
+          const firstNotification = notifyPromptStage(runId, event.aborted === true, event.subagentsActive === true);
           if (!promptWasPending && !firstNotification) break;
 
           const sid = sessionIdRef.current;

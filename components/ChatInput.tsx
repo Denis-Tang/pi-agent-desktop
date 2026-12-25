@@ -1628,6 +1628,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     !remoteStart.blocked && !remoteStart.sending && !remoteTextError && !hasUnsupportedImages
   ));
   const showStop = isStreaming && !(remoteTask ? hasDraft : canQueueStreamingMessage);
+  const sendLabel = remoteStart?.sendLabel ?? t(showStop ? "chat.stopAgent" : !isStreaming ? "chat.send"
+    : onSteer ? "chat.steerMessage" : "chat.queueMessage");
+  const sendShortcutLabel = isMobile || enterSendMode === "ctrlEnter" ? "Ctrl/Cmd+Alt+Enter" : "Alt+Enter";
+  const sendTitle = (!showStop && remoteTextError) || (isStreaming && !showStop && onSteer
+    ? t("chat.steerHint") + (onFollowUp ? ` · ${t("chat.followUpShortcut", { shortcut: sendShortcutLabel })}` : "")
+    : sendLabel);
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
   const showImageUnsupportedWarning = (
@@ -1893,6 +1899,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     void queue();
   }, [value, attachedImages, remoteTask, openSwarmBoardFromInput, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, onAudioUnlock, runBuiltinCommand, submitResolvedMessage]);
 
+  const submitDraft = useCallback((afterCompletion: boolean) => {
+    if (isStreaming && (onSteer || onFollowUp)) {
+      void sendQueued(onFollowUp && (afterCompletion || !onSteer) ? "followup" : "steer");
+    } else {
+      void handleSend();
+    }
+  }, [isStreaming, onSteer, onFollowUp, sendQueued, handleSend]);
+
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = displayedSlashCommands.length - 1;
     if (lastIndex < 0) return 0;
@@ -2093,14 +2107,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
       if (sendShortcut) {
         e.preventDefault();
-        if (isStreaming && (onSteer || onFollowUp)) {
-          sendQueued(onFollowUp ? "followup" : "steer");
-        } else {
-          handleSend();
-        }
+        submitDraft(e.altKey);
       }
     },
-    [isMobile, enterSendMode, isStreaming, onSteer, onFollowUp, onAbort, extensionUiOpen, extensionUiWaiting, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, hashMenuOpen, hashQuery, hashMatches, hashActiveIndex, applyHashCompletion, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, setHashActiveIndex, setHashMenuOpen]
+    [isMobile, enterSendMode, isStreaming, onAbort, extensionUiOpen, extensionUiWaiting, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, submitDraft, handleSend, getNextSlashIndex, hashMenuOpen, hashQuery, hashMatches, hashActiveIndex, applyHashCompletion, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, setHashActiveIndex, setHashMenuOpen]
   );
 
   const handleInput = useCallback(() => {
@@ -3096,7 +3106,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               remoteStart ? t("chat.cloudPrompt")
                 : remoteTask && !isStreaming ? t("chat.cloudSwarmPrompt")
                 : isStreaming && (onSteer || onFollowUp)
-                ? t("chat.queuePlaceholder")
+                ? t(onSteer ? "chat.steerPlaceholder" : "chat.queuePlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
                 : isNarrow
                 ? (t("chat.messagePlaceholderShort") || "Message…")
@@ -3156,11 +3166,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           <button
             type="button"
             className={compact ? "native-primary-button" : "native-primary-button composer-send-button"}
-            data-action={showStop ? "stop" : isStreaming ? "queue" : "send"}
-            onClick={showStop ? onAbort : isStreaming ? () => void sendQueued(onFollowUp ? "followup" : "steer") : handleSend}
+            data-action={showStop ? "stop" : !isStreaming ? "send" : onSteer ? "steer" : "queue"}
+            onClick={showStop ? onAbort : (e) => submitDraft(e.altKey)}
             disabled={!showStop && (!canSend || (isStreaming && !onFollowUp && !onSteer))}
-            title={(!showStop && remoteTextError) || remoteStart?.sendLabel || t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
-            aria-label={remoteStart?.sendLabel ?? t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
+            title={sendTitle}
+            aria-label={sendLabel}
             style={{ flexShrink: 0, alignSelf: "flex-end", ...(compact ? { display: "flex", alignItems: "center", gap: 6 } : null) }}
           >
             <AtelierIcon kind={showStop ? "stop" : "send"} size={16} aria-hidden="true" />
@@ -3194,7 +3204,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           gap: 6,
         }}>
 
-          {/* LEFT: project context + model selector (idle) or steer/followup toggle (streaming) */}
+          {/* LEFT: project context + model selector */}
 
           <div style={{ flex: isNarrow ? "1 1 auto" : "0 0 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 2 }}>
             {!workLocationControl && projectChip}

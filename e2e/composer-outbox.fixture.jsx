@@ -7,6 +7,7 @@ function Fixture() {
   const input = useRef(null);
   const [streaming, setStreaming] = useState(true);
   const [pending, setPending] = useState([]);
+  const toPiImages = images => images?.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }));
   const refresh = async () => {
     const state = await (await fetch('/state')).json();
     setStreaming(state.isStreaming); setPending(state.queuedMessages.pending);
@@ -25,12 +26,19 @@ function Fixture() {
     return () => events.close();
   }, []);
   window.__fixture = { command, refresh, finish: () => fetch('/finish', { method: 'POST' }).then(refresh) };
+  const prompt = (message, streamingBehavior, images) => void command({ type: 'prompt', message, streamingBehavior, images: toPiImages(images) });
   return <I18nProvider><main style={{ maxWidth: 860, margin: 'auto', paddingTop: 120 }}>
     <div style={{ height: 160, padding: '0 32px', color: 'var(--text-dim)', fontSize: 14 }}>正在处理当前任务…</div>
     <ChatInput ref={input} draftKey="outbox-fixture" isStreaming={streaming} onAbort={() => void command({ type: 'abort' })}
-      onSend={(message, images) => void command({ type: 'prompt', message, images })}
-      onFollowUp={(message, images) => void command({ type: 'queue_composer', message, images: images?.map(image => ({ type: 'image', data: image.data, mimeType: image.mimeType })) })}
-      onSteer={(message) => { throw Error('Ordinary send must never steer: ' + message); }}
+      onSend={(message, images) => prompt(message, undefined, images)}
+      onFollowUp={(message, images) => void command({ type: 'queue_composer', message, images: toPiImages(images) })}
+      onSteer={(message, images) => prompt(message, 'steer', images)}
+      onPromptWithStreamingBehavior={prompt}
+      slashCommands={[{ name: 'review', description: 'Review changes', source: 'extension' }]}
+      onAttachFiles={(files) => {
+        input.current.addImages(files.filter(file => file.type.startsWith('image/')));
+        void input.current.addTextFiles(files.filter(file => !file.type.startsWith('image/')));
+      }}
       queuedMessages={{ steering: [], followUp: [], pending }}
       onQueuedMessageAction={async (id, action) => {
         const { item } = await command({ type: action === 'send' ? 'send_composer_message' : 'take_composer_message', id });
