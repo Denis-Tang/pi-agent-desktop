@@ -521,6 +521,7 @@ export class AgentSessionWrapper {
   private activeMutatingCommands = 0;
   private sessionReplacement: "fork" | "clone" | null = null;
   private agentRunNeedsCompletion = false;
+  private awaitingSettlement = false;
   // Whether the last run ended because it was stopped (pi 1.1's `agent_settled.aborted`), not finished.
   private lastRunAborted = false;
   private readonly manualCompactionWork = new Set<Promise<void>>();
@@ -604,7 +605,9 @@ export class AgentSessionWrapper {
     options: AgentSessionWrapperOptions = {},
   ) {
     this.toolWaits = options.toolWaits;
-    this.toolWaits?.bind(inner, () => this.isAlive() && !this.isRunning() && !this.composerQueue.snapshot().length);
+    // The SDK can report idle while asynchronous agent_settled hooks are still
+    // running. Retain reports here until the wrapper observes actual settlement.
+    this.toolWaits?.bind(inner, () => this.isAlive() && !this.awaitingSettlement && !this.isRunning());
     this.exactSystemPrompt = options.exactSystemPrompt;
     this.cloudTask = options.cloudTask;
     this.cloudSwarm = options.cloudSwarm;
@@ -622,10 +625,7 @@ export class AgentSessionWrapper {
         type: "prompt", message: item.message, images: item.images,
         streamingBehavior: steer ? "steer" : "followUp",
       }),
-      changed: (items, pendingVersion) => {
-        this.emit({ type: "composer_queue_update", items, pendingVersion });
-        if (!items.length) this.toolWaits?.scheduleDelivery();
-      },
+      changed: (items, pendingVersion) => this.emit({ type: "composer_queue_update", items, pendingVersion }),
       failed: error => this.emit({
         type: "prompt_error",
         errorMessage: error instanceof Error ? error.message : String(error),
@@ -947,8 +947,12 @@ export class AgentSessionWrapper {
       }
       if (event.type === "auto_retry_start") this.retrying = true;
       if (event.type === "auto_retry_end" || event.type === "agent_start") this.retrying = false;
-      if (event.type === "agent_settled") this.lastRunAborted = event.aborted === true;
+      if (event.type === "agent_settled") {
+        this.awaitingSettlement = false;
+        this.lastRunAborted = event.aborted === true;
+      }
       if (event.type === "agent_end") {
+        this.awaitingSettlement = true;
         this.lastRunOutcome = agentRunOutcome(event);
         invalidateSessionListCache();
         notifyRunningChange();
@@ -1469,6 +1473,7 @@ export class AgentSessionWrapper {
       return await operation();
     } finally {
       this.resetIdleTimer();
+      this.toolWaits?.scheduleDelivery();
       // Abort/compact settle outside the run broadcasts above when the
       // session was idle beforehand (nothing to abort, compact finished
       // without touching a run).
@@ -1759,7 +1764,7 @@ export class AgentSessionWrapper {
     }
   }
 
-  async send(command: Record<string, unknown>): Promise<unknown> {
+  async send(command: Record<string, unknown>, admissionSignal?: AbortSignal): Promise<unknown> {
     const type = command.type as string;
     const cloud = this.isCloudSession();
     if (cloud) {
@@ -1799,6 +1804,7 @@ export class AgentSessionWrapper {
       if (type !== "get_state") this.resetIdleTimer();
       if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
       else if (type === "get_state") await this.waitForStateRead();
+      admissionSignal?.throwIfAborted();
       if (this.sessionReplacement && !allowedDuringReplacement) {
         throw new Error("Session is being copied to a new session");
       }
@@ -1843,6 +1849,7 @@ export class AgentSessionWrapper {
         // this submission starts a run or joins its streaming queue.
         const releaseAdmission = await this.acquirePromptAdmission();
         try {
+          admissionSignal?.throwIfAborted();
           if (this.inner.isBashRunning) {
             throw new Error("Cannot send a prompt while a shell command is running");
           }
@@ -1946,6 +1953,7 @@ export class AgentSessionWrapper {
           if (!streamingBehavior) this.lastRunAborted = false;
           let prompt: Promise<void>;
           try {
+            admissionSignal?.throwIfAborted();
             prompt = this.inner.prompt(command.message as string, {
               ...(promptImages?.length ? { images: promptImages } : {}),
               ...(streamingBehavior ? { streamingBehavior } : {}),
@@ -2026,6 +2034,7 @@ export class AgentSessionWrapper {
         return null;
 
       case "abort": {
+        this.emit({ type: "session_stop_requested" });
         this.toolWaits?.cancel();
         this.cloudSwarm?.cancel();
         this.composerQueue.pause();
@@ -2460,6 +2469,7 @@ export class AgentSessionWrapper {
         } finally {
           this.resetIdleTimer();
           invalidateSessionListCache();
+          this.toolWaits?.scheduleDelivery();
           // executeBash emits no start/end SDK events (only output deltas);
           // keep the running-events stream in sync from the RPC boundary.
           notifyRunningChange();

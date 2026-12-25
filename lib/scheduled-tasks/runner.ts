@@ -9,7 +9,7 @@ export const SCHEDULED_RUN_ENTRY_TYPE = "pi-web:scheduled-run";
 
 /** What the runner needs from an AgentSessionWrapper; tests substitute a stub. */
 export interface RunnerSession {
-  send(command: Record<string, unknown>): Promise<unknown>;
+  send(command: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   onEvent(listener: (event: Record<string, unknown>) => void): () => void;
   inner: { sessionManager: { appendCustomEntry(customType: string, data: unknown): unknown } };
   /** Closes a session the run no longer needs. */
@@ -78,6 +78,8 @@ export async function executeRun(
   let abortTimer: ReturnType<typeof setTimeout> | undefined;
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   let session: RunnerSession | undefined;
+  const promptAbort = new AbortController();
+  let stopped = false;
 
   // The limit covers the whole run: starting the session, naming it and handing
   // over the prompt count too, so a start that never settles still frees its slot.
@@ -86,6 +88,7 @@ export async function executeRun(
   const gaveUp = new Promise<void>((resolve) => {
     abortTimer = setTimeout(() => {
       timedOut = true;
+      promptAbort.abort();
       if (!session) return resolve();
       void session.send({ type: "abort" }).catch(() => undefined);
       graceTimer = setTimeout(resolve, deps.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS);
@@ -98,6 +101,10 @@ export async function executeRun(
     errorParams: { minutes: task.maxDurationMin },
     ...(sessionId ? { sessionId } : {}),
     countsAsFailure: true,
+  });
+  const stoppedOutcome = (): RunOutcome => ({
+    status: "aborted", error: "Stopped by the user", errorCode: "stopped",
+    ...(sessionId ? { sessionId } : {}), countsAsFailure: false,
   });
 
   try {
@@ -134,13 +141,24 @@ export async function executeRun(
 
     let resolveDone!: () => void;
     const runDone = new Promise<void>((resolve) => { resolveDone = resolve; });
+    let resolveStopped!: () => void;
+    const stopRequested = new Promise<void>((resolve) => { resolveStopped = resolve; });
+    const stop = () => {
+      stopped = true;
+      resolveStopped();
+      resolveDone();
+      promptAbort.abort();
+    };
     let promptFinished = false;
-    let stopped = false;
     let lastAssistant: Record<string, unknown> | undefined;
     let promptError: string | undefined;
     const askedFor = new Set<string>();
     unsubscribe = session.onEvent((event) => {
-      if (event.type === "extension_ui_request") {
+      if (event.type === "session_stop_requested") {
+        stop();
+      } else if ((event.type === "prompt_done" || event.type === "agent_settled") && event.aborted === true) {
+        stop();
+      } else if (event.type === "extension_ui_request") {
         const request = event as unknown as ExtensionUiRequest;
         if (isBlockingExtensionUiRequest(request) && !askedFor.has(request.id)) {
           askedFor.add(request.id);
@@ -153,28 +171,27 @@ export async function executeRun(
         promptError = typeof event.errorMessage === "string" ? event.errorMessage : "Prompt failed";
       } else if (event.type === "prompt_done" || (event.type === "agent_settled" && promptFinished)) {
         if (event.type === "prompt_done") promptFinished = true;
-        if (event.subagentsActive !== true) {
-          stopped = event.aborted === true;
-          resolveDone();
-        }
+        if (event.subagentsActive !== true) resolveDone();
       }
     });
 
     // The initial prompt can finish while background work will trigger further turns.
     const admitted = await Promise.race([
-      session.send({ type: "prompt", message: task.prompt }).then(() => true),
+      session.send({ type: "prompt", message: task.prompt }, promptAbort.signal).then(() => true),
       gaveUp.then(() => false),
+      stopRequested.then(() => false),
     ]);
     if (timedOut) {
       // The abort went out while the prompt was still being admitted, so it may have missed the run.
       if (admitted) void session.send({ type: "abort" }).catch(() => undefined);
       return timeLimit();
     }
+    if (stopped) return stoppedOutcome();
 
     await Promise.race([runDone, gaveUp]);
     if (timedOut) return timeLimit();
 
-    if (stopped) return { status: "aborted", error: "Stopped by the user", errorCode: "stopped", sessionId, countsAsFailure: false };
+    if (stopped) return stoppedOutcome();
     if (promptError) return { status: "failed", error: promptError, sessionId, countsAsFailure: true };
     const stopReason = lastAssistant?.stopReason;
     if (stopReason === "error") {
@@ -182,10 +199,12 @@ export async function executeRun(
       return { status: "failed", error: message, sessionId, countsAsFailure: true };
     }
     if (stopReason === "aborted") {
-      return { status: "aborted", error: "Stopped by the user", errorCode: "stopped", sessionId, countsAsFailure: false };
+      return stoppedOutcome();
     }
     return { status: "succeeded", sessionId, countsAsFailure: false };
   } catch (error) {
+    if (timedOut) return timeLimit();
+    if (stopped) return stoppedOutcome();
     return { status: "failed", error: errorText(error), ...(sessionId ? { sessionId } : {}), countsAsFailure: true };
   } finally {
     if (abortTimer) clearTimeout(abortTimer);
