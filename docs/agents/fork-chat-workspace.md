@@ -177,7 +177,7 @@ A chat with a folder also keeps a copy of each text attachment in
 `<folder>/attachments/` (`lib/chat-attachment-files.ts`, called from the `prompt` command of
 the wrapper): a file with the same name and content is not saved twice, a taken name gets
 ` (1)`, a name that is hidden, has a path or a program extension is made safe. The copy never
-fails a send. Only text reaches the folder; binary files are not attachable yet.
+fails a send. Only inline text reaches that folder. In Stable, the composer picker, paste and drop attach files to the draft in both project and standalone chats, rather than importing them into the project root. Binary documents and ZIPs use local temporary copies (`POST /api/chat-attachments/archive`); the model receives a local tool-readable reference, not inline binary data. The OS may clean up temporary files. A dropped directory is packed client-side before upload; existing ZIPs are not re-packed. Explorer uploads are separate.
 
 ## Continue in a project
 

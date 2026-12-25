@@ -83,6 +83,28 @@ export interface ChatAttachmentReadResult {
   rejected: ChatAttachmentRejection[];
 }
 
+function attachmentTextBytes(file: Pick<ChatTextAttachment, "size" | "text">): number {
+  return localAttachmentByteSize(file) === undefined ? file.size : new TextEncoder().encode(file.text).length;
+}
+
+/** Check a prepared attachment against the live draft, not the draft before the read. */
+export function checkChatAttachmentCapacity(
+  file: Omit<ChatTextAttachment, "id">,
+  existing: readonly ChatTextAttachment[],
+): ChatAttachmentRejection | undefined {
+  const { name } = file;
+  if (existing.length >= CHAT_ATTACHMENT_MAX_FILES) {
+    return { name, reason: "too-many", limit: CHAT_ATTACHMENT_MAX_FILES };
+  }
+  const bytes = attachmentTextBytes(file);
+  if (bytes > CHAT_ATTACHMENT_MAX_FILE_BYTES) {
+    return { name, reason: "too-large", limit: CHAT_ATTACHMENT_MAX_FILE_BYTES };
+  }
+  if (existing.reduce((total, item) => total + attachmentTextBytes(item), bytes) > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
+    return { name, reason: "total-too-large", limit: CHAT_ATTACHMENT_MAX_TOTAL_BYTES };
+  }
+}
+
 /**
  * Read picked files as UTF-8 text, within the per-file, per-message and count limits.
  * `existing` is what the composer already holds, so the limits cover the whole message.
@@ -96,7 +118,7 @@ export async function readChatTextAttachments(
   const accepted: ChatTextAttachment[] = [];
   const rejected: ChatAttachmentRejection[] = [];
   let count = existing.length;
-  let totalBytes = existing.reduce((sum, file) => sum + file.size, 0);
+  let totalBytes = existing.reduce((sum, file) => sum + attachmentTextBytes(file), 0);
 
   for (const file of files) {
     const docx = Boolean(extractDocx) && isChatDocxAttachment(file);
@@ -180,17 +202,11 @@ export function createPastedTextAttachment(
   let name = `${baseName}.txt`;
   for (let index = 2; names.has(name); index += 1) name = `${baseName}-${index}.txt`;
   const size = new TextEncoder().encode(text).length;
-  if (existing.length >= CHAT_ATTACHMENT_MAX_FILES) {
-    return { rejection: { name, reason: "too-many", limit: CHAT_ATTACHMENT_MAX_FILES } };
-  }
-  if (size > CHAT_ATTACHMENT_MAX_FILE_BYTES) {
-    return { rejection: { name, reason: "too-large", limit: CHAT_ATTACHMENT_MAX_FILE_BYTES } };
-  }
-  if (existing.reduce((total, file) => total + file.size, size) > CHAT_ATTACHMENT_MAX_TOTAL_BYTES) {
-    return { rejection: { name, reason: "total-too-large", limit: CHAT_ATTACHMENT_MAX_TOTAL_BYTES } };
-  }
+  const file = { name, size, text };
+  const rejection = checkChatAttachmentCapacity(file, existing);
+  if (rejection) return { rejection };
   if (text.includes("\0")) return { rejection: { name, reason: "not-text" } };
-  return { file: { id: crypto.randomUUID(), name, size, text } };
+  return { file: { id: crypto.randomUUID(), ...file } };
 }
 
 const OPEN_TAG = /<attached_file name="([^"]*)">\n/;
@@ -279,6 +295,13 @@ export function attachmentAwareTitle(content: string): string {
   const { text, files } = splitAttachedFiles(content);
   if (text) return text;
   return files.map((file) => file.name).join(", ");
+}
+
+// The message carries a local reference, not the file bytes. Keep the text budget separate.
+export function localAttachmentByteSize(file: { text: string }): number | undefined {
+  const match = /^Local (?:ZIP|file) attachment \((\d+) bytes\)\./.exec(file.text);
+  const size = Number(match?.[1]);
+  return Number.isSafeInteger(size) ? size : undefined;
 }
 
 export function formatAttachmentSize(bytes: number): string {

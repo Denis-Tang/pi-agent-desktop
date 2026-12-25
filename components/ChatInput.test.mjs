@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { Script } from "node:vm";
 import { createJiti } from "jiti";
@@ -17,7 +19,13 @@ const { isBareMcpCommand } = await jiti.import("@/lib/mcp-command.ts");
 const { choosePasteRoute } = await jiti.import("@/lib/paste-route.ts");
 const { cloudPromptTextError, cloudSwarmSubmissionError, isCloudSwarmBoardCommand, isCloudSwarmPrompt } = await jiti.import("@/lib/cloud-prompt.ts");
 const { MAX_ATTACHED_IMAGES, MAX_ATTACHED_IMAGE_BYTES } = await jiti.import("@/lib/image-attachments.ts");
-const { composeMessageWithAttachedFiles } = await jiti.import("@/lib/chat-attachments.ts");
+const {
+  CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES,
+  checkChatAttachmentCapacity, composeMessageWithAttachedFiles, createPastedTextAttachment,
+  localAttachmentByteSize, readChatTextAttachments,
+} = await jiti.import("@/lib/chat-attachments.ts");
+const { saveAttachedFilesToFolder } = await jiti.import("@/lib/chat-attachment-files.ts");
+const { AttachedFileList } = await jiti.import("./AttachedFileList.tsx");
 const { ModelSelector } = await jiti.import("./ModelSelector.tsx");
 const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("@/lib/draft-store");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
@@ -677,7 +685,8 @@ function chatInputCallback(name, context) {
       return node.initializer.arguments[0].getText(source);
     }
     if (ts.isMethodDeclaration(node) && node.name.getText(source) === name) {
-      return `(${node.parameters.map(parameter => parameter.getText(source)).join(", ")}) => ${node.body.getText(source)}`;
+      const async = node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword) ? "async " : "";
+      return `${async}(${node.parameters.map(parameter => parameter.getText(source)).join(", ")}) => ${node.body.getText(source)}`;
     }
     return ts.forEachChild(node, findCallback);
   }
@@ -686,7 +695,7 @@ function chatInputCallback(name, context) {
   }).outputText).runInNewContext({ remoteStart: undefined, remoteTask: false, cloudPromptTextError,
     choosePasteRoute, isTauriDesktop: () => false,
     cloudSwarmSubmissionError, isCloudSwarmBoardCommand, isCloudSwarmPrompt, openSwarmBoardFromInput: () => false,
-    imageReadsRef: { current: new Set() }, ...context });
+    attachmentReadsRef: { current: new Set() }, ...context });
 }
 
 test("while a run streams, a bare /mcp opens Settings or is queued as before", async () => {
@@ -977,7 +986,7 @@ test("handleSend sends exactly once and routes builtin commands through the pend
     let cleared = 0;
     let builtinCalls = 0;
     const handler = script.runInNewContext({
-      remoteStart: undefined, remoteTask: false, imageReadsRef: { current: new Set() },
+      remoteStart: undefined, remoteTask: false, attachmentReadsRef: { current: new Set() },
       value, attachedImages, isStreaming: false, workspaceUnavailable,
       attachedFilesRef: { current: [] }, composeMessageWithAttachedFiles,
       onAudioUnlock() {},
@@ -1202,6 +1211,141 @@ test("reference submission is single-flight and preserves newer drafts", async (
   assert.equal(failed.sent.length, 1);
 });
 
+test("pasted project and chat files use the picker callback, without swallowing rich text or pure images", () => {
+  const picture = new File(["fixture"], "pasted.png", { type: "image/png" });
+  const doc = new File(["fixture"], "report.pdf", { type: "application/pdf" });
+  const html = '<a href="https://example.com/">Report</a>';
+  const item = (file) => ({ kind: "file", type: file.type, getAsFile: () => file });
+  for (const chatOnly of [true, false]) {
+    const attached = [], images = [];
+    let value;
+    const paste = chatInputCallback("handlePaste", {
+      chatOnly, compact: false, LONG_PASTE_MIN_CHARACTERS: 2000,
+      onAttachFiles: (files) => attached.push(Array.from(files)),
+      processImageFiles: (files) => images.push(Array.from(files)),
+      replaceLinksWithMarkdown,
+      DOMParser: class {
+        parseFromString(content) {
+          assert.equal(content, html);
+          return {
+            querySelectorAll: () => [{ textContent: "Report", getAttribute: () => "https://example.com/" }],
+            createRange: () => ({ setStart() {}, setEndBefore() {}, toString: () => "" }),
+          };
+        }
+      },
+      valueRef: { current: "" }, setValue: (text) => { value = text; },
+      setHistoryMenuOpen() {}, updateAtQuery() {}, requestAnimationFrame() {},
+    });
+    function run({ files, items, text = "", rich = "" }) {
+      let prevented = false;
+      paste({
+        clipboardData: { files, items, getData: (type) => type === "text/html" ? rich : text },
+        currentTarget: { value: "", selectionStart: 0, selectionEnd: 0 },
+        preventDefault() { prevented = true; },
+      });
+      return prevented;
+    }
+    assert.equal(run({ files: [picture, doc], items: [item(picture), item(doc)], text: "clipboard file path" }), true);
+    assert.equal(run({ items: [item(doc)] }), true, "items-only clipboard also delivers files");
+    assert.equal(run({ files: [picture] }), true);
+    assert.equal(run({ files: [picture, doc], text: "Report", rich: html }), true);
+    assert.equal(run({ text: "ordinary text" }), false);
+    assert.deepEqual(attached, [[picture, doc], [doc]], "mixed files reach the picker callback once");
+    assert.deepEqual(images, [[picture]]);
+    assert.equal(value, "[Report](https://example.com/)");
+  }
+});
+
+test("concurrent local attachment reads share the send gate and enforce live limits", async () => {
+  const limit = CHAT_ATTACHMENT_MAX_FILE_BYTES;
+  const reference = { id: "report", name: "report.pdf", size: 80_000_000,
+    text: "Local file attachment (80000000 bytes). Use local tools to inspect the file at: /tmp/report.pdf" };
+  assert.equal(localAttachmentByteSize(reference), reference.size);
+  assert.equal(localAttachmentByteSize({ text: "Local ZIP attachment (123 bytes). ZIP path" }), 123);
+  assert.equal(localAttachmentByteSize({ text: "Notes: Local file attachment (123 bytes)." }), undefined);
+  assert.ok(createPastedTextAttachment("more text", [reference]).file, "reference costs only its inline text");
+
+  function fixture(existing = []) {
+    const state = {
+      attachmentReadsRef: { current: new Set() }, attachedFilesRef: { current: existing },
+      draftKeyRef: { current: "attachment-test-origin" }, attachmentClearVersionRef: { current: 0 },
+      textareaRef: { current: {} }, value: "send with attachments", attachedImages: [],
+      isStreaming: false, workspaceUnavailable: false, offersBuiltinSlashCommandWhileStreaming,
+      onAudioUnlock() {}, onSend() {}, runBuiltinCommand: async () => false,
+      submitResolvedMessage: async () => { state.sends += 1; }, sends: 0,
+      setReadingAttachments: (reading) => { state.reading = reading; }, setAttachedFiles() {},
+      prepareArchive: async () => reference, readChatTextAttachments, extractDocxText: undefined,
+      checkChatAttachmentCapacity, CHAT_ATTACHMENT_MAX_FILES, getDraft, setDraft,
+    };
+    state.trackAttachmentRead = chatInputCallback("trackAttachmentRead", state);
+    return { state, addText: chatInputCallback("addTextFiles", state), addArchives: chatInputCallback("addArchives", state),
+      send: chatInputCallback("handleSend", state), queue: chatInputCallback("sendQueued", state) };
+  }
+  const failures = [];
+  const f = fixture(Array.from({ length: CHAT_ATTACHMENT_MAX_FILES - 1 }, (_, i) => ({
+    id: String(i), name: `${i}.txt`, text: "abc", size: 3,
+  })));
+  const read = f.addText([new File(["data"], "notes.txt", { type: "text/plain" })]);
+  f.addArchives([new File(["fixture"], reference.name)], name => failures.push(name));
+  assert.equal(f.state.reading, true);
+  await f.send();
+  await f.queue("steer");
+  assert.equal(f.state.sends, 0);
+  assert.equal((await read)[0]?.reason, "too-many");
+  assert.equal(f.state.attachedFilesRef.current.length, CHAT_ATTACHMENT_MAX_FILES);
+  assert.deepEqual(failures, []);
+  assert.equal(f.state.reading, false);
+  await f.send();
+  assert.equal(f.state.sends, 1);
+
+  const bytes = fixture([reference]);
+  const first = bytes.addText([new File(["a".repeat(limit)], "first.txt", { type: "text/plain" })]);
+  const second = bytes.addText([new File(["b".repeat(CHAT_ATTACHMENT_MAX_TOTAL_BYTES - limit)], "second.txt", { type: "text/plain" })]);
+  const reasons = (await Promise.all([first, second])).flat().map(rejection => rejection.reason);
+  assert.deepEqual(reasons, ["total-too-large"], "both reads fit alone, but not together");
+  assert.equal(bytes.state.attachedFilesRef.current.length, 2);
+
+  const switched = fixture();
+  const oldKey = switched.state.draftKeyRef.current;
+  try {
+    const pending = switched.addText([new File(["draft A"], "a.txt", { type: "text/plain" })]);
+    switched.state.draftKeyRef.current = "attachment-test-other";
+    await pending;
+    assert.equal(switched.state.attachedFilesRef.current.length, 0);
+    assert.equal(getDraft(oldKey)?.files?.[0]?.text, "draft A");
+    const cleared = switched.addText([new File(["discarded"], "discarded.txt", { type: "text/plain" })]);
+    switched.state.attachmentClearVersionRef.current += 1;
+    await cleared;
+    assert.equal(switched.state.attachedFilesRef.current.length, 0);
+  } finally {
+    clearDraft(oldKey);
+  }
+});
+
+test("local attachment references display actual sizes but are not saved as copied files", () => {
+  const zip = { id: "zip", name: "folder.zip", size: 42, text: "Local ZIP attachment (4096 bytes). ZIP path" };
+  const doc = { id: "pdf", name: "report.pdf", size: 43, text: "Local file attachment (8192 bytes). PDF path" };
+  const note = { id: "notes", name: "notes.txt", size: 4, text: "note" };
+  const files = [zip, doc, note];
+  const draftKey = "attachment-reference-sizes";
+  const folder = mkdtempSync(join(tmpdir(), "pi-attachment-references-"));
+  setDraft(draftKey, { value: "", images: [], files });
+  try {
+    const composer = renderWithI18n(React.createElement(ChatInput, { draftKey, isStreaming: false, onSend() {} }));
+    const transcript = renderWithI18n(React.createElement(AttachedFileList, { files }));
+    for (const html of [composer, transcript]) {
+      assert.match(html, /4\.0 KB/);
+      assert.match(html, /8\.0 KB/);
+    }
+    saveAttachedFilesToFolder(folder, composeMessageWithAttachedFiles("", files));
+    assert.deepEqual(readdirSync(join(folder, "attachments")), [note.name]);
+    assert.equal(readFileSync(join(folder, "attachments", note.name), "utf8"), note.text);
+  } finally {
+    clearDraft(draftKey);
+    rmSync(folder, { recursive: true });
+  }
+});
+
 test("existing remote composer admits images and literal text but not local file injections or commands", async () => {
   const props = { onSend() {}, onAbort() {}, onAttachFiles() {}, cwd: "/repo" };
   const local = renderWithI18n(React.createElement(ChatInput, props));
@@ -1333,7 +1477,7 @@ test("new remote task shares the image editor, not local files or commands", asy
   };
   for (const override of [
     { remoteStart: { blocked: true } }, { remoteStart: { sending: true } },
-    { imageReadsRef: { current: new Set([Promise.resolve()]) } },
+    { attachmentReadsRef: { current: new Set([Promise.resolve()]) } },
     { value: "!local command" }, { value: "<referenced-session>" },
     { modelList: [{ provider: "p", id: "m", input: ["text"] }] },
   ]) await chatInputCallback("handleSend", { ...state, ...override })();

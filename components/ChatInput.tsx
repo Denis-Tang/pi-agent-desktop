@@ -45,14 +45,18 @@ import type { ContextUsage, SessionStatsInfo } from "@/lib/pi-types";
 import { ContextUsageRing } from "./ContextUsageRing";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import type { ToolPreset } from "@/lib/tool-presets";
+import { prepareArchive, type ArchiveSource } from "@/lib/chat-archive-drop";
 import { SelectorRow } from "./SelectorRow";
 import { ModelSelector } from "./ModelSelector";
 import {
+  CHAT_ATTACHMENT_MAX_FILES,
+  checkChatAttachmentCapacity,
   composeMessageWithAttachedFiles,
   createPastedTextAttachment,
   LONG_PASTE_MIN_CHARACTERS,
   extractDocxText,
   formatAttachmentSize,
+  localAttachmentByteSize,
   readChatTextAttachments,
   splitMessageForComposer,
   type ChatAttachmentRejection,
@@ -78,7 +82,7 @@ interface Props {
   /** Explicit user draft clearing also leaves history-edit mode; never called on send. */
   onClearDraft?: () => void;
   onSend: (message: string, images?: AttachedImage[]) => void;
-  /** Files picked with "+": images and other files. Without it the picker takes images only. */
+  /** Files from the local picker or clipboard. Without it only images can be attached. */
   onAttachFiles?: (files: File[]) => void;
   onAbort?: () => void;
   onSteer?: (message: string, images?: AttachedImage[]) => void;
@@ -211,6 +215,7 @@ export interface ChatInputHandle {
   replaceMessage: (message: UserMessage) => boolean;
   prependText: (text: string) => void;
   addImages: (files: File[]) => void;
+  addArchives?: (sources: ArchiveSource[], onError: (name: string) => void) => void;
   /** Chats only: read text files into chips that travel inside the next message. */
   addTextFiles: (files: File[]) => Promise<ChatAttachmentRejection[]>;
   focus: () => void;
@@ -919,7 +924,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [pasteNotice, setPasteNotice] = useState<{ draftKey: string | undefined; message: string } | null>(null);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const attachedFilesRef = useRef(attachedFiles);
-  attachedFilesRef.current = attachedFiles;
   const projectLabel = getProjectLabel(projectPath, projectOptions);
   const trimmedValue = value.trimStart();
   const legacyChat = chatOnly && chatFolder === null;
@@ -971,10 +975,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const valueRef = useRef(value);
   const attachedImagesRef = useRef(attachedImages);
   const pendingImageCountRef = useRef(0);
-  const imageReadsRef = useRef(new Set<Promise<void>>());
-  const [readingImages, setReadingImages] = useState(false);
+  const attachmentReadsRef = useRef(new Set<Promise<unknown>>());
+  const [readingAttachments, setReadingAttachments] = useState(false);
   // Explicit clearing invalidates attachment reads already in flight, so a late
-  // image conversion/Word import cannot repopulate the cleared draft.
+  // import cannot repopulate the cleared draft.
   const attachmentClearVersionRef = useRef(0);
   const {
     hashQuery, setHashQuery, hashMenuOpen, setHashMenuOpen, hashActiveIndex, setHashActiveIndex,
@@ -1261,25 +1265,59 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     addImages(files: File[]) {
       processImageFiles(files);
     },
+    addArchives(sources, onError) {
+      if (remoteTask || remoteStart) return;
+      const startedIn = draftKeyRef.current;
+      const version = attachmentClearVersionRef.current;
+      const active = () => textareaRef.current && draftKeyRef.current === startedIn && attachmentClearVersionRef.current === version;
+      trackAttachmentRead((async () => {
+        for (const source of sources) {
+          if (!active()) return;
+          if (attachedFilesRef.current.length >= CHAT_ATTACHMENT_MAX_FILES) return onError(source.name);
+          let attachment: ChatTextAttachment;
+          try {
+            attachment = await prepareArchive(source);
+          } catch {
+            if (active()) onError(source.name);
+            continue;
+          }
+          if (!active()) return;
+          const existing = attachedFilesRef.current;
+          if (checkChatAttachmentCapacity(attachment, existing)) return onError(source.name);
+          attachedFilesRef.current = [...existing, attachment];
+          setAttachedFiles(attachedFilesRef.current);
+        }
+      })());
+    },
     async addTextFiles(files: File[]) {
       if (remoteTask || remoteStart) return [];
-      // Reading a Word file asks the server, so the user may have moved to another chat by
-      // the time it answers: the files belong to the chat they were attached in.
       const startedIn = draftKeyRef.current;
       const clearVersion = attachmentClearVersionRef.current;
-      const { accepted, rejected } = await readChatTextAttachments(files, attachedFilesRef.current, extractDocxText);
-      if (clearVersion !== attachmentClearVersionRef.current) return rejected;
-      if (accepted.length > 0) {
-        if (draftKeyRef.current === startedIn) {
-          const next = [...attachedFilesRef.current, ...accepted];
-          attachedFilesRef.current = next;
-          setAttachedFiles(next);
-        } else if (startedIn) {
-          const stored = getDraft(startedIn) ?? { value: "", images: [] };
-          setDraft(startedIn, { ...stored, files: [...(stored.files ?? []), ...accepted] });
+      return trackAttachmentRead((async () => {
+        const { accepted, rejected } = await readChatTextAttachments(files, attachedFilesRef.current, extractDocxText);
+        if (!accepted.length || clearVersion !== attachmentClearVersionRef.current || !textareaRef.current) return rejected;
+
+        // A late read belongs to its original draft, and overlaps with other reads or pastes.
+        const active = draftKeyRef.current === startedIn;
+        const stored = !active && startedIn ? getDraft(startedIn) ?? { value: "", images: [], files: [] } : null;
+        if (!active && !stored) return rejected;
+        const existing = active ? attachedFilesRef.current : stored?.files ?? [];
+        const next = [...existing];
+        for (const file of accepted) {
+          const rejection = checkChatAttachmentCapacity(file, next);
+          if (rejection) rejected.push(rejection);
+          else next.push(file);
         }
-      }
-      return rejected;
+        if (next.length > existing.length) {
+          if (active) {
+            attachedFilesRef.current = next;
+            setAttachedFiles(next);
+          } else if (stored && startedIn) {
+            setDraft(startedIn, { ...stored, files: next });
+          }
+        }
+        return rejected;
+      })());
     },
     focus() {
       textareaRef.current?.focus();
@@ -1292,9 +1330,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         if (remoteStart) setRemoteDraft(key, valueRef.current, images);
         else setDraft(key, { value: valueRef.current, images, files: attachedFilesRef.current });
       };
-      if (!imageReadsRef.current.size) return save();
+      if (!attachmentReadsRef.current.size) return save();
       return (async () => {
-        while (imageReadsRef.current.size) await Promise.allSettled(imageReadsRef.current);
+        while (attachmentReadsRef.current.size) await Promise.allSettled(attachmentReadsRef.current);
         save();
       })();
     },
@@ -1346,19 +1384,20 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     }
   }, [appendAttachedImages, compact, remoteStart?.sending]);
 
-  const trackImageRead = useCallback((work: Promise<void>) => {
-    imageReadsRef.current.add(work);
-    setReadingImages(true);
+  const trackAttachmentRead = useCallback(<T,>(work: Promise<T>): Promise<T> => {
+    attachmentReadsRef.current.add(work);
+    setReadingAttachments(true);
     const finish = () => {
-      imageReadsRef.current.delete(work);
-      if (!imageReadsRef.current.size) setReadingImages(false);
+      attachmentReadsRef.current.delete(work);
+      if (!attachmentReadsRef.current.size) setReadingAttachments(false);
     };
     void work.then(finish, finish);
+    return work;
   }, []);
 
   const processImageFiles = useCallback((files: File[]) => {
-    trackImageRead(readImageFiles(files));
-  }, [readImageFiles, trackImageRead]);
+    trackAttachmentRead(readImageFiles(files));
+  }, [readImageFiles, trackAttachmentRead]);
 
   const removeImage = useCallback((index: number) => {
     setAttachedImages((prev) => {
@@ -1530,7 +1569,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     submit: (message: string, images?: AttachedImage[]) => void,
     clearBeforeSubmit = false,
   ) => {
-    if (submissionPendingRef.current || draftKeyRef.current !== draftKey) return;
+    if (submissionPendingRef.current || attachmentReadsRef.current.size || draftKeyRef.current !== draftKey) return;
     const files = attachedFilesRef.current;
     if (remoteTask && (files.length || cloudPromptTextError(msg) || cloudSwarmSubmissionError(msg)
       || (images.length && !modelSupportsImageInput(model, modelList)))) return;
@@ -1558,14 +1597,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (!remoteTask || !onOpenSwarmBoard || !isCloudSwarmBoardCommand(message)) return false;
     onOpenSwarmBoard();
     // A board command never submits attachments. Do not discard them either.
-    if (!attachedImagesRef.current.length && !attachedFilesRef.current.length && !imageReadsRef.current.size) clearInput();
+    if (!attachedImagesRef.current.length && !attachedFilesRef.current.length && !attachmentReadsRef.current.size) clearInput();
     return true;
   }, [clearInput, onOpenSwarmBoard, remoteTask]);
 
   const handleSend = useCallback(async () => {
     if (remoteTask && openSwarmBoardFromInput(value)) return;
     const msg = remoteTask && isCloudSwarmPrompt(value) ? value : value.trim();
-    if ((!msg && !attachedImages.length && !attachedFilesRef.current.length) || imageReadsRef.current.size) return;
+    if ((!msg && !attachedImages.length && !attachedFilesRef.current.length) || attachmentReadsRef.current.size) return;
     if (remoteStart) {
       if (remoteStart.blocked || remoteStart.sending || cloudPromptTextError(msg)
         || (attachedImages.length && !modelSupportsImageInput(model, modelList))) return;
@@ -1624,7 +1663,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const hasUnsupportedImages = attachedImages.length > 0 && !modelSupportsImageInput(model, modelList);
   const canQueueStreamingMessage = hasDraft && (!remoteTask || opensSwarmBoard
     || (!remoteTextError && !attachedFiles.length && !hasUnsupportedImages));
-  const canSend = canQueueStreamingMessage && !workspaceUnavailable && !readingImages && (!remoteStart || (
+  const canSend = canQueueStreamingMessage && !workspaceUnavailable && !readingAttachments && (!remoteStart || (
     !remoteStart.blocked && !remoteStart.sending && !remoteTextError && !hasUnsupportedImages
   ));
   const showStop = isStreaming && !(remoteTask ? hasDraft : canQueueStreamingMessage);
@@ -1871,7 +1910,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const sendQueued = useCallback(async (mode: "steer" | "followup") => {
     if (remoteTask && openSwarmBoardFromInput(value)) return;
     const msg = remoteTask && isCloudSwarmPrompt(value) ? value : value.trim();
-    if ((!msg && !attachedImages.length && !attachedFilesRef.current.length) || imageReadsRef.current.size) return;
+    if ((!msg && !attachedImages.length && !attachedFilesRef.current.length) || attachmentReadsRef.current.size) return;
     onAudioUnlock?.();
     const hasFiles = attachedFilesRef.current.length > 0;
     const queue = () => submitResolvedMessage(msg, attachedImages, (resolvedMessage, images) => {
@@ -2129,7 +2168,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const readText = !remote || (!items.length && !clipboardFiles.length);
     const html = readText ? e.clipboardData?.getData("text/html") ?? "" : "";
     const text = readText ? e.clipboardData?.getData("text/plain") ?? "" : "";
-    const route = choosePasteRoute({
+    const richText = !remote && Boolean(html && text);
+    if (!compact && !remote && !richText && onAttachFiles) {
+      const files = clipboardFiles.length ? clipboardFiles : items
+        .filter(item => item.kind === "file")
+        .map(item => item.getAsFile()).filter((file): file is File => file !== null);
+      if (files.some(file => !file.type.startsWith("image/"))) {
+        e.preventDefault();
+        onAttachFiles(files);
+        return;
+      }
+    }
+    const route = richText ? "text" : choosePasteRoute({
       compact,
       itemTypes: [...items, ...clipboardFiles].map((item) => item.type),
       text,
@@ -2155,7 +2205,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       e.preventDefault();
       const clearVersion = attachmentClearVersionRef.current;
       const startedIn = draftKeyRef.current;
-      trackImageRead(readClipboardImageFileNative().then((file) => {
+      trackAttachmentRead(readClipboardImageFileNative().then((file) => {
         if (file && textareaRef.current && draftKeyRef.current === startedIn && attachmentClearVersionRef.current === clearVersion) {
           return readImageFiles([file]);
         }
@@ -2219,7 +2269,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ta.focus();
       ta.setSelectionRange(start + markdown.length, start + markdown.length);
     });
-  }, [compact, remoteTask, remoteStart, processImageFiles, readImageFiles, trackImageRead, updateAtQuery, draftKey, t, setHashMenuOpen]);
+  }, [compact, remoteTask, remoteStart, onAttachFiles, processImageFiles, readImageFiles, trackAttachmentRead, updateAtQuery, draftKey, t, setHashMenuOpen]);
 
   const restoreAttachmentAsText = useCallback((file: ChatTextAttachment) => {
     const ta = textareaRef.current;
@@ -2651,27 +2701,31 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
         {attachedFiles.length > 0 && (
           <div className="composer-file-chips" style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
-            {attachedFiles.map((file) => (
-              <span key={file.id} className="composer-file-chip" title={`${file.name} · ${formatAttachmentSize(file.size)}`}>
-                <button type="button" className="composer-file-chip-name composer-file-action"
-                  onClick={() => setPreviewFileId(previewFileId === file.id ? null : file.id)}
-                  aria-expanded={previewFileId === file.id}>
-                  {file.name}
-                </button>
-                <span className="composer-file-chip-size">{formatAttachmentSize(file.size)}</span>
-                <button type="button" className="composer-file-action" onClick={() => restoreAttachmentAsText(file)}>
-                  {t("chat.attachmentAsText")}
-                </button>
-                <button
-                  type="button"
-                  className="composer-file-chip-remove"
-                  onClick={() => removeAttachedFile(file.id)}
-                  aria-label={t("chat.removeAttachment", { name: file.name })}
-                >
-                  <AtelierIcon kind="close" size={8} aria-hidden="true" />
-                </button>
-              </span>
-            ))}
+            {attachedFiles.map((file) => {
+              const localBytes = localAttachmentByteSize(file);
+              const size = formatAttachmentSize(localBytes ?? file.size);
+              return (
+                <span key={file.id} className="composer-file-chip" title={`${file.name} · ${size}`}>
+                  <button type="button" className="composer-file-chip-name composer-file-action"
+                    onClick={() => setPreviewFileId(previewFileId === file.id ? null : file.id)}
+                    aria-expanded={previewFileId === file.id}>
+                    {file.name}
+                  </button>
+                  <span className="composer-file-chip-size">{size}</span>
+                  {localBytes === undefined && <button type="button" className="composer-file-action" onClick={() => restoreAttachmentAsText(file)}>
+                    {t("chat.attachmentAsText")}
+                  </button>}
+                  <button
+                    type="button"
+                    className="composer-file-chip-remove"
+                    onClick={() => removeAttachedFile(file.id)}
+                    aria-label={t("chat.removeAttachment", { name: file.name })}
+                  >
+                    <AtelierIcon kind="close" size={8} aria-hidden="true" />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         )}
 

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdir, readFile } from 'node:fs/promises';
+import JSZip from 'jszip';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
@@ -53,7 +55,7 @@ const server = createServer(async (request, response) => {
       const data = await current.wrapper.send(JSON.parse(body)); response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ data })); return;
     }
     if (path === '/finish') { current.inner.finish(); response.end('{}'); return; }
-    response.setHeader('Content-Type', path === '/fixture.js' ? 'text/javascript' : path === '/style.css' ? 'text/css' : 'text/html');
+    response.setHeader('Content-Type', path === '/fixture.js' ? 'text/javascript; charset=utf-8' : path === '/style.css' ? 'text/css' : 'text/html');
     response.end(path === '/fixture.js' ? js : path === '/style.css' ? css : '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>');
   } catch (error) { response.statusCode = 400; response.end(JSON.stringify({ error: String(error) })); }
 });
@@ -61,6 +63,12 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = 'http://127.0.0.1:' + server.address().port;
 let browser;
 try {
+  const pdfFile = { name: 'report.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n%%EOF\n', 'latin1') };
+  const pdfPath = '/mock/local/staged-report.pdf';
+  const existingZip = new JSZip();
+  existingZip.file('already-packed.txt', 'fixture ZIP');
+  const zipFile = { name: 'existing.zip', mimeType: 'application/zip', buffer: await existingZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }) };
+  const zipPath = '/mock/local/staged-existing.zip';
   browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined), headless: true });
   for (const theme of ['light', 'dark']) for (const width of [1280, 390, 320]) {
     current = makeSession();
@@ -157,6 +165,91 @@ try {
       await page.getByRole('button', { name: 'notes.txt', exact: true }).waitFor();
       await page.locator('.composer-clear-button').click();
     }
+    let pdfUploads = 0;
+    await page.route('**/api/chat-attachments/archive', async route => {
+      const request = route.request();
+      const headers = request.headers();
+      const body = request.postDataBuffer();
+      assert.equal(request.method(), 'POST');
+      if (headers['content-type'] === 'application/octet-stream') {
+        assert.equal(headers['x-pi-file-extension'], 'pdf');
+        assert.deepEqual(body, pdfFile.buffer, 'the PDF must be uploaded byte-for-byte');
+        pdfUploads++;
+        await route.fulfill({ json: { path: pdfPath } });
+        return;
+      }
+      assert.equal(headers['content-type'], 'application/zip');
+      const zip = await JSZip.loadAsync(body);
+      if (zip.file('already-packed.txt')) {
+        assert.deepEqual(body, zipFile.buffer, 'the selected ZIP must be uploaded without repacking');
+        await route.fulfill({ json: { path: zipPath } });
+        return;
+      }
+      assert.equal(await zip.file('聊天记录.html').async('text'), 'fixture chat');
+      await route.fulfill({ json: { path: '/mock/local/attachment.zip' } });
+    });
+    const dropRecord = () => editor.evaluate(node => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(['fixture chat'], '聊天记录.html', {type: 'text/html'}));
+      node.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+    });
+    await dropRecord();
+    const chip = page.locator('.composer-file-chip').filter({ hasText: '聊天记录.zip' });
+    await chip.waitFor();
+    assert.equal(await editor.inputValue(), '');
+    await chip.locator('.composer-file-chip-remove').click();
+    assert.equal(await chip.count(), 0);
+    // Chromium must expose the real directory entry, not just a synthetic File.
+    const folder = resolve(dir, '聊天记录');
+    await mkdir(folder, { recursive: true });
+    await writeFile(resolve(folder, '聊天记录.html'), 'fixture chat');
+    const cdp = await page.context().newCDPSession(page);
+    const box = await editor.boundingBox();
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await cdp.send('Input.dispatchDragEvent', { type, x: box.x + 5, y: box.y + 5,
+        data: { items: [], files: [folder], dragOperationsMask: 1 } });
+    }
+    await cdp.detach();
+    await chip.waitFor();
+    await steer(() => main.click(), '/mock/local/attachment.zip');
+    assert.ok(!current.sent.at(-1).message.includes('@聊天记录'));
+
+    const chooseFile = async file => {
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.locator('.composer-attach-button').click(),
+      ]);
+      await chooser.setFiles(file);
+    };
+    const transferPdf = type => editor.evaluate((node, { type, name, mimeType, bytes }) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(bytes)], name, { type: mimeType }));
+      const options = { bubbles: true, cancelable: true };
+      if (type === 'drop') {
+        node.dispatchEvent(new DragEvent('drop', { ...options, dataTransfer: data }));
+      } else {
+        data.setData('text/plain', `/fixture/${name}`);
+        const event = new ClipboardEvent('paste', { ...options, clipboardData: data });
+        node.dispatchEvent(event);
+        return event.defaultPrevented;
+      }
+    }, { type, name: pdfFile.name, mimeType: pdfFile.mimeType, bytes: [...pdfFile.buffer] });
+    for (const source of ['drop', 'picker', 'paste']) {
+      const before = pdfUploads;
+      if (source === 'picker') await chooseFile(pdfFile);
+      else if (source === 'drop') await transferPdf('drop');
+      else assert.equal(await transferPdf('paste'), true, 'PDF paste must consume the clipboard file, not its fallback text');
+      await page.getByRole('button', { name: pdfFile.name, exact: true }).waitFor();
+      assert.equal(pdfUploads, before + 1, `PDF ${source} must trigger one upload`);
+      assert.equal(await editor.inputValue(), '');
+      await steer(() => main.click(), pdfPath);
+      assert.ok(!current.sent.at(-1).message.includes('%PDF-1.4'), 'the message must carry the PDF path, not its contents');
+    }
+    await chooseFile(zipFile);
+    await page.getByRole('button', { name: zipFile.name, exact: true }).waitFor();
+    assert.equal(await editor.inputValue(), '');
+    await steer(() => main.click(), zipPath);
+
     const sentBeforeQueue = current.sent.length;
     await editor.fill('做完之后再检查一下测试');
     await editor.press(followUpKey);
@@ -225,7 +318,7 @@ try {
     }
     assert.deepEqual(errors, []);
     await page.close(); current.inner.finish(); current.wrapper.destroy();
-    console.log(`${theme} ${width}: one action, default steer, Alt follow-up, edit/delete, reload, stop, automatic delivery and concentric geometry passed`);
+    console.log(`${theme} ${width}: one action, default steer, Alt follow-up, PDF intake, ZIP intake, edit/delete, reload, stop, automatic delivery and concentric geometry passed`);
   }
 } finally {
   if (browser) await browser.close();

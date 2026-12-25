@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { splitAttachedFiles } from "./chat-attachments";
+import { localAttachmentByteSize, splitAttachedFiles } from "./chat-attachments";
 import { checkDownloadName, saveDownload } from "./chat-file-access";
 
 export const CHAT_ATTACHMENTS_DIRNAME = "attachments";
@@ -19,6 +19,7 @@ export function saveAttachedFilesToFolder(folder: string, content: string): stri
   const dir = join(folder, CHAT_ATTACHMENTS_DIRNAME);
   const written: string[] = [];
   for (const file of files) {
+    if (localAttachmentByteSize(file) !== undefined) continue; // The actual file has already been saved locally.
     try {
       const checked = checkDownloadName(file.name.replace(/[\\/]+/g, "_"));
       // A name that is refused (a program extension, hidden file) still deserves a copy, as text.
