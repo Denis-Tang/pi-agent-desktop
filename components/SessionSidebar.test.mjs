@@ -96,7 +96,8 @@ test("subagent completion stays silent and never becomes unread", () => {
 test("idle between background turns does not mark a session unread or announce completion", () => {
   const start = source.indexOf("    const previous = previousRunningSessionIdsRef.current;");
   const body = source.slice(start, source.indexOf("\n  }, [", start));
-  const complete = new Script(stripTypeScriptTypes(body));
+  // Each effect invocation gets its own local bindings, but shares the refs.
+  const complete = new Script(`{\n${stripTypeScriptTypes(body)}\n}`);
   const id = "session-id";
   const marked = [];
   const notifications = [];
