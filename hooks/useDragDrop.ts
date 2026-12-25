@@ -24,7 +24,7 @@ export function droppedItems(dataTransfer: DataTransfer): DroppedItem[] {
   return Array.from(dataTransfer.files).map((file) => ({ kind: "file", file }));
 }
 
-export function useDragDrop(onDrop: (files: File[]) => void) {
+export function useDragDrop(onDrop: (files: File[], items: DataTransferItemList) => void) {
   const [isDragOver, setIsDragOver] = useState(false);
   const counterRef = useRef(0);
 
@@ -54,7 +54,7 @@ export function useDragDrop(onDrop: (files: File[]) => void) {
     counterRef.current = 0;
     setIsDragOver(false);
     const files = Array.from(e.dataTransfer.files);
-    if (files.length > 0) onDrop(files);
+    if (files.length || hasDraggedFiles(e)) onDrop(files, e.dataTransfer.items);
   }, [onDrop]);
 
   return { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop };

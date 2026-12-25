@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { formatAttachmentSize } from "@/lib/chat-attachments";
+import { formatAttachmentSize, localAttachmentByteSize } from "@/lib/chat-attachments";
 import { useI18n } from "@/hooks/useI18n";
 import { AtelierIcon } from "./AtelierIcon";
 
@@ -14,7 +14,7 @@ export function AttachedFileList({ files }: { files: readonly { name: string; te
     <div className="message-attached-files">
       {files.map((file, index) => {
         const open = openIndex === index;
-        const size = formatAttachmentSize(new TextEncoder().encode(file.text).length);
+        const size = formatAttachmentSize(localAttachmentByteSize(file) ?? new TextEncoder().encode(file.text).length);
         return (
           <div key={`${file.name}-${index}`} className={`message-attached-file${open ? " is-open" : ""}`}>
             <button

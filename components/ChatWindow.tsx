@@ -38,7 +38,8 @@ import { useDragDrop } from "@/hooks/useDragDrop";
 import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
 import { useArtifactPublisher } from "@/hooks/useArtifactPublisher";
 import type { SessionStatsInfo } from "@/lib/pi-types";
-import { importDroppedProjectFiles, partitionChatDroppedFiles } from "@/lib/chat-file-drop";
+import { partitionChatDroppedFiles } from "@/lib/chat-file-drop";
+import { captureArchiveDrop } from "@/lib/chat-archive-drop";
 import { formatAttachmentSize } from "@/lib/chat-attachments";
 import type { ToolEntry } from "@/lib/tool-presets";
 import { rememberModelSettingsFocus, type SettingsSection } from "@/lib/settings-navigation";
@@ -95,8 +96,6 @@ interface Props {
   onOpenBranches?: OpenComposerGitPage;
   composerBranch?: string | null;
   onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
-  /** Fired after non-image drops are copied into the session cwd (so the explorer can refresh). */
-  onProjectFilesImported?: () => void;
   /** Open the provider/auth configuration modal (offered by the scope-warning banner). */
   onOpenModelsConfig?: () => void;
   onOpenSession?: (sessionId: string) => void;
@@ -318,7 +317,7 @@ export function ChatWindow(props: Props) {
     locationPicker={!props.session && !props.panel && props.newSessionCwd ? picker : undefined} />;
 }
 
-function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
+function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
   locationPicker?: LocalLocationPicker;
 }) {
   const { t } = useI18n();
@@ -901,91 +900,28 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
   // from the server-classified session, never from a path it builds itself.
   const chatFolderCwd = chatOnly && session?.chatFolder ? session.cwd : undefined;
   const openFile = chatOnly ? (chatFolderCwd ? onOpenFile : undefined) : onOpenFile;
-  const projectImportBusyRef = useRef(false);
 
-  // Documents/other files are copied into the project root and @mentioned so
-  // the agent can read them with its normal tools — not inlined into the prompt.
-  const importProjectFiles = useCallback((projectFiles: File[]) => {
-    if (projectFiles.length === 0) return;
-    if (chatOnly) {
-      // A chat has no project to copy into: text files ride inside the message.
-      void (async () => {
-        const rejected = await chatInputRef?.current?.addTextFiles(projectFiles) ?? [];
-        if (rejected.length === 0) return;
-        const detail = rejected.slice(0, 3).map((item) => {
-          const limit = item.reason === "too-many"
-            ? String(item.limit)
-            : "limit" in item ? formatAttachmentSize(item.limit) : "";
-          return `${item.name}: ${t(`chat.attachReason.${item.reason}`, { limit })}`;
-        }).join("; ");
-        addNotice({ type: "error", message: t("chat.attachRejected", { detail }) });
-      })();
-      return;
-    }
-    if (!cwd) {
-      addNotice({ type: "error", message: t("chat.dropNeedsProject") });
-      return;
-    }
-    if (projectImportBusyRef.current) return;
-    projectImportBusyRef.current = true;
+  // The picker, paste and drop all attach to the draft, never to the project root.
+  const onAttachFiles = useCallback(async (dropped: File[], items?: DataTransferItemList) => {
+    const { files, archives } = captureArchiveDrop(dropped, items);
+    const { images, projectFiles: documents } = partitionChatDroppedFiles(files);
+    const input = chatInputRef?.current;
+    if (!input) return;
+    if (images.length) input.addImages(images);
+    if (archives.length) input.addArchives?.(archives, (name) => {
+      addNotice({ type: "error", message: t("chat.archiveFailed", { name }) });
+    });
+    if (!documents.length) return;
+    const rejected = await input.addTextFiles(documents);
+    if (rejected.length === 0) return;
+    const detail = rejected.slice(0, 3).map((item) => {
+      const limit = item.reason === "too-many" ? String(item.limit) : "limit" in item ? formatAttachmentSize(item.limit) : "";
+      return `${item.name}: ${t(`chat.attachReason.${item.reason}`, { limit })}`;
+    }).join("; ");
+    addNotice({ type: "error", message: t("chat.attachRejected", { detail }) });
+  }, [addNotice, chatInputRef, t]);
 
-    void (async () => {
-      try {
-        const result = await importDroppedProjectFiles(cwd, projectFiles);
-        if (result.mentionText) {
-          chatInputRef?.current?.insertText(result.mentionText, "local-file");
-          chatInputRef?.current?.focus();
-        }
-        if (result.uploaded.length > 0) onProjectFilesImported?.();
-
-        const failureParts = [
-          ...result.errors.map((item) => `${item.name}: ${item.error}`),
-          ...result.rejected.map((item) => `${item.name}: ${item.reason}`),
-        ];
-        if (failureParts.length > 0) {
-          addNotice({
-            type: result.mentionText ? "warning" : "error",
-            message: t("chat.dropProjectPartialFailure", { detail: failureParts.slice(0, 3).join("; ") }),
-          });
-        } else if (result.uploaded.length > 0 || result.skipped.length > 0) {
-          addNotice({
-            type: "success",
-            message: t("chat.dropProjectSuccess", {
-              count: result.uploaded.length + result.skipped.length,
-            }),
-          });
-        }
-      } catch (error) {
-        addNotice({
-          type: "error",
-          message: error instanceof Error ? error.message : String(error),
-        });
-      } finally {
-        projectImportBusyRef.current = false;
-      }
-    })();
-  }, [addNotice, chatInputRef, chatOnly, cwd, onProjectFilesImported, t]);
-
-  const onDrop = useCallback((files: File[]) => {
-    const { images, projectFiles } = partitionChatDroppedFiles(files);
-
-    if (images.length > 0 && !sessionBusy) {
-      chatInputRef?.current?.addImages(images);
-    }
-    importProjectFiles(projectFiles);
-  }, [chatInputRef, importProjectFiles, sessionBusy]);
-
-  // The composer's "+" picker. The desktop WebView's file panel ignores the
-  // input's `accept`, so any file can come back here: split it like a drop
-  // instead of letting non-images vanish on the image-only path. Images may be
-  // attached while a run is going, as before (they are sent with the next prompt).
-  const onAttachFiles = useCallback((files: File[]) => {
-    const { images, projectFiles } = partitionChatDroppedFiles(files);
-    if (images.length > 0) chatInputRef?.current?.addImages(images);
-    importProjectFiles(projectFiles);
-  }, [chatInputRef, importProjectFiles]);
-
-  const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
+  const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onAttachFiles);
 
   // While a run goes, an extension message that opened it anchors its turn before the reply lands.
   const openTail = agentRunning || streamState.isStreaming;
@@ -1401,10 +1337,10 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
               </g>
             </svg>
             <div style={{ maxWidth: 320, color: "var(--text)", fontSize: "var(--fs-body)", fontWeight: "var(--fw-medium)", lineHeight: 1.35 }}>
-              {t(chatOnly ? "chat.dropImagesHint" : "chat.dropFilesHint")}
+              {t("chat.dropFilesHint")}
             </div>
             <div style={{ maxWidth: 360, color: "var(--text-muted)", fontSize: "var(--fs-caption)", lineHeight: 1.4 }}>
-              {t(chatOnly ? "chat.dropImagesDetail" : "chat.dropFilesDetail")}
+              {t("chat.dropFilesDetail")}
             </div>
           </div>
         </div>

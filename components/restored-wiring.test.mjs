@@ -72,8 +72,8 @@ test("Linux desktop paste falls back to the native clipboard image (#40, WebKit 
   const source = await read("./ChatInput.tsx");
   assert.match(source, /import \{[^}]*readClipboardImageFileNative[^}]*\} from "@\/lib\/desktop-native"/);
   assert.match(source, /const clipboardFiles = Array\.from\(e\.clipboardData\?\.files \?\? \[\]\);/);
-  assert.match(source, /const route = choosePasteRoute\(\{\s+compact,\s+itemTypes: \[\.\.\.items, \.\.\.clipboardFiles\]\.map\(\(item\) => item\.type\),\s+text,\s+html,\s+desktop: isTauriDesktop\(\),/);
-  assert.match(source, /if \(route === "native-image"\) \{\s+e\.preventDefault\(\);\s+const clearVersion = attachmentClearVersionRef\.current;\s+const startedIn = draftKeyRef\.current;\s+trackImageRead\(readClipboardImageFileNative\(\)/);
+  assert.match(source, /const route = richText \? "text" : choosePasteRoute\(\{\s+compact,\s+itemTypes: \[\.\.\.items, \.\.\.clipboardFiles\]\.map\(\(item\) => item\.type\),\s+text,\s+html,\s+desktop: isTauriDesktop\(\),/);
+  assert.match(source, /if \(route === "native-image"\) \{\s+e\.preventDefault\(\);\s+const clearVersion = attachmentClearVersionRef\.current;\s+const startedIn = draftKeyRef\.current;\s+trackAttachmentRead\(readClipboardImageFileNative\(\)/);
 });
 
 test("the scripted HTML preview gets in-memory storage before the page's scripts (#1494)", async () => {

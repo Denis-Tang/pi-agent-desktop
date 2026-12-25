@@ -2,9 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChatInput } from '../components/ChatInput';
 import { I18nProvider } from '../hooks/useI18n';
+import { useDragDrop } from '../hooks/useDragDrop';
+import { captureArchiveDrop } from '../lib/chat-archive-drop';
 
 function Fixture() {
   const input = useRef(null);
+  const attachFiles = (files, items = []) => {
+    const drop = captureArchiveDrop(files, items);
+    const images = drop.files.filter(file => file.type.startsWith('image/'));
+    const textFiles = drop.files.filter(file => !file.type.startsWith('image/'));
+    if (images.length) input.current.addImages(images);
+    if (textFiles.length) void input.current.addTextFiles(textFiles);
+    if (drop.archives.length) input.current.addArchives(drop.archives, name => { throw Error(`Could not attach ${name}`); });
+  };
+  const { handleDragOver, handleDrop } = useDragDrop(attachFiles);
   const [streaming, setStreaming] = useState(true);
   const [pending, setPending] = useState([]);
   const toPiImages = images => images?.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }));
@@ -27,7 +38,7 @@ function Fixture() {
   }, []);
   window.__fixture = { command, refresh, finish: () => fetch('/finish', { method: 'POST' }).then(refresh) };
   const prompt = (message, streamingBehavior, images) => void command({ type: 'prompt', message, streamingBehavior, images: toPiImages(images) });
-  return <I18nProvider><main style={{ maxWidth: 860, margin: 'auto', paddingTop: 120 }}>
+  return <I18nProvider><main onDragOver={handleDragOver} onDrop={handleDrop} style={{ maxWidth: 860, margin: 'auto', paddingTop: 120 }}>
     <div style={{ height: 160, padding: '0 32px', color: 'var(--text-dim)', fontSize: 14 }}>正在处理当前任务…</div>
     <ChatInput ref={input} draftKey="outbox-fixture" isStreaming={streaming} onAbort={() => void command({ type: 'abort' })}
       onSend={(message, images) => prompt(message, undefined, images)}
@@ -35,10 +46,7 @@ function Fixture() {
       onSteer={(message, images) => prompt(message, 'steer', images)}
       onPromptWithStreamingBehavior={prompt}
       slashCommands={[{ name: 'review', description: 'Review changes', source: 'extension' }]}
-      onAttachFiles={(files) => {
-        input.current.addImages(files.filter(file => file.type.startsWith('image/')));
-        void input.current.addTextFiles(files.filter(file => !file.type.startsWith('image/')));
-      }}
+      onAttachFiles={attachFiles}
       queuedMessages={{ steering: [], followUp: [], pending }}
       onQueuedMessageAction={async (id, action) => {
         const { item } = await command({ type: action === 'send' ? 'send_composer_message' : 'take_composer_message', id });
