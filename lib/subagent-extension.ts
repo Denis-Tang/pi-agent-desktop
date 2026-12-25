@@ -154,6 +154,8 @@ export interface StartSubagentRequest {
   isolation?: "worktree";
   signal?: AbortSignal;
   onUpdate?: (run: SubagentRunInfo) => void;
+  /** Called synchronously with the result before the runtime removes the active run. */
+  onSettled?: (run: SubagentRunInfo) => void;
 }
 
 export interface ResumeSubagentRequest {
@@ -165,6 +167,7 @@ export interface ResumeSubagentRequest {
   runInBackground?: boolean;
   signal?: AbortSignal;
   onUpdate?: (run: SubagentRunInfo) => void;
+  onSettled?: StartSubagentRequest["onSettled"];
 }
 
 export interface SubagentExecution {
@@ -353,6 +356,7 @@ export function createSubagentExtension(
           if (signal?.aborted) childAbort.abort();
           else signal?.addEventListener("abort", onParentAbort, { once: true });
           let attached = true;
+          let detachedWait = false;
           let latestRun: SubagentRunInfo | undefined;
           const update = (run: SubagentRunInfo) => {
             latestRun = run;
@@ -361,15 +365,15 @@ export function createSubagentExtension(
               details: subagentToolDetails(run),
             });
           };
-          const notifyOnCompletion = (execution: SubagentExecution) => {
-            void execution.completion
-              .then((run) => runtime.notifyParent(run))
-              .catch((error) => {
-                console.error(
-                  "[pi-web] failed to deliver subagent completion:",
-                  error instanceof Error ? error.message : error,
-                );
-              });
+          const onSettled = (run: SubagentRunInfo) => {
+            latestRun = run;
+            if (!run.runInBackground && !detachedWait) return;
+            void runtime.notifyParent(run).catch((error) => {
+              console.error(
+                "[pi-web] failed to deliver subagent completion:",
+                error instanceof Error ? error.message : error,
+              );
+            });
           };
           try {
             const timeoutMs = waitTimeoutMs(params.wait_timeout);
@@ -394,6 +398,7 @@ export function createSubagentExtension(
                   ...(params.run_in_background !== undefined ? { runInBackground: params.run_in_background } : {}),
                   signal: childAbort.signal,
                   onUpdate: update,
+                  onSettled,
                 })
               : await runtime.start({
               parentContext: ctx,
@@ -407,10 +412,10 @@ export function createSubagentExtension(
               ...(params.isolation === "worktree" ? { isolation: "worktree" as const } : {}),
               signal: childAbort.signal,
               onUpdate: update,
+              onSettled,
                 });
 
             if (execution.run.runInBackground) {
-              notifyOnCompletion(execution);
               return {
                 content: [{ type: "text", text: `Subagent started in background. Session ID: ${execution.run.sessionId}. Its report arrives in this conversation on its own when it completes; you do not need to call get_subagent_result for it. Continue with work that does not need it, or end your turn; ending it does not stop the subagent.` }],
                 details: subagentToolDetails(execution.run),
@@ -422,7 +427,7 @@ export function createSubagentExtension(
             // A terminal update can race with a yield. Return that result directly rather than
             // including the report in a wait status and scheduling another copy of it.
             if (outcome.reason !== "completed" && !TERMINAL_SUBAGENT_STATUSES.has(run.status)) {
-              notifyOnCompletion(execution);
+              detachedWait = true;
               return {
                 content: [{ type: "text", text: `${waitEndedText(outcome.reason, run, run.sessionId, timeoutMs)} Its completion report will arrive automatically.` }],
                 details: subagentToolDetails(run),

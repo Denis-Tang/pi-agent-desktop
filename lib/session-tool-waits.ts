@@ -4,7 +4,7 @@ import type { AgentSessionLike } from "./pi-types";
 /** Owned by one live wrapper, never shared by session id across a fork or reload. */
 export class SessionToolWaits {
   private steer = new AbortController();
-  private readonly reports: string[] = [];
+  private readonly reports: { message: string; release: () => void }[] = [];
   private wake?: () => void;
 
   // A level, not a pulse: another tool in the same batch can start *after* queue_update.
@@ -16,14 +16,15 @@ export class SessionToolWaits {
 
   readonly shell = new BackgroundShell({
     getYieldSignal: this.getYieldSignal,
-    notify: async (message) => {
-      this.reports.push(message);
+    // Keep the shell slot reserved while a busy session has not taken its report.
+    notify: (message) => new Promise<void>(release => {
+      this.reports.push({ message, release });
       this.scheduleDelivery();
-    },
+    }),
   });
 
   get active() {
-    return this.shell.active || this.reports.length > 0;
+    return this.shell.active;
   }
 
   bind(inner: AgentSessionLike, canDeliver: () => boolean) {
@@ -31,7 +32,9 @@ export class SessionToolWaits {
       if (!this.reports.length || !canDeliver()) return;
       // Claim the batch before starting the turn. sendCustomMessage resolves after the
       // entire run; holding the completion flag that long would suppress its final push.
-      const content = this.reports.splice(0).join("\n\n");
+      const batch = this.reports.splice(0);
+      const content = batch.map(report => report.message).join("\n\n");
+      for (const report of batch) report.release();
       void inner.sendCustomMessage({
         customType: "pi-web:shell-completion", display: true,
         content: `Background tool results, not a user request. Apply the latest user instructions; check for changes before relying on earlier results.\n${content}`,
@@ -42,13 +45,13 @@ export class SessionToolWaits {
   }
 
   scheduleDelivery() {
-    // Let SDK settlement, user admissions and the editable outbox go first. If still
+    // Let SDK settlement and in-flight user admissions go first. If still
     // busy, the wrapper calls us again at idle. No timer loop or model polling.
     if (this.reports.length) setImmediate(() => this.wake?.());
   }
 
   cancel() {
-    this.reports.length = 0;
+    for (const report of this.reports.splice(0)) report.release();
     this.shell.cancelAll();
     this.setSteering(false);
   }
