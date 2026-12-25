@@ -14,14 +14,19 @@ export class SessionToolWaits {
     else if (this.steer.signal.aborted) this.steer = new AbortController();
   }
 
-  readonly shell = new BackgroundShell({
-    getYieldSignal: this.getYieldSignal,
-    // Keep the shell slot reserved while a busy session has not taken its report.
-    notify: (message) => new Promise<void>(release => {
-      this.reports.push({ message, release });
-      this.scheduleDelivery();
-    }),
-  });
+  readonly shell: BackgroundShell;
+
+  constructor(onBackgroundTasksChanged?: () => void) {
+    this.shell = new BackgroundShell({
+      getYieldSignal: this.getYieldSignal,
+      onBackgroundTasksChanged,
+      // Keep the shell slot reserved while a busy session has not taken its report.
+      notify: (message) => new Promise<void>(release => {
+        this.reports.push({ message, release });
+        this.scheduleDelivery();
+      }),
+    });
+  }
 
   get active() {
     return this.shell.active;

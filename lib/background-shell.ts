@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import type { BackgroundTaskInfo } from "./app-event-stream";
 
 const YIELD_AFTER_MS = 10_000;
 const MAX_PENDING_TASKS = 8;
@@ -12,6 +13,7 @@ type Outcome = { result: ExecResult } | { error: unknown };
 type BackgroundShellOptions = {
   getYieldSignal: () => AbortSignal;
   notify: (message: string) => Promise<void>;
+  onBackgroundTasksChanged?: () => void;
 };
 
 // Pi finalizes its foreground output on an operations error. The extension
@@ -20,6 +22,8 @@ export class BackgroundShellYield extends Error {}
 
 export class BackgroundShell {
   readonly #tasks = new Set<AbortController>();
+  // Slots stay reserved through report delivery; only yielded, still executing commands are visible.
+  readonly #backgroundTasks = new Map<AbortController, BackgroundTaskInfo>();
   readonly #options: BackgroundShellOptions;
 
   constructor(options: BackgroundShellOptions) {
@@ -28,6 +32,10 @@ export class BackgroundShell {
 
   get active(): boolean {
     return this.#tasks.size > 0;
+  }
+
+  get backgroundTasks(): BackgroundTaskInfo[] {
+    return [...this.#backgroundTasks.values()];
   }
 
   cancelAll(): void {
@@ -57,6 +65,7 @@ export class BackgroundShell {
     const yieldSignal = this.#options.getYieldSignal();
     const controller = new AbortController();
     const foreground = Promise.withResolvers<ExecResult>();
+    const startedAt = Date.now();
     let taskId: string | undefined;
     let tail: Buffer = Buffer.alloc(0);
     let truncated = false;
@@ -76,6 +85,8 @@ export class BackgroundShell {
         `Background shell task ${taskId} (${shell}) is still running. Its result will be reported automatically. `
         + "You can end this turn while you wait. Do not poll or rerun this command.",
       ));
+      this.#backgroundTasks.set(controller, { kind: "shell", label: shell === "bash" ? "Bash" : "PowerShell", startedAt });
+      this.#options.onBackgroundTasksChanged?.();
     };
     const timer = setTimeout(yieldToBackground, YIELD_AFTER_MS);
     this.#tasks.add(controller);
@@ -106,6 +117,7 @@ export class BackgroundShell {
 
       cleanupForeground();
       forwardData = undefined;
+      if (this.#backgroundTasks.delete(controller)) this.#options.onBackgroundTasksChanged?.();
       try {
         if (!taskId) {
           if ("result" in outcome) foreground.resolve(outcome.result);

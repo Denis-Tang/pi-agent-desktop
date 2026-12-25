@@ -18,6 +18,7 @@ import { appNotify, updateAppNotice } from "@/lib/notification-store";
 import { useMenuPlacement } from "@/hooks/useMenuPlacement";
 import type { MenuAnchor } from "@/lib/menu-placement";
 import { useScheduledRunNotifications } from "@/hooks/useScheduledRunNotifications";
+import type { BackgroundTaskInfo } from "@/lib/app-event-stream";
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { clearDraft } from "@/lib/draft-store";
 import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
@@ -281,6 +282,7 @@ export function AppShell() {
     [selectedSession?.id, sessionsWithSelection],
   );
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [backgroundTasks, setBackgroundTasks] = useState<Record<string, BackgroundTaskInfo[]>>();
   const handleRunningSessionIdsChange = useCallback((ids: Set<string>) => {
     setRunningSessionIds((previous) => {
       if (previous.size === ids.size && [...ids].every((id) => previous.has(id))) return previous;
@@ -2314,6 +2316,7 @@ export function AppShell() {
         onOpenTerminal={handleOpenTerminal}
         onBackgroundTaskDone={handleBackgroundTaskDone}
         onRunningSessionIdsChange={handleRunningSessionIdsChange}
+        onBackgroundTasksChange={setBackgroundTasks}
         onSessionsChange={handleSessionsChange}
         onOpenTasks={handleOpenTasks}
         tasksOpen={tasksOpen}
@@ -3260,6 +3263,7 @@ export function AppShell() {
               initialScrollPosition={selectedSession ? sessionScrollPositionsRef.current.get(selectedSession.id) ?? null : null}
               onScrollPositionChange={handleSessionScrollPositionChange}
               sessionRunning={Boolean(selectedSession && runningSessionIds.has(selectedSession.id))}
+              backgroundTasks={selectedSession ? backgroundTasks?.[selectedSession.id] : undefined}
               newSessionCwd={effectiveNewSessionCwd}
               newSessionDraftKey={newSessionDraftKey}
               onAgentEnd={handleAgentEnd}

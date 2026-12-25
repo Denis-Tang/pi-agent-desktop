@@ -72,7 +72,7 @@ import { isScheduledRunSession } from "@/hooks/useScheduledTasks";
 import { prefetchSessionData } from "@/lib/session-data-cache";
 import { isImeComposing } from "@/lib/ime";
 import { listenForPanelEscape } from "@/lib/stacked-dialog";
-import { subscribeAppEvents } from "@/lib/app-event-stream";
+import { subscribeAppEvents, type BackgroundTaskInfo } from "@/lib/app-event-stream";
 import { appNotify } from "@/lib/notification-store";
 import { shortenPath } from "@/lib/display-path";
 import { forkFailureMessage } from "@/lib/session-fork-client";
@@ -153,6 +153,7 @@ interface Props {
    *  Lets the app play a cross-workspace completion tone. */
   onBackgroundTaskDone?: () => void;
   onRunningSessionIdsChange?: (ids: Set<string>) => void;
+  onBackgroundTasksChange?: (tasks: Record<string, BackgroundTaskInfo[]> | undefined) => void;
   onUnreadSessionIdsChange?: (ids: Set<string>) => void;
   onAutoNameSession?: (sessionId: string) => void;
   autoNamingSessionIds?: ReadonlySet<string>;
@@ -354,7 +355,7 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
   archivedProjectRoots: [],
 };
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, sidebarActionsRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onUnreadSessionIdsChange, onAutoNameSession, autoNamingSessionIds, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, openComposerBranchesRef, sidebarActionsRef, onComposerBranchChange, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onBackgroundTasksChange, onUnreadSessionIdsChange, onAutoNameSession, autoNamingSessionIds, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
@@ -618,13 +619,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     return listenForPanelEscape(document, () => setProjectPickerOpen(false));
   }, [projectPickerOpen]);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [backgroundTasks, setBackgroundTasks] = useState<Record<string, BackgroundTaskInfo[]>>();
   const [subagentsActiveSessionIds, setSubagentsActiveSessionIds] = useState<Set<string>>(() => new Set());
   const [suppressedCompletionSessionIds, setSuppressedCompletionSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
   const previousSuppressedCompletionSessionIdsRef = useRef<Set<string>>(new Set());
-  // Once polling has delivered a snapshot it is the source of truth for
-  // running state; late /api/sessions responses must not overwrite it.
+  // Once SSE has delivered a snapshot it is the source of truth for activity;
+  // late /api/sessions responses must not overwrite it.
   const sseAuthoritativeRef = useRef(false);
   const detailsHydrationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -656,6 +658,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         sessions: SessionInfo[];
         sessionListVersion: number;
         runningSessionIds?: string[];
+        backgroundTasks?: Record<string, BackgroundTaskInfo[]>;
         subagentsActiveSessionIds?: string[];
         completionNotificationSuppressedSessionIds?: string[];
         chatWorkspaceCwd?: string | null;
@@ -664,10 +667,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       sessionListVersionRef.current = data.sessionListVersion;
       setAllSessions(data.sessions.filter(isLocalSession));
       setChatWorkspaceCwd(data.chatWorkspaceCwd ?? null);
-      // Treat the fetched running set as an initial fallback only. Once the
-      // live SSE stream is connected, a slow session-list fetch cannot overwrite it.
+      // Only use fetched activity until the first live SSE snapshot.
       if (!sseAuthoritativeRef.current) {
         setRunningSessionIds(new Set(data.runningSessionIds ?? []));
+        setBackgroundTasks(data.backgroundTasks);
         setSubagentsActiveSessionIds(new Set(data.subagentsActiveSessionIds ?? []));
         setSuppressedCompletionSessionIds(new Set(data.completionNotificationSuppressedSessionIds ?? []));
       }
@@ -904,6 +907,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         if (data.type !== "running") return;
         sseAuthoritativeRef.current = true;
         setRunningSessionIds(new Set(data.runningSessionIds ?? []));
+        setBackgroundTasks(data.backgroundTasks);
         setSubagentsActiveSessionIds(new Set(data.subagentsActiveSessionIds ?? []));
         setSuppressedCompletionSessionIds(new Set(data.completionNotificationSuppressedSessionIds ?? []));
         sessionUiRef.current.noteRevision(data.sessionUiStateRevision);
@@ -1008,6 +1012,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   useEffect(() => {
     onRunningSessionIdsChange?.(runningSessionIds);
   }, [onRunningSessionIdsChange, runningSessionIds]);
+
+  useEffect(() => {
+    onBackgroundTasksChange?.(backgroundTasks);
+  }, [onBackgroundTasksChange, backgroundTasks]);
 
   useEffect(() => {
     onSessionsChange?.(allSessions);
@@ -2098,6 +2106,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         selectedSessionId={selectedSessionId}
         locatedSessionId={locatedSessionId}
         runningSessionIds={runningSessionIds}
+        backgroundTasks={backgroundTasks}
         unreadSessionIds={effectiveUnreadSessionIds}
         onSelectSession={handleSelectSessionFromList}
         onRenamed={loadSessions}
@@ -2326,6 +2335,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 selectedSessionId={selectedSessionId}
                 locatedSessionId={locatedSessionId}
                 runningSessionIds={runningSessionIds}
+                backgroundTasks={backgroundTasks}
                 unreadSessionIds={effectiveUnreadSessionIds}
                 onSelectSession={handleSelectSessionFromList}
                 onRenamed={loadSessions}
@@ -2387,6 +2397,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                       selectedSessionId={selectedSessionId}
                       locatedSessionId={locatedSessionId}
                       runningSessionIds={runningSessionIds}
+                      backgroundTasks={backgroundTasks}
                       unreadSessionIds={effectiveUnreadSessionIds}
                       onSelectSession={handleSelectSessionFromList}
                       onRenamed={loadSessions}
@@ -2432,6 +2443,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             selectedSessionId={selectedSessionId}
             locatedSessionId={locatedSessionId}
             runningSessionIds={runningSessionIds}
+            backgroundTasks={backgroundTasks}
             unreadSessionIds={effectiveUnreadSessionIds}
             onSelectSession={handleSelectSessionFromList}
             onRenamed={loadSessions}
@@ -2804,6 +2816,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                     selectedSessionId={selectedSessionId}
                     locatedSessionId={locatedSessionId}
                     runningSessionIds={runningSessionIds}
+                    backgroundTasks={backgroundTasks}
                     unreadSessionIds={effectiveUnreadSessionIds}
                     onSelectSession={handleSelectSessionFromList}
                     onRenamed={loadSessions}
@@ -3212,6 +3225,7 @@ function SessionFamilyItem({
   selectedSessionId,
   locatedSessionId,
   runningSessionIds,
+  backgroundTasks,
   unreadSessionIds,
   onSelectSession,
   onRenamed,
@@ -3241,6 +3255,7 @@ function SessionFamilyItem({
   selectedSessionId: string | null;
   locatedSessionId?: string | null;
   runningSessionIds: Set<string>;
+  backgroundTasks?: Record<string, BackgroundTaskInfo[]>;
   unreadSessionIds: Set<string>;
   onSelectSession: (s: SessionInfo) => void;
   onRenamed?: () => void;
@@ -3300,6 +3315,7 @@ function SessionFamilyItem({
           isRunning={familySessions
             ? familySessions.some((session) => runningSessionIds.has(session.id))
             : runningSessionIds.has(node.session.id)}
+          backgroundTaskCount={backgroundTasks?.[node.session.id]?.length ?? 0}
           isUnread={unreadSessionIds.has(node.session.id)}
           onClick={() => onSelectSession(node.session)}
           onRenamed={onRenamed}
@@ -3331,6 +3347,7 @@ function SessionFamilyItem({
               selectedSessionId={selectedSessionId}
               locatedSessionId={locatedSessionId}
               runningSessionIds={runningSessionIds}
+              backgroundTasks={backgroundTasks}
               unreadSessionIds={unreadSessionIds}
               onSelectSession={onSelectSession}
               onRenamed={onRenamed}
@@ -3448,6 +3465,7 @@ function SessionItem({
   isSelected,
   isLocated = false,
   isRunning,
+  backgroundTaskCount = 0,
   isUnread,
   onClick,
   onRenamed,
@@ -3473,6 +3491,7 @@ function SessionItem({
   isSelected: boolean;
   isLocated?: boolean;
   isRunning?: boolean;
+  backgroundTaskCount?: number;
   isUnread?: boolean;
   onClick: () => void;
   onRenamed?: () => void;
@@ -3795,6 +3814,8 @@ function SessionItem({
       : null,
   ].filter(Boolean).join("\n");
 
+  const backgroundTaskLabel = backgroundTaskCount > 0 ? t("chat.backgroundRunning", { count: backgroundTaskCount }) : null;
+
   // Fixed-height outer wrapper — content swaps in place so the list never reflows
   return (
     <div
@@ -3919,6 +3940,11 @@ function SessionItem({
           >
             {title}
           </span>
+          {backgroundTaskLabel && (
+            <span className="session-item-background-count" role="img" title={backgroundTaskLabel} aria-label={backgroundTaskLabel}>
+              {backgroundTaskCount}
+            </span>
+          )}
           {finished && <span className="worker-session-badge">{t("projects.finished")}</span>}
           {session.worker?.offline && <span className="worker-session-badge">{t("worker.offline")}</span>}
           {session.worker?.workerOutdated && <span className="worker-session-badge">{t("worker.outdated")}</span>}

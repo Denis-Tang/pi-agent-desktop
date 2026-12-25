@@ -14,7 +14,14 @@ import type { ScheduledTaskEvent } from "./scheduled-tasks/types";
  * so a run finishing just then is still announced.
  */
 
+export interface BackgroundTaskInfo {
+  kind: "shell" | "agent";
+  label: string;
+  startedAt: number;
+}
+
 export interface RunningFrame {
+  backgroundTasks?: Record<string, BackgroundTaskInfo[]>;
   type: "running";
   runningSessionIds?: string[];
   subagentsActiveSessionIds?: string[];

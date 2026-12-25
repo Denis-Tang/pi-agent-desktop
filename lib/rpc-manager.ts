@@ -35,6 +35,7 @@ export type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 import { isVerboseLogging } from "../bin/pi-web-options.js";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
 import { SessionToolWaits } from "./session-tool-waits";
+import type { BackgroundTaskInfo } from "./app-event-stream";
 import { IDLE_SESSION_CAP_GRACE_MS, selectIdleSessionsToEvict, type IdleSessionCandidate, type IdleSessionCapLimits } from "./idle-session-cap";
 import type { AgentSession, LoadExtensionsResult, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { PRODUCT_NAME } from "./branding";
@@ -81,7 +82,7 @@ import {
   sideToolNames,
 } from "./side-session";
 import { SIDE_SESSION_NAME, sideChatNameFrom } from "./session-family";
-import { createSubagentController, getLiveSubagentStatus, getSessionIdsWithUnsettledSubagentRuns, hasUnsettledSubagentRun } from "./subagent-runtime";
+import { createSubagentController, getActiveBackgroundSubagentTasks, getLiveSubagentStatus, getSessionIdsWithUnsettledSubagentRuns, hasUnsettledSubagentRun } from "./subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { generateSessionTitle } from "./session-title";
 import { isAutoTitleEnabled } from "./session-title-settings";
@@ -581,6 +582,7 @@ export class AgentSessionWrapper {
   private lastEventAt: number | null = null;
   private readonly toolWaits?: SessionToolWaits;
   get hasShellWork(): boolean { return this.toolWaits?.active === true; }
+  get backgroundShellTasks(): BackgroundTaskInfo[] | undefined { return this.toolWaits?.shell.backgroundTasks; }
   private lastCommandType: string | null = null;
   private lastCommandAt: number | null = null;
 
@@ -3442,6 +3444,7 @@ const SUBAGENT_CONTROLLER = createSubagentController({
   },
   resolveSessionPath,
   invalidateSessionList: invalidateSessionListCache,
+  onBackgroundTasksChanged: notifyRunningChange,
   isBuiltInSubagentsEnabled,
 });
 
@@ -3842,6 +3845,7 @@ export async function destroyRpcSessionsForCwd(cwd: string): Promise<number> {
 
 declare global {
   var __piRunningListeners: Set<(ids: string[]) => void> | undefined;
+  var __piLastRunningSnapshot: string | undefined;
 }
 
 function getRunningListeners(): Set<(ids: string[]) => void> {
@@ -3852,30 +3856,25 @@ function getRunningListeners(): Set<(ids: string[]) => void> {
 export function subscribeRunningSessions(listener: (ids: string[]) => void): () => void {
   const listeners = getRunningListeners();
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) globalThis.__piLastRunningSnapshot = undefined;
+  };
 }
 
-let lastRunningSnapshot = "";
-
-/**
- * Recompute the running-session-id set and, if it changed since the last
- * notification, broadcast it to subscribers.
- */
+/** Recompute the app running snapshot and broadcast relevant changes to subscribers. */
 export function notifyRunningChange(): void {
   const listeners = getRunningListeners();
-  if (listeners.size === 0) {
-    // A future subscriber receives its own initial snapshot. Clear this one so
-    // its first state transition cannot match stale state from an old listener.
-    lastRunningSnapshot = "";
-    return;
-  }
+  if (listeners.size === 0) return;
   const ids = getRunningRpcSessionIds();
-  // List changes (including an unpersisted prompt appearing/disappearing)
-  // must reach every window even when the running id set stays unchanged.
-  // So must marks, pins and names saved in another window.
-  const snapshot = JSON.stringify({ ids: [...ids].sort(), version: getSessionListVersion(), ui: getSessionUiStateRevision() });
-  if (snapshot === lastRunningSnapshot) return;
-  lastRunningSnapshot = snapshot;
+  // List/UI changes and the work under a single session must reach every window
+  // even when the running id set stays unchanged.
+  const snapshot = JSON.stringify({
+    ids: [...ids].sort(), version: getSessionListVersion(), ui: getSessionUiStateRevision(),
+    backgroundTasks: getBackgroundTasks(),
+  });
+  if (snapshot === globalThis.__piLastRunningSnapshot) return;
+  globalThis.__piLastRunningSnapshot = snapshot;
   for (const listener of listeners) {
     try { listener(ids); } catch { /* ignore listener errors */ }
   }
@@ -3887,6 +3886,19 @@ export function getBackgroundWorkSessionIds(): string[] {
     if (session.hasShellWork) ids.add(session.sessionId);
   }
   return [...ids];
+}
+
+/** Actual background work, separate from the broader completion-delivery gate. */
+export function getBackgroundTasks(): Record<string, BackgroundTaskInfo[]> {
+  const tasks: Record<string, BackgroundTaskInfo[]> = Object.create(null);
+  for (const [sessionId, task] of getActiveBackgroundSubagentTasks()) {
+    (tasks[sessionId] ??= []).push(task);
+  }
+  for (const session of getRegistry().values()) {
+    const shellTasks = session.backgroundShellTasks;
+    if (shellTasks?.length) (tasks[session.sessionId] ??= []).push(...shellTasks);
+  }
+  return tasks;
 }
 
 export function getRunningRpcSessionIds(): string[] {
@@ -4222,7 +4234,7 @@ async function startUnlockedRpcSession(
     // are off when the server accepts connections from other machines.
     const chatFilesEnabled = legacyChat && !isNetworkExposedServer();
     const chatGrants = chatFilesEnabled ? new ChatFileGrants() : undefined;
-    const toolWaits = new SessionToolWaits();
+    const toolWaits = new SessionToolWaits(notifyRunningChange);
     const chatSessionRef: {
       current?: { resourceLoader: { getSkills(): { skills: { filePath: string; baseDir: string }[] } } };
     } = {};

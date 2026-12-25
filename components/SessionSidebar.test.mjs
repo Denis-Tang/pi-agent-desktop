@@ -47,6 +47,65 @@ test("streams running sessions and reconnects after visibility or network change
   assert.match(source, /unsubscribe\(\);/);
 });
 
+test("background tasks fall back to the session list and follow complete running snapshots", async () => {
+  const loadStart = source.indexOf("  const loadSessions = useCallback");
+  const loadEnd = source.indexOf("\n  }, []);", loadStart) + "\n  }, []);".length;
+  const subscribeStart = source.indexOf("    const unsubscribe = subscribeAppEvents({");
+  const subscribeEnd = source.indexOf("\n    const onVisible", subscribeStart);
+  const first = { kind: "shell", label: "First shell", startedAt: 1 };
+  const second = { kind: "agent", label: "Second agent", startedAt: 2 };
+  let tasks;
+  let running;
+  let onFrame;
+  const context = {
+    fetch: async () => ({ ok: true, json: async () => ({
+      sessions: [], sessionListVersion: 1, backgroundTasks: { a: [first] },
+    }) }),
+    sessionLoadIdRef: { current: 0 },
+    sessionListVersionRef: { current: 0 },
+    sseAuthoritativeRef: { current: false },
+    sessionUiRef: { current: { noteRevision() {} } },
+    sessionListUrl() {},
+    setRunningSessionIds: (next) => { running = [...next]; },
+    setBackgroundTasks: (next) => { tasks = next; },
+    setSubagentsActiveSessionIds() {},
+    setSuppressedCompletionSessionIds() {},
+    setAllSessions() {},
+    setChatWorkspaceCwd() {},
+    setUnreadSessionIds() {},
+    setError(error) { assert.equal(error, null); },
+    setLoading() {},
+    isLocalSession: () => true,
+    useCallback: (callback) => callback,
+    subscribeAppEvents: (subscriber) => { onFrame = subscriber.onFrame; },
+  };
+  const loadSessions = new Script(`${stripTypeScriptTypes(source.slice(loadStart, loadEnd))}\nloadSessions`).runInNewContext(context);
+  new Script(source.slice(subscribeStart, subscribeEnd)).runInNewContext({ ...context, loadSessions });
+
+  await loadSessions();
+  assert.deepEqual(tasks, { a: [first] });
+  const lateList = loadSessions();
+  onFrame({ type: "running", sessionListVersion: 1, runningSessionIds: ["b"], backgroundTasks: { a: [first, second] } });
+  await lateList;
+  assert.deepEqual(tasks, { a: [first, second] });
+  assert.deepEqual(running, ["b"], "background-only session a is not foreground running");
+  onFrame({ type: "running", runningSessionIds: ["b"], backgroundTasks: { a: [second] } });
+  assert.deepEqual(tasks, { a: [second] });
+  onFrame({ type: "running", runningSessionIds: ["b"], backgroundTasks: {} });
+  assert.deepEqual(tasks, {});
+  onFrame({ type: "running", runningSessionIds: ["b"], backgroundTasks: { a: [second] } });
+  onFrame({ type: "running", runningSessionIds: ["b"] });
+  assert.equal(tasks, undefined, "an omitted snapshot field also clears the old counts");
+  assert.deepEqual(running, ["b"]);
+});
+
+test("each session count is independent of its foreground and unread indicators", () => {
+  assert.match(source, /backgroundTaskCount=\{backgroundTasks\?\.\[node\.session\.id\]\?\.length \?\? 0\}/);
+  assert.match(sessionItemSource, /const backgroundTaskLabel = backgroundTaskCount > 0 \? t\("chat\.backgroundRunning", \{ count: backgroundTaskCount \}\) : null/);
+  assert.match(sessionItemSource, /\{isRunning \? \(\s*<RunningSessionIndicator \/>\s*\) : isUnread \? \(\s*<UnreadSessionIndicator \/>/);
+  assert.match(sessionItemSource, /\{backgroundTaskLabel && \(\s*<span className="session-item-background-count" role="img" title=\{backgroundTaskLabel\} aria-label=\{backgroundTaskLabel\}>\s*\{backgroundTaskCount\}/);
+});
+
 test("re-adding an archived project restores it to the list", () => {
   assert.match(source, /const activateProject = useCallback\(\(cwd: string\) => \{\s*restoreProjectRoot\(projectRootFor\(cwd\) \?\? cwd\);/);
   // Native and web folder picks both restore the server's project root.

@@ -98,6 +98,21 @@ try {
       assert.deepEqual(await captureEditor(page), before);
     }
     await checkComposerGeometry(page, 'outbox');
+    await page.evaluate(() => window.__fixture.setTasks([
+      { kind: 'shell', label: 'PowerShell', startedAt: Date.now() - 62000 },
+      { kind: 'agent', label: 'reviewer'.repeat(40), startedAt: Date.now() },
+    ]));
+    const activity = page.locator('.background-activity');
+    await activity.getByText('后台运行中 · 2 个任务').click();
+    await activity.getByText('PowerShell').waitFor();
+    assert.equal(await activity.locator('li').count(), 2);
+    assert.match(await activity.locator('li').first().innerText(), /1m \d\ds/);
+    assert.ok(await activity.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+    await page.evaluate(() => window.__fixture.setTasks(tasks => tasks.slice(1)));
+    await activity.getByText('后台运行中 · 1 个任务').waitFor();
+    assert.equal(await activity.locator('li').count(), 1);
+    await page.evaluate(() => window.__fixture.setTasks([]));
+    await activity.waitFor({ state: 'detached' });
     const rows = page.locator('.composer-outbox-row');
     const queueClick = () => main.click({ modifiers: ['Alt'] });
     const steer = async (action, text) => {

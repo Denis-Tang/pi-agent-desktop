@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChatInput } from '../components/ChatInput';
+import { BackgroundActivity } from '../components/BackgroundActivity';
 import { I18nProvider } from '../hooks/useI18n';
 import { useDragDrop } from '../hooks/useDragDrop';
 import { captureArchiveDrop } from '../lib/chat-archive-drop';
@@ -36,10 +37,12 @@ function Fixture() {
     void refresh();
     return () => events.close();
   }, []);
-  window.__fixture = { command, refresh, finish: () => fetch('/finish', { method: 'POST' }).then(refresh) };
+  const [tasks, setTasks] = useState([]);
+  window.__fixture = { command, refresh, setTasks, finish: () => fetch('/finish', { method: 'POST' }).then(refresh) };
   const prompt = (message, streamingBehavior, images) => void command({ type: 'prompt', message, streamingBehavior, images: toPiImages(images) });
   return <I18nProvider><main onDragOver={handleDragOver} onDrop={handleDrop} style={{ maxWidth: 860, margin: 'auto', paddingTop: 120 }}>
     <div style={{ height: 160, padding: '0 32px', color: 'var(--text-dim)', fontSize: 14 }}>正在处理当前任务…</div>
+    {tasks.length > 0 && <BackgroundActivity tasks={tasks} />}
     <ChatInput ref={input} draftKey="outbox-fixture" isStreaming={streaming} onAbort={() => void command({ type: 'abort' })}
       onSend={(message, images) => prompt(message, undefined, images)}
       onFollowUp={(message, images) => void command({ type: 'queue_composer', message, images: toPiImages(images) })}
