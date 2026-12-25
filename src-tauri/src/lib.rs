@@ -1711,7 +1711,12 @@ pub fn run() {
     if is_beta_desktop(context.config()) {
         // Match the AppUserModelID Tauri's NSIS template writes on shortcuts.
         // Set it before the single-instance plugin or UI creates any windows.
-        let id: Vec<u16> = context.config().identifier.encode_utf16().chain([0]).collect();
+        let id: Vec<u16> = context
+            .config()
+            .identifier
+            .encode_utf16()
+            .chain([0])
+            .collect();
         let result = unsafe {
             windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(id.as_ptr())
         };
