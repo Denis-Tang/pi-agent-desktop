@@ -15,6 +15,10 @@ import type { AgentEventLike } from "./agent-event-wire";
 
 export const CHAT_PROTOCOL_VERSION = 1;
 export const MIN_CHAT_WORKER_VERSION = "0.3.0";
+export const MIN_STREAMING_WORKER_VERSION = "0.7.0";
+export type WorkerStreamingBehavior = "steer" | "followUp";
+export const isWorkerStreamingBehavior = (value: unknown): value is WorkerStreamingBehavior =>
+  value === "steer" || value === "followUp";
 const MIB = 1024 * 1024;
 export const HISTORY_MAX_BYTES = 64 * MIB;
 export const HISTORY_TAIL_CHECK_BYTES = 4096;
@@ -83,6 +87,7 @@ export interface WorkerSessionInfo extends WorkerSessionRef {
   offline: boolean;
   /** The server's Worker is older than MIN_CHAT_WORKER_VERSION: only the P1 panel works. */
   workerOutdated?: boolean;
+  streamingCapable?: boolean;
   finished?: boolean;
   setup?: import("./worker-projects").WorkerSetupState;
   projectsCapable?: boolean;
@@ -205,6 +210,12 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+export function supportsWorkerStreaming(version: unknown): boolean {
+  return typeof version === "string" && /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.exec(version)?.[0] === version
+    && version.split(".").every(part => Number.isSafeInteger(Number(part)))
+    && compareVersions(version, MIN_STREAMING_WORKER_VERSION) >= 0;
+}
+
 // ------------------------------------------- server modules (implemented in P2)
 // Signatures the construction jobs implement; names are fixed so the jobs can
 // work in parallel. See the P2 section of the design doc for behaviour.
@@ -243,6 +254,6 @@ export interface WorkerSessionProxy extends AgentEventStreamSession {
   visibleBytes(): number;
   /** Start following (if the run is active) and resolve after the header, or after `waitMs`. */
   ready(waitMs: number): Promise<void>;
-  /** prompt (idle only, optional images) -> Worker send; abort -> Worker stop; get_state -> synthesized. */
+  /** prompt (idle or explicitly queued for an active run) -> Worker send; abort -> stop; get_state -> synthesized. */
   send(command: { type: string; [key: string]: unknown }): Promise<unknown>;
 }

@@ -7,12 +7,12 @@ import { enabledServer } from "./cloud-delivery-sync.ts";
 import { INITIAL_STREAMING_STATE, streamReducer } from "./streaming-message";
 import type { AgentMessage } from "./types";
 import {
-  PROXY_IDLE_CLOSE_MS, TERMINAL_STATES, validSendImages, workerSessionId,
+  isWorkerStreamingBehavior, MIN_STREAMING_WORKER_VERSION, PROXY_IDLE_CLOSE_MS, TERMINAL_STATES, validSendImages, workerSessionId,
   type FollowFrame, type WorkerSessionProxy, type WorkerSessionRef,
 } from "./worker-chat.ts";
 import { syncWorkerSessionMirror } from "./worker-session-mirror.ts";
 import { activeWorkerState, setWorkerRun, watchWorkerTask, workerRow } from "./worker-session-registry";
-import { ServerEndpointChanged, workerFollow, workerSSH } from "./worker-ssh.ts";
+import { ServerEndpointChanged, WorkerStreamingPreflightError, workerFollow, workerSSH } from "./worker-ssh.ts";
 
 type BoundProxy = WorkerSessionProxy & { readonly boundServer?: Server };
 declare global {
@@ -20,8 +20,8 @@ declare global {
 }
 const proxies = globalThis.__piWorkerProxies ??= new Map<string, BoundProxy>();
 
-function rejected() {
-  return Object.assign(Error("Worker prompt rejected"), { code: "prompt_rejected", accepted: false, status: 409 });
+function rejected(message = "Worker prompt rejected") {
+  return Object.assign(Error(message), { code: "prompt_rejected", accepted: false, status: 409 });
 }
 
 type Listener = (event: AgentEventLike, seq?: number) => void;
@@ -259,7 +259,7 @@ class ProxySession implements WorkerSessionProxy {
   }
 
   async send(command: { type: string; [key: string]: unknown }) {
-    const { type, message = "", images } = command;
+    const { type, message = "", images, streamingBehavior } = command;
     const row = workerRow(this.ref);
     if (type === "get_state") {
       const model = row?.model;
@@ -277,24 +277,46 @@ class ProxySession implements WorkerSessionProxy {
       return {};
     }
     if (type !== "prompt") throw Object.assign(Error("Unsupported worker command"), { status: 409, code: "worker_session" });
-    // The Worker decides whether its task is still running (it refuses a send
-    // while a run is active). Our `active` can lag: a turn nobody followed, or an
-    // end frame still syncing the mirror. Found on the real phone, 2026-12-18.
-    if (this.admitting || row?.finished || row?.workerOutdated || command.streamingBehavior !== undefined ||
+    // The Worker decides whether the task is still running. Our `active` can
+    // lag a turn nobody followed, or an end frame still syncing the mirror.
+    const streaming = isWorkerStreamingBehavior(streamingBehavior);
+    if (this.admitting || row?.finished || row?.workerOutdated || (!streaming && streamingBehavior !== undefined) ||
       typeof message !== "string" || Buffer.byteLength(message) > 256 * 1024 || !validSendImages(images)
       || (!message.trim() && !(Array.isArray(images) && images.length))) throw rejected();
 
-    this.admitting = true;
+    const expectedRunKey = this.expected ?? row?.runKey;
+    if (!streaming) this.admitting = true;
     try {
       const selected = this.followServer ?? await enabledServer(this.ref.serverId);
       const server = this.followServer ?? selected;
       if (!server) throw rejected();
       const requestId = isUuid(command.requestId) ? command.requestId : randomUUID();
-      const req = { action: "send", id: this.ref.taskId, prompt: message, images, requestId };
-      const result = await workerSSH(server, req).catch(error => {
-        if (error instanceof ServerEndpointChanged) throw rejected();
-        return workerSSH(server, req).catch(() => { throw Error("Worker submission unconfirmed"); });
+      const req = { action: "send", id: this.ref.taskId, prompt: message, images, requestId,
+        ...(streaming ? { streamingBehavior, expectedRunKey } : {}) };
+      const result = await workerSSH(server, req).catch(async first => {
+        if (first instanceof ServerEndpointChanged) throw rejected();
+        const neverSent = first instanceof WorkerStreamingPreflightError;
+        const retry = await workerSSH(server, req).catch(second => {
+          if (neverSent && (second instanceof WorkerStreamingPreflightError || second instanceof ServerEndpointChanged)) {
+            throw rejected("Could not verify Worker version");
+          }
+          throw Error("Worker submission unconfirmed");
+        });
+        // A later probe or refusal (e.g. the run has since changed) does not
+        // prove that the first attempt failed to enqueue this request.
+        if (streaming && !neverSent && retry.id !== req.id) throw Error("Worker submission unconfirmed");
+        return retry;
       });
+      if (streaming) {
+        if (result.code === "worker_outdated") throw rejected(`Update Worker to ${MIN_STREAMING_WORKER_VERSION}`);
+        if (result.id === undefined && typeof result.error === "string") throw rejected();
+        if (result.id !== req.id || !isUuid(result.runKey) || (expectedRunKey && result.runKey !== expectedRunKey)) {
+          throw Error("Worker submission unconfirmed");
+        }
+        // This reply only acknowledges queueing. Follow is the sole authority
+        // on live events and completion, including an end racing this reply.
+        return { accepted: true, runKey: result.runKey };
+      }
       if (result.id !== req.id || workerRow(this.ref)?.finished) throw rejected();
       // Accepted, so the previous run is over. Drop a follow still on it: its
       // late end frame must not settle the run that starts now.
@@ -311,7 +333,7 @@ class ProxySession implements WorkerSessionProxy {
       setWorkerRun(this.ref, "starting", this.expected);
       if (this.listeners.size) this.start();
       return { accepted: true };
-    } finally { this.admitting = false; }
+    } finally { if (!streaming) this.admitting = false; }
   }
 }
 

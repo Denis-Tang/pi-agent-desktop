@@ -1985,7 +1985,8 @@ function LocalChatWindow({ workerPicker, onWorkerSessionCreated, onWorkerPanelOp
         {workerPicker ? worker && session && (worker.offline
           ? <div className="worker-caption" role="status">{tr("workerTask.offlineView")}</div>
           : <WorkerComposer key={session.id} ref={chatInputRef} sessionId={session.id} model={worker.model}
-              running={sessionBusy} onSend={handleSend} onAbort={handleAbort} />)
+              running={sessionBusy} onSend={handleSend} onAbort={handleAbort}
+              onStreamingSend={(session.worker?.streamingCapable ?? worker.streamingCapable) ? handlePromptWithStreamingBehavior : undefined} />)
           : readOnlyCloudChild
           ? <div className="composer-remote-note">{t("chat.cloudSwarmChildReadOnly")}</div>
           : remoteTask && session

@@ -65,9 +65,14 @@ try {
     page.setDefaultTimeout(5000);
     const errors = [], commands = [], actions = [];
     page.on("pageerror", error => { console.error(error); errors.push(error.message); });
-    await page.addInitScript(() => localStorage.setItem("pi-locale", "zh-CN"));
+    const ctrlEnter = theme === "light" && width === 1280;
+    await page.addInitScript((ctrlEnter) => {
+      localStorage.setItem("pi-locale", "zh-CN");
+      if (ctrlEnter) localStorage.setItem("pi-enter-send-mode", "ctrlEnter");
+    }, ctrlEnter);
     running = true;
     offline = outdated = false;
+    let streamingCapable = true;
     let persisted = false, reject = false, created, readConflict, startRequest;
     let remembered = false;
     await page.route("**/*", route => {
@@ -77,7 +82,7 @@ try {
       if (!pathname.startsWith("/api/") || pathname.endsWith("/events")) return route.continue();
       const reply = json => route.fulfill({ json });
       const worker = { serverId, taskId, serverName: "工作室", repo: "studio/gallery", branch: "fix/export", base: "main",
-        model: "demo/vision", state: running ? "running" : "stopped", offline, workerOutdated: outdated };
+        model: "demo/vision", state: running ? "running" : "stopped", offline, workerOutdated: outdated, streamingCapable };
       const now = new Date().toISOString();
       const info = { id, source: "worker", worker, name: title, created: now, modified: now, firstMessage: title,
         messageCount: messages.length, path: "", cwd: `D:/fixture/pi-web/cloud/${serverId}/repos/studio/gallery` };
@@ -116,7 +121,9 @@ try {
           emit("running", runningFrame());
           for (const type of ["agent_end", "agent_settled", "prompt_done"]) emit("session", { type, aborted: true });
         }
-        if (reject && cmd.type === "prompt") return route.fulfill({ status: 409, json: { code: reject, error: "Unsupported" } });
+        if (reject && cmd.type === "prompt") return route.fulfill({ status: 409, json: {
+          code: reject, error: "Unsupported", ...(reject === "prompt_rejected" ? { accepted: false } : {}),
+        } });
         return reply({ success: true, data: cmd.type === "get_state" ? state : null });
       }
       if (pathname === "/api/cloud/servers") return reply({ revision: "1", servers: [{ id: serverId, name: "工作室", sshHost: "fixture", enabled: true }] });
@@ -129,7 +136,7 @@ try {
           created = { ...task, ...startRequest, base: startRequest.base || "develop", branch: "pi/test", state: "starting" };
           return reply(created);
         }
-        return reply({ probe: { installed: true, github: false, authorized: true, models: [worker.model], version: outdated ? "0.2.0" : "0.5.0" },
+        return reply({ probe: { installed: true, github: false, authorized: true, models: [worker.model], version: outdated ? "0.2.0" : streamingCapable ? "0.7.0" : "0.5.0" },
           list: { tasks: [task] }, status: task }[action]);
       }
       if (pathname === "/api/models") return reply({ models: {}, modelList: [] });
@@ -177,11 +184,46 @@ try {
       assert.equal(await chat.getByText(delta).count(), 1);
       const input = chat.locator(".worker-editor textarea");
       await input.fill("继续检查");
-      if (width > 400) await input.press("Enter");
-      assert.ok(!commands.some(cmd => cmd.type === "prompt"));
-      await chat.locator("[data-action=stop]").click();
-      await chat.locator("[data-action=send]").waitFor();
+      const connection = streams.get("session");
+      const postPrompt = async (submit, behavior) => {
+        await Promise.all([
+          page.waitForResponse(res => res.url().endsWith(`/api/agent/${id}`) && res.request().method() === "POST"
+            && res.request().postDataJSON().streamingBehavior === behavior),
+          submit(),
+        ]);
+        assert.equal(commands.at(-1).streamingBehavior, behavior);
+      };
+      const send = chat.locator("[data-action=steer]");
+      const stop = chat.locator("[data-action=stop]");
+      await send.waitFor();
+      assert.equal(await chat.locator(".worker-composer [data-action]").count(), 1);
+      await shot("streaming-send");
+      await postPrompt(() => width > 400 ? input.press(ctrlEnter ? "Control+Enter" : "Enter") : send.click(), "steer");
+      await stop.waitFor();
+      await input.fill("完成后检查工作路径");
+      await postPrompt(() => width > 400 ? input.press(ctrlEnter ? "Control+Alt+Enter" : "Alt+Enter") : send.click({ modifiers: ["Alt"] }), "followUp");
+      await stop.waitFor();
+      assert.equal(streams.get("session"), connection);
+      reject = "prompt_rejected";
+      await input.fill("继续检查");
+      await postPrompt(() => send.click(), "steer");
+      // Wait for the real debounced draft store before reloading to clear the notification.
+      await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.value === "继续检查", `pi-chat-draft-v2:${id}`);
+      reject = false;
+      if (ctrlEnter) streamingCapable = false;
+      await page.reload();
+      await (streamingCapable ? send : stop).waitFor();
       assert.equal(await input.inputValue(), "继续检查");
+      if (streamingCapable) await input.fill("");
+      else {
+        await input.press("Control+Enter");
+        assert.equal(commands.filter(cmd => cmd.type === "prompt").length, 3, "old Worker keeps the draft without sending it");
+        assert.equal(await send.count(), 0);
+      }
+      await stop.click();
+      await chat.locator("[data-action=send]").waitFor();
+      assert.equal(await input.inputValue(), streamingCapable ? "" : "继续检查");
+      if (streamingCapable) await input.fill("继续检查");
       await chat.getByText("改动与 PR").click();
       await page.locator(".worker-session-detail .worker-task-review").waitFor();
       await shot("detail");
@@ -236,7 +278,8 @@ try {
       await page.locator(".worker-task-panel").waitFor();
       await page.getByText(/部署 Worker 0.3.0/).waitFor();
       assert.equal(await chat.count(), 0);
-      assert.equal(commands.filter(cmd => cmd.type === "prompt").length, 2);
+      assert.equal(commands.filter(cmd => cmd.type === "prompt" && !cmd.streamingBehavior).length, 2);
+      assert.equal(commands.filter(cmd => cmd.streamingBehavior).length, 3);
       assert.ok(commands.every(cmd => ["get_state", "abort", "prompt"].includes(cmd.type)));
       if (width === 1280 && theme === "light") {
         outdated = false;

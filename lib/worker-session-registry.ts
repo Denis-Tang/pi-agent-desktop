@@ -4,7 +4,7 @@ import { cachedTasks, rememberTasks } from "./cloud-delivery-sync.ts";
 import { readServers } from "./cloud-servers";
 import type { Server } from "./cloud-hosts.ts";
 import {
-  compareVersions, LIST_REFRESH_MS, MIN_CHAT_WORKER_VERSION, parseWorkerSessionId, workerSessionId,
+  compareVersions, LIST_REFRESH_MS, MIN_CHAT_WORKER_VERSION, parseWorkerSessionId, supportsWorkerStreaming, workerSessionId,
   type WorkerSessionInfo, type WorkerSessionRef, type WorkerTaskState,
 } from "./worker-chat.ts";
 import { workerProjectCwd } from "./worker-chat-paths.ts";
@@ -14,7 +14,8 @@ import { workerSSH } from "./worker-ssh.ts";
 
 type Task = Awaited<ReturnType<typeof cachedTasks>>[number];
 type Row = WorkerSessionInfo & { id: string; cwd: string; title?: string; updatedAt: string; runKey?: string; sessionBytes?: number };
-type Refresh = { last: number; busy: boolean; probed?: number; outdated?: boolean; projectsCapable?: boolean; offline?: boolean };
+type Refresh = { last: number; busy: boolean; probed?: number; outdated?: boolean; projectsCapable?: boolean;
+  streamingCapable?: boolean; offline?: boolean };
 type Watcher = { tracking(): boolean; update(row: Row): void };
 type Registry = {
   rows: Map<string, Row>;
@@ -57,7 +58,8 @@ function rowFor(server: Server, task: Task): Row {
     ...ref, id: workerSessionId(ref), serverName: server.name, cwd: workerProjectCwd(server.id, repo),
     repo, base, branch, model, state, finished, setup, title, runKey, sessionBytes,
     updatedAt: task.serverUpdatedAt ?? task.updatedAt,
-    offline: !server.enabled || !!status?.offline, workerOutdated: status?.outdated, projectsCapable: status?.projectsCapable,
+    offline: !server.enabled || !!status?.offline, workerOutdated: status?.outdated,
+    projectsCapable: status?.projectsCapable, streamingCapable: status?.streamingCapable,
   };
 }
 
@@ -108,6 +110,7 @@ async function refresh(server: Server, status: Refresh) {
       if (typeof probe.version !== "string") throw Error("Worker unavailable");
       status.outdated = compareVersions(probe.version, MIN_CHAT_WORKER_VERSION) < 0;
       status.projectsCapable = compareVersions(probe.version, MIN_PROJECT_WORKER_VERSION) >= 0;
+      status.streamingCapable = supportsWorkerStreaming(probe.version);
       status.probed = Date.now();
     }
     // An accepted send or an end may replace a row while list is in flight.
@@ -150,10 +153,12 @@ async function refresh(server: Server, status: Refresh) {
     status.busy = false;
     for (const row of registry.rows.values()) {
       if (row.serverId !== server.id) continue;
-      if (row.offline !== !!status.offline || row.workerOutdated !== status.outdated || row.projectsCapable !== status.projectsCapable) changed = true;
+      if (row.offline !== !!status.offline || row.workerOutdated !== status.outdated || row.projectsCapable !== status.projectsCapable
+        || row.streamingCapable !== status.streamingCapable) changed = true;
       row.offline = !!status.offline;
       row.workerOutdated = status.outdated;
       row.projectsCapable = status.projectsCapable;
+      row.streamingCapable = status.streamingCapable;
     }
     if (changed) notify();
   }

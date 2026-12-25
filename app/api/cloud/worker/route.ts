@@ -1,7 +1,7 @@
 import { isCloudRequest } from "@/lib/cloud-picker";
 import { readServers } from "@/lib/cloud-servers";
 import { hasJsonContentType } from "@/lib/request-security";
-import { HostIssue, isProjectAction, ServerEndpointChanged, validWorkerRequest, workerSSH } from "@/lib/worker-ssh";
+import { HostIssue, isProjectAction, ServerEndpointChanged, validWorkerRequest, WorkerStreamingPreflightError, workerSSH } from "@/lib/worker-ssh";
 import { MIN_PROJECT_WORKER_VERSION, MIN_PUBLISH_WORKER_VERSION, MIN_WORKSPACE_WORKER_VERSION,
   supportsWorkerWorkspaces, validWorkerWorkspaceStart } from "@/lib/worker-projects";
 import { compareVersions, MAX_SEND_IMAGES_TOTAL_BYTES, validSendImages } from "@/lib/worker-chat";
@@ -61,7 +61,10 @@ export async function POST(req: Request) {
     return reply(result, result.error && !result.id ? 409 : 200);
   } catch (error) {
     if (error instanceof ServerEndpointChanged) return reply({ error: error.message, code: "server_endpoint_changed" }, 409);
-    if (error instanceof HostIssue) return reply({ error: error.message, sshIssue: error.issue }, 502);
+    const preflight = error instanceof WorkerStreamingPreflightError;
+    const cause = preflight ? error.cause : error;
+    if (cause instanceof HostIssue) return reply({ error: cause.message, sshIssue: cause.issue, ...(preflight ? { accepted: false } : {}) }, 502);
+    if (preflight) return reply({ error: error.message, accepted: false }, 502);
     return reply({ error: body.action === "install" ? "Installation failed. Check SSH, Linux, Node >=22.19, npm, Git and flock." : "Worker unavailable or busy. Check the task status before retrying." }, 502);
   }
 }

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { SessionInfo } from "@/lib/types";
-import { compareVersions, MIN_CHAT_WORKER_VERSION, workerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
+import { compareVersions, MIN_CHAT_WORKER_VERSION, supportsWorkerStreaming, workerSessionId, type WorkerSessionInfo } from "@/lib/worker-chat";
 import { openStackedDialog } from "@/lib/stacked-dialog";
 import { useI18n } from "@/hooks/useI18n";
 import { MIN_PROJECT_WORKER_VERSION, MIN_PUBLISH_WORKER_VERSION, sameProject } from "@/lib/worker-projects";
@@ -32,6 +32,7 @@ export function startedWorkerSession(serverId: string, serverName: string, task:
       serverId, serverName, taskId, repo, branch, base, model, state, offline: false,
       ...(version && compareVersions(version, MIN_PROJECT_WORKER_VERSION) >= 0 ? { projectsCapable: true, setup: task.setup } : {}),
       ...(version && compareVersions(version, MIN_CHAT_WORKER_VERSION) < 0 ? { workerOutdated: true } : {}),
+      ...(version ? { streamingCapable: supportsWorkerStreaming(version) } : {}),
     },
   };
 }

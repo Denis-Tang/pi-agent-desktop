@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEnterSendMode } from "@/hooks/useEnterSendMode";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { cloudPromptTextError, isCloudSwarmPrompt } from "@/lib/cloud-prompt";
@@ -9,7 +10,7 @@ import { getBase64DecodedByteLength } from "@/lib/image-attachments";
 import { isImeComposing } from "@/lib/ime";
 import {
   MAX_SEND_IMAGES, MAX_SEND_IMAGE_BYTES, MAX_SEND_IMAGES_TOTAL_BYTES, SEND_IMAGE_TYPES,
-  validSendImages, workerSessionId,
+  validSendImages, workerSessionId, type WorkerStreamingBehavior,
 } from "@/lib/worker-chat";
 import type { AttachedImage, ChatInputHandle } from "./ChatInput";
 import { AtelierIcon } from "./AtelierIcon";
@@ -119,20 +120,24 @@ function SetupNotice({ worker, setup }: { worker: ProjectWorker; setup: NonNulla
 const empty = { value: "", images: [] };
 const mib = 1024 * 1024;
 
-// Worker prompts have no local expansion, shortcuts, queue or model picker.
+// Worker prompts have no local expansion, outbox or model picker.
 // Keep the shared draft and submission contract so a rejected turn restores here.
-export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref }: {
+export function WorkerComposer({ sessionId, model, running, onSend, onStreamingSend, onAbort, ref }: {
   sessionId: string;
   model: string;
   running: boolean;
   onSend: (text: string, images?: AttachedImage[]) => void;
+  onStreamingSend?: (text: string, behavior: WorkerStreamingBehavior, images?: AttachedImage[]) => void;
   onAbort: () => void;
   ref?: Ref<ChatInputHandle>;
 }) {
   const { t } = useI18n();
+  const tr = useWorkerTaskText();
   const { current, finished } = useWorkerProject();
   const readOnly = finished.has(sessionId) || (current?.finished && workerSessionId(current) === sessionId);
   const mobile = useIsMobile();
+  const enterSendMode = useEnterSendMode();
+  const ctrlEnter = mobile || enterSendMode === "ctrlEnter";
   const editor = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [draft, setCurrent] = useState<ChatDraft>(() => getDraft(sessionId) ?? empty);
@@ -143,7 +148,9 @@ export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref
     count: MAX_SEND_IMAGES, each: MAX_SEND_IMAGE_BYTES / mib, total: MAX_SEND_IMAGES_TOTAL_BYTES / mib,
   });
   const blocked = !!cloudPromptTextError(value) || isCloudSwarmPrompt(value);
-  const canSend = !readOnly && !running && !reading && !blocked && (!!value.trim() || images.length > 0);
+  const hasDraft = !!value.trim() || images.length > 0;
+  const canSend = !readOnly && !reading && !blocked && hasDraft && (!running || !!onStreamingSend);
+  const showStop = running && (!onStreamingSend || !hasDraft);
   function update(next: ChatDraft) {
     setDraft(sessionId, next);
     setCurrent(next);
@@ -177,12 +184,14 @@ export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref
       setReading(false);
     }
   }
-  function submit() {
+  function submit(afterCompletion: boolean) {
     if (!canSend) return;
     if (!validSendImages(images)) return setRejected(true);
+    const attachments = images.map(image => ({ ...image, previewUrl: `data:${image.mimeType};base64,${image.data}` }));
     update(empty);
     setRejected(false);
-    onSend(value.trim(), images.map(image => ({ ...image, previewUrl: `data:${image.mimeType};base64,${image.data}` })));
+    if (running) onStreamingSend?.(value.trim(), afterCompletion ? "followUp" : "steer", attachments);
+    else onSend(value.trim(), attachments);
   }
   useImperativeHandle(ref, () => ({
     focus: () => editor.current?.focus(),
@@ -198,7 +207,10 @@ export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref
   if (readOnly) return <div className="worker-composer"><div className="worker-editor">
     <textarea rows={1} readOnly value={value} placeholder={t("projects.ended")} aria-label={t("projects.ended")} />
   </div></div>;
-  const action = t(running ? "chat.stopAgent" : "chat.send");
+  const action = t(showStop ? "chat.stopAgent" : running ? "chat.steerMessage" : "chat.send");
+  const title = running && !showStop ? `${t("chat.steerHint")} · ${t("chat.followUpShortcut", {
+    shortcut: ctrlEnter ? "Ctrl/Cmd+Alt+Enter" : "Alt+Enter",
+  })}` : action;
   return <div className="worker-composer">
     {images.length > 0 && <div className="worker-images">
       {images.map((image, index) => <button key={index} aria-label={t("worker.remove", { index: index + 1 })}
@@ -222,19 +234,19 @@ export function WorkerComposer({ sessionId, model, running, onSend, onAbort, ref
           void addImages(Array.from(e.clipboardData.files));
         }}
         onKeyDown={e => {
-          if (e.key === "Enter" && !mobile && !e.shiftKey && !isImeComposing(e)) {
+          if (e.key === "Enter" && !e.shiftKey && (!ctrlEnter || e.ctrlKey || e.metaKey) && !isImeComposing(e)) {
             e.preventDefault();
-            submit();
+            submit(e.altKey);
           }
         }} />
-      <button className="native-primary-button composer-send-button" data-action={running ? "stop" : "send"}
-        aria-label={action} title={action} disabled={!running && !canSend} onClick={running ? onAbort : submit}>
-        <AtelierIcon kind={running ? "stop" : "send"} size={16} />
+      <button type="button" className="native-primary-button composer-send-button" data-action={showStop ? "stop" : running ? "steer" : "send"}
+        aria-label={action} title={title} disabled={!showStop && !canSend} onClick={showStop ? onAbort : e => submit(e.altKey)}>
+        <AtelierIcon kind={showStop ? "stop" : "send"} size={16} />
       </button>
     </div>
     <div className="worker-caption" role="status">
       <span>{model}</span>
-      {running && <span>{t("worker.busy")}</span>}
+      {running && <span>{onStreamingSend ? tr("workerTask.state.running") : t("worker.busy")}</span>}
       {blocked && <span>{t("worker.unsupported")}</span>}
       {rejected && <span>{limits}</span>}
     </div>

@@ -7,7 +7,10 @@ import { pipeline } from "node:stream/promises";
 import { isSha256, isUuid, MAX_FILE_BYTES, relativeDeliveryPath } from "./cloud-delivery.ts";
 import { HostIssue, ServerEndpointChanged, sshFailure, sshOptions, sshProcessOptions, sshText, withWorkerTransport, type Server } from "./cloud-hosts.ts";
 import { EVENT_MAX_BYTES, validHistoryRequest, validFollowRequest } from "../worker/chat.mjs";
-import { FOLLOW_IDLE_TIMEOUT_MS, parseFollowLine, parseHistoryHeader, type FollowFrame, type HistoryHeader } from "./worker-chat.ts";
+import {
+  FOLLOW_IDLE_TIMEOUT_MS, isWorkerStreamingBehavior, MIN_STREAMING_WORKER_VERSION, parseFollowLine, parseHistoryHeader,
+  supportsWorkerStreaming, type FollowFrame, type HistoryHeader, type WorkerStreamingBehavior,
+} from "./worker-chat.ts";
 import {
   validProjectsRequest, validProjectSetRequest, validClearCacheRequest,
   validDeleteProjectRequest, validFinishRequest, validSetupLogRequest,
@@ -28,11 +31,14 @@ type ReadRequest = { action: "deliveryRead"; id: string; deliveryId: string; pat
 export type WorkerRequest = {
   action: string; versionOnly?: boolean; id?: string; cursor?: string; serverId?: string; deliveryId?: string; path?: string; offset?: number;
   images?: unknown; prompt?: string; requestId?: string; repo?: string; base?: string; setup?: string | null; confirm?: string; force?: true;
+  streamingBehavior?: WorkerStreamingBehavior; expectedRunKey?: string;
 };
 
 export function validWorkerRequest(data: unknown): data is WorkerRequest {
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
-  const { action, id, deliveryId, path, offset, cursor } = data as WorkerRequest;
+  const { action, id, deliveryId, path, offset, cursor, streamingBehavior, expectedRunKey } = data as WorkerRequest;
+  if (streamingBehavior !== undefined && !(action === "send" && isWorkerStreamingBehavior(streamingBehavior))) return false;
+  if (expectedRunKey !== undefined && (streamingBehavior === undefined || !isUuid(expectedRunKey))) return false;
   if (action === "history") return validHistoryRequest(data);
   if (action === "follow") return validFollowRequest(data);
   if (action === "deliveries") return isUuid(id) && (cursor === undefined || typeof cursor === "string" && !!cursor);
@@ -62,9 +68,26 @@ function verifyHost(host: string) {
     sshText(sshOptions(host, probe, address), '{"action":"probe"}', 8000, signal);
 }
 
+/** The version check failed before any mutating streaming send was attempted. */
+export class WorkerStreamingPreflightError extends Error {
+  constructor(cause: unknown) { super("Could not verify Worker version", { cause }); }
+}
+
 export async function workerSSH(server: Server, data: WorkerRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
   if (!validWorkerRequest(data) || (data.serverId !== undefined && data.serverId !== server?.id)) throw Error("Invalid worker request");
   if (["deliveryRead", "history", "follow"].includes(data.action)) throw Error("Binary worker request");
+  if (data.streamingBehavior !== undefined) {
+    // Old Workers ignore the new field and may launch an ordinary run if idle.
+    // Check at send time, not via the registry's eventually consistent probe cache.
+    const { version } = await workerSSH(server, { action: "probe", serverId: server.id, versionOnly: true }, signal)
+      .catch(error => {
+        if (error instanceof ServerEndpointChanged) throw error;
+        throw new WorkerStreamingPreflightError(error);
+      });
+    if (!supportsWorkerStreaming(version)) {
+      return { code: "worker_outdated", error: `Update Worker to ${MIN_STREAMING_WORKER_VERSION}` };
+    }
+  }
   const install = data.action === "install";
   const command = install ? deploy : data.action === "probe" ? probe : taskActions.has(data.action)
     ? `umask 077; cd ${dir} || exit 1; ${entry}; exec flock -o -w 5 ${data.id}.lock node "$entry"` : rpc;

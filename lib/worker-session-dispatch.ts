@@ -2,7 +2,7 @@ import { isLocalRequest } from "./remote-access";
 import { isUuid } from "./cloud-delivery";
 import { enabledServer } from "./cloud-delivery-sync.ts";
 import {
-  HISTORY_READ_WAIT_MS, parseWorkerSessionId, validSendImages, WORKER_SESSION_SOURCE,
+  HISTORY_READ_WAIT_MS, isWorkerStreamingBehavior, parseWorkerSessionId, validSendImages, WORKER_SESSION_SOURCE,
   type WorkerSessionInfo, type WorkerSessionProxy,
 } from "./worker-chat";
 import { workerProjectCwd, workerSessionMirrorPath } from "./worker-chat-paths";
@@ -65,8 +65,8 @@ export function watchWorkers(req: Request, listener: () => void) {
   return isLocalRequest(req) ? core().onWorkerSessionsChanged(listener) : () => {};
 }
 
-function rejected() {
-  return Response.json({ error: "Worker prompt rejected", code: "prompt_rejected", accepted: false }, { status: 409 });
+function rejected(error = "Worker prompt rejected") {
+  return Response.json({ error, code: "prompt_rejected", accepted: false }, { status: 409 });
 }
 
 function active(row: Row, proxy?: WorkerSessionProxy) {
@@ -119,10 +119,13 @@ export async function workerAgent(req: Request, id: string,
 ) {
   if (!parseWorkerSessionId(id)) return;
   let prompt = false;
+  let streaming = false;
   try {
     if (!isLocalRequest(req)) return workerConflict(req);
     const body = action === "command" ? await req.json().catch(() => null) : { type: "get_state" };
     prompt = body?.type === "prompt";
+    streaming = prompt && body.streamingBehavior !== undefined;
+    if (streaming && !isWorkerStreamingBehavior(body.streamingBehavior)) return rejected();
     if (!body) return rejected();
     if (!prompt && body.type !== "abort" && body.type !== "get_state") return workerConflict(req);
     const row = await lookup(id);
@@ -134,13 +137,14 @@ export async function workerAgent(req: Request, id: string,
       return Response.json({ success: true, running: active(row, proxy), awaitingInput: false, subagentsActive: false },
         { headers: { "Cache-Control": "no-store" } });
     }
-    const { type, message = "", images, requestId } = body;
+    const { type, message = "", images, requestId, streamingBehavior } = body;
     // Running is the Worker's call (via the proxy): the cached row and the proxy's
     // own flag lag behind a run that ended unwatched (real phone, 2026-12-18).
     if (prompt && (row.offline || typeof message !== "string" ||
       !validSendImages(images) || (!message.trim() && !images?.length))) return rejected();
     const result = await proxy.send(prompt ? {
       type, message, ...(images ? { images } : {}), ...(isUuid(requestId) ? { requestId } : {}),
+      ...(streaming ? { streamingBehavior } : {}),
     } : { type });
     if (result && typeof result === "object" &&
         (("accepted" in result && result.accepted === false) || ("ok" in result && result.ok === false) || "error" in result)) {
@@ -148,7 +152,14 @@ export async function workerAgent(req: Request, id: string,
     }
     if (action === "status") return Response.json({ running: true, state: result });
     return Response.json({ success: true, data: result });
-  } catch {
+  } catch (error) {
+    // A streaming send can be accepted before SSH loses the reply. Do not mark
+    // that as rejected: the composer would restore a draft that's already queued.
+    if (streaming) {
+      const refusal = error as { code?: string; accepted?: boolean; message?: string } | null;
+      return refusal?.code === "prompt_rejected" && refusal.accepted === false
+        ? rejected(refusal.message) : workerFailure();
+    }
     return prompt ? rejected() : workerFailure();
   }
 }
