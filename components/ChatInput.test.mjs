@@ -1505,3 +1505,55 @@ test("the draft takes its text's direction (#1895)", () => {
   const html = renderWithI18n(React.createElement(ChatInput, { onSend() {}, onAbort() {} }));
   assert.match(html, /<textarea[^>]*\bdir="auto"/);
 });
+
+test("mid-text slash completion preserves drafted text and prepends the command to index 0", async () => {
+  const { applySlashCompletion, extractSlashQuery } = await jiti.import("@/lib/slash-completion.ts");
+  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  assert.match(source, /\bextractSlashQuery\(/, "ChatInput must derive slash queries from caret-aware extractSlashQuery");
+
+  let nextValue = "";
+  let nextCursor = null;
+  let selection = null;
+  let menuOpen = true;
+  let atCleared = false;
+  let hashCleared = false;
+  const draft = "帮我重构这个模块 /rev";
+  const slashMatch = extractSlashQuery(draft, draft.length);
+  const apply = chatInputCallback("applySlashCommand", {
+    BUILTIN_SLASH_COMMANDS: [{ name: "compact", description: "chat.commandCompact", source: "builtin" }],
+    slashCommands: [
+      { name: "skill:old", description: "Old skill", source: "skill" },
+      { name: "skill:review", description: "Review changes", source: "skill" },
+    ],
+    cloudComposer: false,
+    slashMatch,
+    valueRef: { current: draft },
+    textareaRef: {
+      current: {
+        selectionStart: draft.length,
+        style: {},
+        scrollHeight: 24,
+        focus() {},
+        setSelectionRange(start, end) { selection = [start, end]; },
+      },
+    },
+    extractSlashQuery,
+    applySlashCompletion,
+    setValue(v) { nextValue = v; },
+    setSlashCursor(c) { nextCursor = c; },
+    setSlashMenuOpen(open) { menuOpen = open; },
+    setSlashActiveIndex() {},
+    setAtQuery(q) { if (q === null) atCleared = true; },
+    setHashQuery(q) { if (q === null) hashCleared = true; },
+    requestAnimationFrame(fn) { fn(); },
+  });
+
+  apply({ name: "skill:review", description: "Review changes", source: "skill" });
+  assert.equal(nextValue, "/skill:review 帮我重构这个模块");
+  assert.equal(nextCursor, 22);
+  assert.deepEqual(selection, [22, 22]);
+  assert.equal(menuOpen, false);
+  assert.equal(atCleared, true);
+  assert.equal(hashCleared, true);
+});
+

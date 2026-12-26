@@ -33,6 +33,7 @@ import type { RoutedModelInfo } from "@/lib/types";
 import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
 import { quoteSeparator } from "@/lib/quoted-selection";
 import { isBareMcpCommand, isBuiltinMcpCommand } from "@/lib/mcp-command";
+import { applySlashCompletion, extractSlashQuery } from "@/lib/slash-completion";
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { AtelierIcon } from "./AtelierIcon";
 import { ImagePreview } from "./ImagePreview";
@@ -930,6 +931,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const bashMode = !remoteTask && !remoteStart && !legacyChat && attachedImages.length === 0 && attachedFiles.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [slashCursor, setSlashCursor] = useState<number | null>(null);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [slashMenuMaxHeight, setSlashMenuMaxHeight] = useState<number | null>(null);
   const [atQuery, setAtQuery] = useState<AtQueryMatch | null>(null);
@@ -983,7 +985,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const {
     hashQuery, setHashQuery, hashMenuOpen, setHashMenuOpen, hashActiveIndex, setHashActiveIndex,
     hashMatches, hashItemRefs, sessionIndex, sessionMentionTargetsRef, updateHashQuery, applyHashCompletion,
-  } = useSessionMentionPalette({ cwd: chatOnly || remoteTask ? null : cwd, value, setValue, setAtQuery, textareaRef });
+  } = useSessionMentionPalette({ cwd: chatOnly || remoteTask ? null : cwd, value, setValue, setAtQuery, onCursorChange: setSlashCursor, textareaRef });
   useEffect(() => {
     if (!chatOnly && !remoteTask) return;
     setAtQuery(null);
@@ -1005,6 +1007,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         ta.setSelectionRange(text.length, text.length);
       }
       setValue(text);
+      setSlashCursor(null);
       setAtQuery(null);
       setHashQuery(null);
       requestAnimationFrame(() => {
@@ -1032,6 +1035,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ta.value = next;
       ta.setSelectionRange(pos, pos);
       setValue(next);
+      setSlashCursor(null);
       setAtQuery(null);
       setHashQuery(null);
       requestAnimationFrame(() => {
@@ -1046,6 +1050,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       if (current.trim()) return;
       valueRef.current = text;
       setValue(text);
+      setSlashCursor(null);
       setAtQuery(null);
       setHashQuery(null);
       requestAnimationFrame(() => {
@@ -1069,6 +1074,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       attachedFilesRef.current = remoteTask || remoteStart ? [] : split.files;
       setAttachedFiles(attachedFilesRef.current);
       setValue(restoredText);
+      setSlashCursor(null);
       setAtQuery(null);
       setHashQuery(null);
       setHistoryMenuOpen(false);
@@ -1093,6 +1099,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       const combined = [text, current].filter((t) => t.trim()).join("\n\n");
       valueRef.current = combined;
       setValue(combined);
+      setSlashCursor(null);
       setAtQuery(null);
       setHashQuery(null);
       requestAnimationFrame(() => {
@@ -1136,6 +1143,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         current.forEach(revokeImagePreview);
         return movedImages;
       });
+      setSlashCursor(null);
       setAtQuery(null);
       setHistoryMenuOpen(false);
     },
@@ -1189,6 +1197,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         valueRef.current = restored;
         return restored;
       });
+      setSlashCursor(null);
       setAtQuery(null);
       setHistoryMenuOpen(false);
       if (images?.length) {
@@ -1433,6 +1442,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const clearInput = useCallback(() => {
     valueRef.current = "";
     setValue("");
+    setSlashCursor(null);
     setAtQuery(null);
     setHashQuery(null);
     setHistoryMenuOpen(false);
@@ -1476,6 +1486,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     attachedFilesRef.current = nextFiles;
     setAttachedFiles(nextFiles);
     setValue(nextValue);
+    setSlashCursor(null);
     setAtQuery(null);
     setHashQuery(null);
     setHistoryMenuOpen(false);
@@ -1622,10 +1633,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [value, attachedImages, openSwarmBoardFromInput, remoteTask, remoteStart, model, modelList, workspaceUnavailable, isStreaming, runBuiltinCommand, onSend, onAudioUnlock, submitResolvedMessage]);
 
   const cloudComposer = Boolean(remoteTask || remoteStart);
-  const slashValue = cloudComposer ? value.trimStart() : value;
-  const slashPrefix = slashValue.startsWith("/") && !/\s/.test(slashValue.slice(1)) ? slashValue.slice(1).toLowerCase() : null;
-  const slashQuery = !compact && !remoteStart && slashPrefix !== null && (!remoteTask || CLOUD_SWARM_COMMAND.startsWith(slashPrefix))
-    ? slashPrefix : null;
+  const slashMatch = !compact && !remoteStart && !bashMode && atQuery === null && hashQuery === null
+    ? extractSlashQuery(value, slashCursor, { cloudComposer })
+    : null;
+  const slashQuery = slashMatch !== null && (!remoteTask || CLOUD_SWARM_COMMAND.startsWith(slashMatch.query))
+    ? slashMatch.query : null;
+  const slashTokenKey = slashQuery !== null && slashMatch !== null ? `${slashMatch.start}:${slashQuery}` : null;
 
   const filteredSlashCommands = (() => {
     if (slashQuery === null) return [];
@@ -1652,6 +1665,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     commands: displayedSlashCommands,
     groups: groupedSlashCommands,
   } = buildSlashCommandLayout(filteredSlashCommands, skillDormancy);
+  const slashMenuVisible = slashMenuOpen && slashQuery !== null && !extensionUiOpen
+    && (slashMatch?.atStart !== false || slashCommandsLoading || displayedSlashCommands.length > 0);
 
   const slashCommandCountLabel = filteredSlashCommands.length === 1
     ? t(slashQuery ? "chat.match" : "chat.command")
@@ -1804,6 +1819,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const newValue = before + insert.text + after;
     const newPos = before.length + insert.cursorOffset;
     setValue(newValue);
+    setSlashCursor(newPos);
     // setValue alone does not fire onChange — re-derive the token here. Files
     // end with a space (token closes, menu hides); directories end with "/"
     // before the caret (token stays open for drill-down into the directory).
@@ -1873,6 +1889,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     });
     setHistoryMenuOpen(false);
     setHistoryActiveIndex(0);
+    setSlashCursor(null);
     setAtQuery(null);
     setHashQuery(null);
     requestAnimationFrame(() => {
@@ -1886,19 +1903,31 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [remoteTask, remoteStart, setHashQuery, value]);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
-    const nextValue = `/${command.name} `;
-    setValue(nextValue);
+    const currentText = valueRef.current;
+    const activeMatch = slashMatch
+      ?? extractSlashQuery(currentText, textareaRef.current?.selectionStart ?? currentText.length, { cloudComposer });
+    const knownNames = new Set(
+      [...BUILTIN_SLASH_COMMANDS, ...(slashCommands ?? [])].map((item) => item.name.toLowerCase()),
+    );
+    const next = activeMatch
+      ? applySlashCompletion(currentText, activeMatch, command.name, knownNames)
+      : { value: `/${command.name} `, cursor: command.name.length + 2 };
+    valueRef.current = next.value;
+    setValue(next.value);
+    setSlashCursor(next.cursor);
     setSlashMenuOpen(false);
     setSlashActiveIndex(0);
+    setAtQuery(null);
+    setHashQuery(null);
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
       if (!ta) return;
       ta.focus();
-      ta.setSelectionRange(nextValue.length, nextValue.length);
+      ta.setSelectionRange(next.cursor, next.cursor);
       ta.style.height = "auto";
       ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
     });
-  }, []);
+  }, [cloudComposer, setHashQuery, slashCommands, slashMatch]);
 
   const sendToSideChat = useCallback(() => {
     const msg = value.trim();
@@ -2291,7 +2320,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [removeAttachedFile, updateAtQuery, handleInput]);
 
   useEffect(() => {
-    if (slashQuery === null) {
+    if (slashTokenKey === null) {
       setSlashMenuOpen(false);
       setSlashActiveIndex(0);
       slashCommandsRequestedRef.current = false;
@@ -2305,7 +2334,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         slashCommandsRequestedRef.current = false;
       });
     }
-  }, [cloudComposer, slashQuery, onLoadSlashCommands]);
+  }, [cloudComposer, slashTokenKey, onLoadSlashCommands]);
+
+  // Mid-text "/" tokens with no matching commands should not block arrow keys
+  // or show an empty "No matching commands" box (e.g. typing "是/否" or "/tmp").
+  useEffect(() => {
+    if (slashMatch && !slashMatch.atStart && !slashCommandsLoading && displayedSlashCommands.length === 0) {
+      setSlashMenuOpen(false);
+    }
+  }, [slashMatch, slashCommandsLoading, displayedSlashCommands.length]);
 
   // Lazy-load skill dormancy (disable-model-invocation) each time the slash
   // palette opens, so toggles made in the skills panel are reflected on the
@@ -2345,9 +2382,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, [displayedSlashCommands.length]);
 
   useEffect(() => {
-    if (!slashMenuOpen || extensionUiOpen) return;
+    if (!slashMenuVisible) return;
     slashItemRefs.current[slashActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [slashActiveIndex, slashMenuOpen, extensionUiOpen]);
+  }, [slashActiveIndex, slashMenuVisible]);
 
   // Build model options: prefer modelList (has provider info), fallback to modelNames.
   // Memoized: the composer re-renders on every streaming delta.
@@ -2370,7 +2407,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   // extensionUiOpen too: the menu mounts again once an extension's dialog closes.
   useLayoutEffect(() => {
-    if (!slashMenuOpen || slashQuery === null || extensionUiOpen) {
+    if (!slashMenuVisible) {
       setSlashMenuMaxHeight(null);
       return;
     }
@@ -2379,7 +2416,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     return subscribeUpwardMenuMaxHeight(menu, (nextHeight) => {
       setSlashMenuMaxHeight((current) => current === nextHeight ? current : nextHeight);
     });
-  }, [slashMenuOpen, slashQuery, extensionUiOpen]);
+  }, [slashMenuVisible]);
 
   useLayoutEffect(() => {
     if (!atMenuOpen || atQuery === null || extensionUiOpen) {
@@ -2817,7 +2854,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               </div>
             </div>
           )}
-          {slashMenuOpen && slashQuery !== null && !extensionUiOpen && (
+          {slashMenuVisible && (
             <div
               className="native-popover app-menu app-suggestion-menu"
               ref={slashMenuRef}
@@ -3135,11 +3172,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               valueRef.current = e.target.value;
               setValue(e.target.value);
               setHistoryMenuOpen(false);
+              setSlashCursor(e.target.selectionStart);
               updateAtQuery(e.target.value, e.target.selectionStart);
               updateHashQuery(e.target.value, e.target.selectionStart);
             }}
             onSelect={(e) => {
               const el = e.currentTarget;
+              setSlashCursor(el.selectionStart);
               updateAtQuery(el.value, el.selectionStart);
               updateHashQuery(el.value, el.selectionStart);
             }}
@@ -3151,6 +3190,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               isComposingRef.current = false;
               lastCompositionEndAtRef.current = Date.now();
               const el = e.currentTarget;
+              setSlashCursor(el.selectionStart);
               updateAtQuery(el.value, el.selectionStart);
               updateHashQuery(el.value, el.selectionStart);
             }}
