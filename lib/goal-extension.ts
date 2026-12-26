@@ -252,6 +252,13 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): InlineE
     factory: (pi) => {
       const readState = (ctx: ExtensionContext): GoalBranchState =>
         reconstructGoalState(ctx.sessionManager.getBranch());
+      // Bind lifecycle tools to the objective shown to the model, not to a /goal queued mid-response.
+      let requestGoal: { id: string; section: string } | undefined;
+      const staleGoalResult = () => ({
+        content: [{ type: "text" as const, text: "The active goal changed during this request. No goal was modified; use the current objective." }],
+        details: { status: "stale_goal" },
+        isError: true,
+      });
 
       pi.registerCommand("goal", {
         description: "Run a long-horizon objective autonomously until verified complete",
@@ -347,6 +354,7 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): InlineE
               details: { status: "no_active_goal" },
             };
           }
+          if (state.active.id !== requestGoal?.id) return staleGoalResult();
           const summary = params.summary.trim();
           const evidence = params.evidence.map((item) => item.trim()).filter(Boolean);
           if (!summary || evidence.length === 0) {
@@ -394,6 +402,7 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): InlineE
               details: { status: "no_active_goal" },
             };
           }
+          if (state.active.id !== requestGoal?.id) return staleGoalResult();
           const reason = params.reason.trim() || "Cancelled by request.";
           const cancelled: GoalRecord = {
             ...state.active,
@@ -428,12 +437,37 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): InlineE
         syncBranchState(ctx);
       });
 
-      pi.on("context", (event) => {
-        const filtered = event.messages.filter(
-          (msg) => !(msg.role === "custom" && msg.customType === GOAL_STATUS_MESSAGE_TYPE),
-        );
-        if (filtered.length === event.messages.length) return undefined;
-        return { messages: filtered };
+      pi.on("context_with_system", (event, ctx) => {
+        const { active } = readState(ctx);
+        if (!active) requestGoal = undefined;
+        else if (requestGoal?.id !== active.id) {
+          requestGoal = { id: active.id, section: buildGoalPromptSection(active, now()) };
+        }
+
+        // A steer can replace the goal without rerunning before_agent_start. Project only
+        // the current goal into the provider request, leaving persisted history intact.
+        const messages = event.messages.filter((message) => {
+          if (message.role !== "custom") return true;
+          if (message.customType === GOAL_STATUS_MESSAGE_TYPE) return false;
+          if (message.customType !== GOAL_REMINDER_MESSAGE_TYPE) return true;
+          const { details } = message;
+          return active !== null && details !== null && typeof details === "object"
+            && "goalId" in details && details.goalId === active.id;
+        });
+        for (const message of messages) {
+          if (message.role === "system" && message.sections) delete message.sections[GOAL_PROMPT_SECTION];
+        }
+        if (requestGoal) {
+          const sections = { [GOAL_PROMPT_SECTION]: requestGoal.section };
+          const head = messages[0];
+          if (head?.role === "system") head.sections = { ...head.sections, ...sections };
+          else messages.unshift({ role: "system", content: "", sections, timestamp: now() });
+        }
+        return { messages };
+      });
+
+      pi.on("agent_settled", () => {
+        requestGoal = undefined;
       });
 
       pi.on("before_agent_start", (event, ctx) => {
@@ -471,6 +505,7 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): InlineE
         updateGoalWidget(ctx, nextGoal, timestamp);
         return {
           entries: [
+            ...event.entries,
             { type: "custom", customType: GOAL_ENTRY_TYPE, data: nextGoal },
             {
               type: "custom_message",

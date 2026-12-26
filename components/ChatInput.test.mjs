@@ -1517,6 +1517,7 @@ test("mid-text slash completion preserves drafted text and prepends the command 
   let menuOpen = true;
   let atCleared = false;
   let hashCleared = false;
+  const frames = [];
   const draft = "帮我重构这个模块 /rev";
   const slashMatch = extractSlashQuery(draft, draft.length);
   const apply = chatInputCallback("applySlashCommand", {
@@ -1545,13 +1546,18 @@ test("mid-text slash completion preserves drafted text and prepends the command 
     setSlashActiveIndex() {},
     setAtQuery(q) { if (q === null) atCleared = true; },
     setHashQuery(q) { if (q === null) hashCleared = true; },
-    requestAnimationFrame(fn) { fn(); },
+    requestAnimationFrame(fn) { frames.push(fn); },
   });
 
   apply({ name: "skill:review", description: "Review changes", source: "skill" });
   assert.equal(nextValue, "/skill:review 帮我重构这个模块");
   assert.equal(nextCursor, 22);
-  assert.deepEqual(selection, [22, 22]);
+  assert.deepEqual(selection, [22, 22], "place the caret before the next edit can begin");
+  // Select all and replace the draft before the next paint (as Playwright fill does).
+  selection = [0, nextValue.length];
+  for (const frame of frames) frame();
+  const replacement = "帮我重构这个模块/he";
+  assert.equal(nextValue.slice(0, selection[0]) + replacement + nextValue.slice(selection[1]), replacement);
   assert.equal(menuOpen, false);
   assert.equal(atCleared, true);
   assert.equal(hashCleared, true);
