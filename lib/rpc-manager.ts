@@ -90,6 +90,7 @@ import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createArtifactGuideExtension } from "./artifact-guide-extension";
+import { createGoalExtension, preferUserGoalExtension } from "./goal-extension";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
@@ -4352,6 +4353,11 @@ async function startUnlockedRpcSession(
               ...(builtins?.extensions ?? []),
               ...(chatWorkspace ? [] : [createReadOnlyMcpPolicyExtension()]),
               createArtifactGuideExtension(),
+              ...(legacyChat || sideChatTools ? [] : [
+                createGoalExtension({
+                  hasPendingHelpers: (ctx) => toolWaits.active || hasUnsettledSubagentRun(ctx.sessionManager.getSessionId()),
+                }),
+              ]),
               ...(legacyChat ? [] : [
                 createProjectCommandBashExtension({ cwd: sessionCwd, settings: settingsManager, background: toolWaits.shell }),
                 createProjectCommandPowerShellExtension({ cwd: sessionCwd, background: toolWaits.shell }),
@@ -4374,7 +4380,7 @@ async function startUnlockedRpcSession(
             ],
             extensionsOverride: (base: LoadExtensionsResult) => legacyChat
               ? withoutAgentDelegation(base, CHAT_DELEGATION_TOOL_NAMES)
-              : preferUserPowerShellExtension(preferUserBashExtension(preferPiWebSubagentExtension(base))),
+              : preferUserPowerShellExtension(preferUserBashExtension(preferUserGoalExtension(preferPiWebSubagentExtension(base)))),
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
