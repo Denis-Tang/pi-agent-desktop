@@ -94,6 +94,7 @@ export function isMessageGroupAnchor(message: TurnAnchorMessage): boolean {
       message.customType === "compaction"
       || message.customType === "branch_summary"
       || message.customType === "pi-web:subagent-notification"
+      || message.customType === "pi-web:shell-completion"
       || message.customType === "subagent-notification"
     ));
 }

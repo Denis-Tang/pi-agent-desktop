@@ -581,6 +581,7 @@ export class AgentSessionWrapper {
   private lastEventType: string | null = null;
   private lastEventAt: number | null = null;
   private readonly toolWaits?: SessionToolWaits;
+  private promptAdmissionInFlight = 0;
   get hasShellWork(): boolean { return this.toolWaits?.active === true; }
   get backgroundShellTasks(): BackgroundTaskInfo[] | undefined { return this.toolWaits?.shell.backgroundTasks; }
   private lastCommandType: string | null = null;
@@ -591,9 +592,17 @@ export class AgentSessionWrapper {
     options: AgentSessionWrapperOptions = {},
   ) {
     this.toolWaits = options.toolWaits;
-    // The SDK can report idle before asynchronous settlement hooks have returned.
-    this.toolWaits?.bind(inner, () => this.isAlive() && !this.awaitingSettlement && !this.isRunning(),
-      () => this.refreshBackgroundContext());
+    // The SDK can report idle before asynchronous settlement hooks have returned, or
+    // while a user prompt is entering admission before pendingPromptCount increments.
+    this.toolWaits?.bind(
+      inner,
+      () => this.isAlive() && !this.awaitingSettlement && !this.isRunning() && this.promptAdmissionInFlight === 0,
+      () => this.refreshBackgroundContext(),
+      (error) => this.emit({
+        type: "prompt_error",
+        errorMessage: error instanceof Error ? error.message : String(error),
+      }),
+    );
     this.exactSystemPrompt = options.exactSystemPrompt;
     this.policy = deriveSessionPolicy(options);
     this.onAgentRunComplete = options.onAgentRunComplete;
@@ -943,6 +952,7 @@ export class AgentSessionWrapper {
       if (event.type === "compaction_end") {
         // Prompts parked while compaction ran go out now, FIFO, whatever its outcome (as the TUI).
         this.flushParkedPrompts();
+        this.toolWaits?.scheduleDelivery();
       }
       this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : event);
       // `agent_end` fires before the post-run pipeline (compaction, branch
@@ -1733,6 +1743,30 @@ export class AgentSessionWrapper {
     }
   }
 
+  /** Wait for an already-streaming automatic run (background report) to settle before emitting prompt_done. */
+  private waitForActiveRunToSettle(): Promise<void> {
+    if (!this.isAlive() || (!this.inner.isStreaming && this.inner.isIdle !== false)) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        unsubscribe();
+        resolve();
+      };
+      const unsubscribe = this.onEvent((event) => {
+        if (event.type === "agent_settled" || event.type === "session_shutdown" || event.type === "session_ended") {
+          finish();
+        }
+      }, { replayHeld: false });
+      if (!this.isAlive() || (!this.inner.isStreaming && this.inner.isIdle !== false)) {
+        finish();
+      }
+    });
+  }
+
   async send(command: Record<string, unknown>, admissionSignal?: AbortSignal): Promise<unknown> {
     const type = command.type as string;
     // A status read (the chat's reconciliation, every few seconds while it runs) would hide the
@@ -1795,8 +1829,10 @@ export class AgentSessionWrapper {
         // Serialize only admission. Once the preceding prompt has either
         // passed or failed preflight, the SDK can atomically decide whether
         // this submission starts a run or joins its streaming queue.
-        const releaseAdmission = await this.acquirePromptAdmission();
+        this.promptAdmissionInFlight += 1;
+        let releaseAdmission: (() => void) | undefined;
         try {
+          releaseAdmission = await this.acquirePromptAdmission();
           admissionSignal?.throwIfAborted();
           if (this.inner.isBashRunning) {
             throw new Error("Cannot send a prompt while a shell command is running");
@@ -1811,6 +1847,7 @@ export class AgentSessionWrapper {
           }
           const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
           const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
+          const priorPendingPromptCount = this.pendingPromptCount;
           let preflightAccepted = false;
           let preflightSettled = false;
           let promptSettled = false;
@@ -1899,12 +1936,18 @@ export class AgentSessionWrapper {
           // Not at acceptance: pi accepts a command that awaits a run of its own after that
           // run settled, and the run's Stop must still keep its push and chime away.
           if (!streamingBehavior) this.lastRunAborted = false;
+          // An automatic background report (shell completion or subagent notification) can
+          // wake an idle session just as the user submits an idle prompt without streamingBehavior.
+          // Steer into that automatic run and wait for it to settle instead of rejecting the user's message.
+          const effectiveStreamingBehavior = streamingBehavior
+            ?? (priorPendingPromptCount === 0 && this.inner.isStreaming ? "steer" : undefined);
+          const joinedAutomaticRun = !streamingBehavior && effectiveStreamingBehavior === "steer";
           let prompt: Promise<void>;
           try {
             admissionSignal?.throwIfAborted();
             prompt = this.inner.prompt(command.message as string, {
               ...(promptImages?.length ? { images: promptImages } : {}),
-              ...(streamingBehavior ? { streamingBehavior } : {}),
+              ...(effectiveStreamingBehavior ? { streamingBehavior: effectiveStreamingBehavior } : {}),
               // Files are serialized as text, but the whole submission is model
               // input. Use the SDK's option to suppress /extension dispatch and
               // skill/template expansion, including outbox deliveries. Plain
@@ -1926,6 +1969,7 @@ export class AgentSessionWrapper {
             // Compatibility fallback if a future SDK resolves without invoking
             // the internal callback. This waits for the run, but never acks early.
             acceptPreflight();
+            if (joinedAutomaticRun) await this.waitForActiveRunToSettle();
             const continuation = this.waitForCompactionContinuation();
             if (continuation) await continuation;
             finishPrompt();
@@ -1972,7 +2016,9 @@ export class AgentSessionWrapper {
           await preflight;
           return parked ? { queued: true } : null;
         } finally {
-          releaseAdmission();
+          this.promptAdmissionInFlight = Math.max(0, this.promptAdmissionInFlight - 1);
+          releaseAdmission?.();
+          this.toolWaits?.scheduleDelivery();
         }
       }
 
@@ -3870,7 +3916,10 @@ export function notifyRunningChange(): void {
   // List/UI changes and the work under a single session must reach every window
   // even when the running id set stays unchanged.
   const snapshot = JSON.stringify({
-    ids: [...ids].sort(), version: getSessionListVersion(), ui: getSessionUiStateRevision(),
+    ids: [...ids].sort(),
+    subagentsActive: getBackgroundWorkSessionIds().sort(),
+    version: getSessionListVersion(),
+    ui: getSessionUiStateRevision(),
     backgroundTasks: getBackgroundTasks(),
   });
   if (snapshot === globalThis.__piLastRunningSnapshot) return;

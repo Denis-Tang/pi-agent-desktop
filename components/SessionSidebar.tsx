@@ -2028,8 +2028,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const withAny = (ids: ReadonlySet<string>) => families
       .filter((family) => [family.root, ...family.subagents].some((session) => ids.has(session.id)))
       .sort((a, b) => b.latestModified.localeCompare(a.latestModified));
-    return { unread: withAny(effectiveUnreadSessionIds), running: withAny(runningSessionIds) };
-  }, [archivedSearchSessionIds, effectiveUnreadSessionIds, runningSessionIds, treeSessions]);
+    const activeIds = new Set(runningSessionIds);
+    if (backgroundTasks) {
+      for (const [id, tasks] of Object.entries(backgroundTasks)) {
+        if (tasks.length > 0) activeIds.add(id);
+      }
+    }
+    return { unread: withAny(effectiveUnreadSessionIds), running: withAny(activeIds) };
+  }, [archivedSearchSessionIds, backgroundTasks, effectiveUnreadSessionIds, runningSessionIds, treeSessions]);
   const allUnreadSessionIds = useMemo(() => (
     statusFamilies.unread
       .flatMap((family) => [family.root, ...family.subagents])

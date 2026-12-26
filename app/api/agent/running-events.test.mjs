@@ -133,6 +133,11 @@ test("live shell counts reach both snapshots and the shared app stream without e
   assert.ok(frames.every(frame =>
     frame.runningSessionIds[0] === sessionId && frame.sessionListVersion === initial.sessionListVersion));
   assert.deepEqual(frames.at(-1).subagentsActiveSessionIds, [sessionId], "pending reports only affect the legacy completion gate");
+
+  waits.cancel();
+  const cleared = await next();
+  assert.deepEqual(cleared.backgroundTasks, {});
+  assert.deepEqual(cleared.subagentsActiveSessionIds, [], "clearing pending reports broadcasts the subagentsActive transition");
 });
 
 test("isRunning consults the SDK's isIdle so retry backoff is not mistaken for idle", () => {

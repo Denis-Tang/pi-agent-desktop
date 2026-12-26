@@ -1098,7 +1098,8 @@ const MAX_TURN_EXTENSION_ENTRIES = 1500;
 function startsTurn(entry: SessionEntry): boolean {
   if (entry.type === "compaction") return true;
   if (entry.type === "custom_message") {
-    return (entry as { customType?: string }).customType === "pi-web:subagent-notification";
+    const customType = (entry as { customType?: string }).customType;
+    return customType === "pi-web:subagent-notification" || customType === "pi-web:shell-completion";
   }
   if (entry.type === "branch_summary") return Boolean((entry as { summary?: string }).summary);
   return entry.type === "message" && (entry as { message?: { role?: string } }).message?.role === "user";

@@ -106,6 +106,40 @@ test("each session count is independent of its foreground and unread indicators"
   assert.match(sessionItemSource, /\{backgroundTaskLabel && \(\s*<span className="session-item-background-count" role="img" title=\{backgroundTaskLabel\} aria-label=\{backgroundTaskLabel\}>\s*\{backgroundTaskCount\}/);
 });
 
+test("Running quick-filter includes sessions with active background tasks", () => {
+  const start = source.indexOf("  const statusFamilies = useMemo(() => {");
+  const end = source.indexOf("\n  }, [", start);
+  const body = source.slice(source.indexOf("=> {", start) + 4, end);
+  const compute = new Script(stripTypeScriptTypes(`(() => {\n${body}\n})()`));
+  const makeFamily = (id, latestModified) => ({
+    root: { id },
+    subagents: [],
+    latestModified,
+  });
+  const result = compute.runInNewContext({
+    treeSessions: [],
+    listSessionFamilies: () => [
+      makeFamily("fg", "2026-01-01T00:00:03.000Z"),
+      makeFamily("bg", "2026-01-01T00:00:04.000Z"),
+      makeFamily("empty", "2026-01-01T00:00:05.000Z"),
+      makeFamily("archived", "2026-01-01T00:00:06.000Z"),
+    ],
+    archivedSearchSessionIds: new Set(["archived"]),
+    runningSessionIds: new Set(["fg"]),
+    effectiveUnreadSessionIds: new Set(),
+    backgroundTasks: {
+      bg: [{ kind: "shell", label: "Bash", startedAt: 1 }],
+      empty: [],
+      archived: [{ kind: "shell", label: "Bash", startedAt: 2 }],
+    },
+  });
+  assert.deepEqual(
+    result.running.map((family) => family.root.id),
+    ["bg", "fg"],
+    "background-only sessions should appear in the Running quick-filter while empty and archived ones stay excluded",
+  );
+});
+
 test("re-adding an archived project restores it to the list", () => {
   assert.match(source, /const activateProject = useCallback\(\(cwd: string\) => \{\s*restoreProjectRoot\(projectRootFor\(cwd\) \?\? cwd\);/);
   // Native and web folder picks both restore the server's project root.
