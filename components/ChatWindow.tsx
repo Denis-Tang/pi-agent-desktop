@@ -32,7 +32,6 @@ import { ExtensionStatusLine, formatExtensionStatusLine } from "./ExtensionStatu
 import { AnsiText } from "./AnsiText";
 import { useI18n } from "@/hooks/useI18n";
 import type { BackgroundTaskInfo } from "@/lib/app-event-stream";
-import { BackgroundActivity } from "./BackgroundActivity";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { phaseLabel } from "@/lib/chat-phase-label";
 import { useAgentSession, type AgentEndInfo, type NoticeItem } from "@/hooks/useAgentSession";
@@ -1242,6 +1241,7 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
       onSessionStatsPanelOpen={onSessionStatsPanelOpen}
       contextUsage={contextUsage}
       sessionStats={sessionStats}
+      backgroundTasks={backgroundTasks}
     />
   );
 
@@ -1815,7 +1815,6 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
             isChat={chatOnly}
           />
         )}
-        {!!backgroundTasks?.length && <BackgroundActivity key={messageKeySessionId} tasks={backgroundTasks} />}
         {chatInputElement}
         {(belowEditorWidgets.length > 0 || hasExtensionStatus) && (
           <div className={`extension-status-shelf${belowEditorWidgets.length > 0 ? " has-widgets" : ""}${hasExtensionStatus ? " has-status" : ""}`}>

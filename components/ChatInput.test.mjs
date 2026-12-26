@@ -1505,3 +1505,36 @@ test("the draft takes its text's direction (#1895)", () => {
   const html = renderWithI18n(React.createElement(ChatInput, { onSend() {}, onAbort() {} }));
   assert.match(html, /<textarea[^>]*\bdir="auto"/);
 });
+
+test("hosts active background tasks inside the composer controls bar", () => {
+  const tasks = [
+    { kind: "shell", label: "Bash", startedAt: 1 },
+    { kind: "agent", label: "explore", startedAt: 2 },
+  ];
+  const html = renderWithI18n(React.createElement(ChatInput, {
+    onSend() {},
+    onAbort() {},
+    backgroundTasks: tasks,
+  }));
+  const controlsStart = html.indexOf('class="chat-composer-controls"');
+  const triggerStart = html.indexOf("background-activity-trigger");
+  assert.notEqual(controlsStart, -1);
+  assert.ok(triggerStart > controlsStart, "background tasks trigger should render inside .chat-composer-controls");
+  assert.match(html, /aria-label="Running in background: 2"/);
+  assert.match(html, />Background · 2</);
+
+  const emptyHtml = renderWithI18n(React.createElement(ChatInput, {
+    onSend() {},
+    onAbort() {},
+    backgroundTasks: [],
+  }));
+  assert.doesNotMatch(emptyHtml, /background-activity/);
+
+  const compactHtml = renderWithI18n(React.createElement(ChatInput, {
+    onSend() {},
+    onAbort() {},
+    compact: true,
+    backgroundTasks: tasks,
+  }));
+  assert.doesNotMatch(compactHtml, /background-activity/);
+});

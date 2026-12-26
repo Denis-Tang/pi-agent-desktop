@@ -98,19 +98,36 @@ try {
       assert.deepEqual(await captureEditor(page), before);
     }
     await checkComposerGeometry(page, 'outbox');
+    const composerTopBefore = await page.locator('.chat-composer').evaluate(el => el.getBoundingClientRect().top);
     await page.evaluate(() => window.__fixture.setTasks([
       { kind: 'shell', label: 'PowerShell', startedAt: Date.now() - 62000 },
       { kind: 'agent', label: 'reviewer'.repeat(40), startedAt: Date.now() },
     ]));
-    const activity = page.locator('.background-activity');
-    await activity.getByText('后台运行中 · 2 个任务').click();
-    await activity.getByText('PowerShell').waitFor();
-    assert.equal(await activity.locator('li').count(), 2);
-    assert.match(await activity.locator('li').first().innerText(), /1m \d\ds/);
-    assert.ok(await activity.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+    const activity = page.locator('.chat-composer-controls .background-activity');
+    const trigger = activity.locator('.background-activity-trigger');
+    await trigger.waitFor();
+    assert.equal(await trigger.getAttribute('aria-label'), '后台运行中 · 2 个任务');
+    // Placing the indicator in the controls bar must not shift the composer vertically.
+    assert.ok(Math.abs(await page.locator('.chat-composer').evaluate(el => el.getBoundingClientRect().top) - composerTopBefore) <= 1);
+    await trigger.click();
+    const popover = activity.locator('.background-activity-popover');
+    await popover.waitFor();
+    await popover.getByText('PowerShell').waitFor();
+    assert.equal(await popover.locator('li').count(), 2);
+    assert.match(await popover.locator('li').first().innerText(), /1m \d\ds/);
+    assert.ok(await popover.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && r.left >= 0 && r.right <= innerWidth && r.top >= 0;
+    }), 'popover must stay inside viewport without horizontal overflow');
+    // Opening the upward popover must not shift the composer card either.
+    assert.ok(Math.abs(await page.locator('.chat-composer').evaluate(el => el.getBoundingClientRect().top) - composerTopBefore) <= 1);
     await page.evaluate(() => window.__fixture.setTasks(tasks => tasks.slice(1)));
-    await activity.getByText('后台运行中 · 1 个任务').waitFor();
-    assert.equal(await activity.locator('li').count(), 1);
+    await popover.getByText('后台运行中 · 1 个任务').waitFor();
+    assert.equal(await popover.locator('li').count(), 1);
+    // Escape closes the popover and restores focus without aborting the streaming run.
+    await page.keyboard.press('Escape');
+    await popover.waitFor({ state: 'detached' });
+    assert.equal(await main.getAttribute('data-action'), 'stop');
     await page.evaluate(() => window.__fixture.setTasks([]));
     await activity.waitFor({ state: 'detached' });
     const rows = page.locator('.composer-outbox-row');

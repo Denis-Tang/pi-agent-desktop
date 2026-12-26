@@ -67,6 +67,8 @@ import { SessionAutomationMenu } from "./SessionAutomationMenu";
 import { ChatAccessRows } from "./ChatAccessRows";
 import { ComposerProjectChip, getProjectLabel } from "./ComposerProjectChip";
 import { ComposerOutbox, type ComposerQueueAction } from "./ComposerOutbox";
+import { BackgroundActivity } from "./BackgroundActivity";
+import type { BackgroundTaskInfo } from "@/lib/app-event-stream";
 import { useSessionMentionPalette } from "@/hooks/useSessionMentionPalette";
 import { isTauriDesktop, readClipboardImageFileNative } from "@/lib/desktop-native";
 import { choosePasteRoute } from "@/lib/paste-route";
@@ -91,6 +93,8 @@ interface Props {
   onFollowUp?: (message: string, images?: AttachedImage[]) => void;
   onPromptWithStreamingBehavior?: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[]) => void;
   isStreaming: boolean;
+  /** Active background shell commands and subagents owned by this session. */
+  backgroundTasks?: BackgroundTaskInfo[];
   /** Text-only composer without the session controls or outer spacing. */
   compact?: boolean;
   model?: { provider: string; modelId: string } | null;
@@ -842,7 +846,7 @@ export function ModelScopeWarningBanner({
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onClearDraft, onSend, onAttachFiles, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, workspaceUnavailable, onRecheckWorkspace, modelScopeWarnings, onDismissModelScopeWarnings, onOpenModelsConfig, onModelChange, modelSwitching,
+  onClearDraft, onSend, onAttachFiles, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, backgroundTasks, model, isAutoModelSelection, modelNames, modelList, modelError, workspaceUnavailable, onRecheckWorkspace, modelScopeWarnings, onDismissModelScopeWarnings, onOpenModelsConfig, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, compactNotice, compactResult, summarizationRetry, toolPreset, onToolPresetChange,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
@@ -3253,7 +3257,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     return <div className="chat-composer-controls" style={{
           marginTop: 6,
           display: isNarrow ? "grid" : "flex",
-          gridTemplateColumns: isNarrow ? "auto minmax(0, 1fr) auto" : undefined,
+          gridTemplateColumns: isNarrow ? "minmax(0, 1fr) auto" : undefined,
           alignItems: "center",
           gap: 6,
         }}>
@@ -3289,14 +3293,28 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           {/* spacer */}
           {!isNarrow && <div style={{ flex: 1 }} />}
 
-          {/* RIGHT: thinking + tools preset + compact + sound (idle) | Stop + sound (streaming) */}
+          {/* RIGHT: background tasks + thinking + tools preset + compact + automation */}
+          <div style={{
+            flex: "0 0 auto",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            gap: isNarrow ? 4 : 2,
+            marginLeft: isNarrow ? 0 : "auto",
+          }}>
+          {!!backgroundTasks?.length && (
+            <BackgroundActivity
+              key={draftKey ?? "active"}
+              tasks={backgroundTasks}
+              compact={isCompact}
+            />
+          )}
           <div ref={controlsMenuRef} style={{
             flex: "0 0 auto",
             display: "flex",
             alignItems: "center",
             justifyContent: "flex-end",
             position: "relative",
-            marginLeft: isNarrow ? 0 : "auto",
           }}>
             {isNarrow && (
               <button
@@ -3595,6 +3613,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               </button>
             )}
             </div>
+          </div>
           </div>
 
         </div>;
