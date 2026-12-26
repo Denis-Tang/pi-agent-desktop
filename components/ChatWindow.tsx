@@ -16,6 +16,7 @@ import { ConversationFind } from "./ConversationFind";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
+import { BackgroundShellNotice } from "./BackgroundShellNotice";
 import { AtelierIcon } from "./AtelierIcon";
 import { ToolStepGroup } from "./ToolStepGroup";
 import { useProcessThinking } from "@/hooks/useProcessThinking";
@@ -352,7 +353,7 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
 
   const {
     loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
-    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
+    agentRunning, bashRunning, pendingBash, backgroundShells, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId, summarizationRetry, automation, handleSetAutomation,
     isCompacting, compactError, compactNotice, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
@@ -1665,6 +1666,12 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
                 onOpenSession={onOpenSession}
               />
             )}
+
+            <BackgroundShellNotice
+              tasks={backgroundShells}
+              showStop={!sessionBusy}
+              onStop={handleAbort}
+            />
 
             <div ref={promptAnchorSpacerRef} aria-hidden="true" />
             <div ref={composerOverlaySpacerRef} aria-hidden="true" />

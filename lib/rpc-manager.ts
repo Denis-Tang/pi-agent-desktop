@@ -81,7 +81,8 @@ import {
   sideToolNames,
 } from "./side-session";
 import { SIDE_SESSION_NAME, sideChatNameFrom } from "./session-family";
-import { createSubagentController, getLiveSubagentStatus, getSessionIdsWithUnsettledSubagentRuns, hasUnsettledSubagentRun } from "./subagent-runtime";
+import { createSubagentController, getLiveSubagentStatus, getSessionIdsWithUnsettledSubagentRuns, hasUnsettledSubagentRun, isSubagentTurnLimited } from "./subagent-runtime";
+import type { ActiveBackgroundShell } from "./shell-completion";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { generateSessionTitle } from "./session-title";
 import { isAutoTitleEnabled } from "./session-title-settings";
@@ -581,6 +582,7 @@ export class AgentSessionWrapper {
   private lastEventAt: number | null = null;
   private readonly toolWaits?: SessionToolWaits;
   get hasShellWork(): boolean { return this.toolWaits?.active === true; }
+  get backgroundShells(): ActiveBackgroundShell[] { return this.toolWaits?.activeBackgroundShells ?? []; }
   private lastCommandType: string | null = null;
   private lastCommandAt: number | null = null;
 
@@ -590,8 +592,24 @@ export class AgentSessionWrapper {
   ) {
     this.toolWaits = options.toolWaits;
     // The SDK can report idle before asynchronous settlement hooks have returned.
-    this.toolWaits?.bind(inner, () => this.isAlive() && !this.awaitingSettlement && !this.isRunning(),
-      () => this.refreshBackgroundContext());
+    this.toolWaits?.bind(inner, {
+      canDeliver: () => this.isAlive() && !this.awaitingSettlement && !this.isRunning(),
+      canSteerAtTurnEnd: (message) => {
+        if (!this.isAlive() || this.awaitingSettlement || !this.inner.isStreaming) return false;
+        const stopReason = (message as { stopReason?: unknown } | undefined)?.stopReason;
+        if (stopReason === "error" || stopReason === "aborted") return false;
+        if (this.inner.agent?.signal?.aborted) return false;
+        if (this.inner.agent?.hasQueuedMessages?.()) return false;
+        if (isSubagentTurnLimited(this.sessionId)) return false;
+        return true;
+      },
+      beforeDelivery: () => this.refreshBackgroundContext(),
+      onActiveChange: () => {
+        if (!this.isAlive() || this.startedAt === null) return;
+        this.emit({ type: "background_shell_update", tasks: this.backgroundShells });
+        notifyRunningChange();
+      },
+    });
     this.exactSystemPrompt = options.exactSystemPrompt;
     this.policy = deriveSessionPolicy(options);
     this.onAgentRunComplete = options.onAgentRunComplete;
@@ -905,6 +923,9 @@ export class AgentSessionWrapper {
       this.lastEventAt = Date.now();
       if (event.type === "queue_update" && Array.isArray(event.steering)) {
         this.toolWaits?.setSteering(event.steering.length > 0);
+      }
+      if (event.type === "turn_end") {
+        this.toolWaits?.deliverAtTurnEnd(event.message);
       }
       if (event.type === "agent_start") {
         this.agentRunNeedsCompletion = true;
@@ -2065,6 +2086,7 @@ export class AgentSessionWrapper {
           extensionWidgets: this.getExtensionWidgets(),
           routedModel: this.getRoutedModel(),
           cacheWarming: this.getCacheWarming(),
+          ...(this.backgroundShells.length > 0 ? { backgroundShells: this.backgroundShells } : {}),
         };
       }
 

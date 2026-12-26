@@ -465,13 +465,17 @@ function isParentNotificationFor(message: unknown, run: SubagentRunIdentity): bo
  * and a run that answered could end as failed. An earlier queued message goes first in
  * the `one-at-a-time` steering mode, so the report waits for a turn whose queue is empty.
  */
+export function isSubagentTurnLimited(sessionId: string): boolean {
+  const stored = getSubagentRuns().get(sessionId);
+  return stored?.turnLimitReached === true || stored?.turnsUsed === true;
+}
+
 function canSteerAfterTurn(parent: HostSession, parentSessionId: string, message: unknown): boolean {
   const stopReason = (message as { stopReason?: unknown } | undefined)?.stopReason;
   if (stopReason === "error" || stopReason === "aborted") return false;
   if (parent.inner.agent.signal?.aborted) return false;
   if (parent.inner.agent.hasQueuedMessages()) return false;
-  const stored = getSubagentRuns().get(parentSessionId);
-  return stored?.turnLimitReached !== true && stored?.turnsUsed !== true;
+  return !isSubagentTurnLimited(parentSessionId);
 }
 
 /**

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Script } from "node:vm";
 import ts from "typescript";
+import { normalizeActiveBackgroundShells } from "../lib/shell-completion.ts";
 
 function parse(file) {
   return ts.createSourceFile(
@@ -50,6 +51,7 @@ const compactNoopMessage = new Script(`(${ts.transpileModule(
 function harness() {
   const state = {
     pendingBash: { command: "npm test", excludeFromContext: false, output: "" },
+    backgroundShells: [],
     summarizationRetry: null,
     isCompacting: false,
     compactError: null,
@@ -64,6 +66,7 @@ function harness() {
   const sessionIdRef = { current: "s1" };
   const setSummarizationRetry = (v) => { state.summarizationRetry = v; };
   const setPendingBash = (updater) => { state.pendingBash = updater(state.pendingBash); };
+  const setBackgroundShells = (tasks) => { state.backgroundShells = tasks; };
   const loadSession = (sid) => { state.loadedSessions.push(sid); };
   const forkHandler = handleForkAgentEvent.runInNewContext({
     sessionIdRef,
@@ -72,6 +75,8 @@ function harness() {
     externalAppendRefreshAtRef: { current: 0 },
     setSummarizationRetry,
     setPendingBash,
+    setBackgroundShells,
+    normalizeActiveBackgroundShells,
     loadSession,
     onSessionForked() {},
     PENDING_BASH_OUTPUT_CAP: 100,
@@ -205,6 +210,22 @@ test("entry_appended refreshes the transcript only when idle and throttled", () 
   // Second append within the throttle window is dropped.
   handler({ type: "entry_appended", entry: {} });
   assert.equal(state.loadedSessions.length, 1);
+});
+
+test("background_shell_update tracks active detached shell tasks and clears when empty", () => {
+  const { handler, state } = harness();
+  handler({
+    type: "background_shell_update",
+    tasks: [
+      { taskId: "shell-1", shell: "bash", command: "pytest -q", startedAt: 1234 },
+      { taskId: "invalid", shell: "zsh", command: "x", startedAt: 1234 },
+    ],
+  });
+  assert.deepEqual(state.backgroundShells, [
+    { taskId: "shell-1", shell: "bash", command: "pytest -q", startedAt: 1234 },
+  ]);
+  handler({ type: "background_shell_update", tasks: [] });
+  assert.deepEqual(state.backgroundShells, []);
 });
 
 test("legacy auto_compaction_* events are no longer handled", () => {

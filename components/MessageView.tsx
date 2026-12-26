@@ -36,6 +36,8 @@ import { toolFieldsOfInput, type ToolField } from "@/lib/tool-fields";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
 import { imageSource, resultImageFileName } from "@/lib/result-image";
 import { mcpToolLabel, prettyMcpResultText } from "@/lib/mcp-tool-display";
+import { SHELL_COMPLETION_CUSTOM_TYPE, parseShellCompletionMessage } from "@/lib/shell-completion";
+import { ShellCompletionView } from "./ShellCompletionView";
 import type {
   AgentMessage,
   UserMessage,
@@ -323,13 +325,18 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     return null;
   }
   if (message.role === "custom") {
-    if ((message as CustomMessage).customType === "compaction") {
-      return <CompactionMessageView message={message as CustomMessage} />;
+    const custom = message as CustomMessage;
+    if (custom.customType === "compaction") {
+      return <CompactionMessageView message={custom} />;
     }
-    if ((message as CustomMessage).customType === "branch_summary") {
-      return <CompactionMessageView message={message as CustomMessage} kind="branch_summary" />;
+    if (custom.customType === "branch_summary") {
+      return <CompactionMessageView message={custom} kind="branch_summary" />;
     }
-    return <CustomMessageView message={message as CustomMessage} cwd={cwd} onOpenFile={onOpenFile} />;
+    if (custom.customType === SHELL_COMPLETION_CUSTOM_TYPE) {
+      const tasks = parseShellCompletionMessage(custom);
+      if (tasks) return <ShellCompletionView tasks={tasks} />;
+    }
+    return <CustomMessageView message={custom} cwd={cwd} onOpenFile={onOpenFile} />;
   }
   if (message.role === "bashExecution") {
     return <BashExecutionView message={message as BashExecutionMessage} sessionId={sessionId} />;
