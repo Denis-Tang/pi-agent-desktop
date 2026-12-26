@@ -137,6 +137,8 @@ export class BackgroundShell {
         console.error(`[pi-web] Failed to deliver background shell completion for ${taskId}.`);
       } finally {
         this.#tasks.delete(controller);
+        // Stop clears the visible list immediately, but work stays active until exit.
+        if (controller.signal.aborted && !this.active) this.#options.onActiveChange?.();
       }
     };
     void complete();

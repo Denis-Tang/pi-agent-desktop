@@ -3895,7 +3895,10 @@ export function notifyRunningChange(): void {
   // List changes (including an unpersisted prompt appearing/disappearing)
   // must reach every window even when the running id set stays unchanged.
   // So must marks, pins and names saved in another window.
-  const snapshot = JSON.stringify({ ids: [...ids].sort(), version: getSessionListVersion(), ui: getSessionUiStateRevision() });
+  const snapshot = JSON.stringify({
+    ids: [...ids].sort(), background: getBackgroundWorkSessionIds().sort(),
+    version: getSessionListVersion(), ui: getSessionUiStateRevision(),
+  });
   if (snapshot === lastRunningSnapshot) return;
   lastRunningSnapshot = snapshot;
   for (const listener of listeners) {
