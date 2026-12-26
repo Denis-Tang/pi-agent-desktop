@@ -1919,14 +1919,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     setSlashActiveIndex(0);
     setAtQuery(null);
     setHashQuery(null);
-    requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (!ta) return;
-      ta.focus();
-      ta.setSelectionRange(next.cursor, next.cursor);
-      ta.style.height = "auto";
-      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
-    });
+    // Commit text and caret together. A deferred caret move can collapse a
+    // select-all made before the next paint and append the replacement instead.
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.value = next.value;
+    ta.focus();
+    ta.setSelectionRange(next.cursor, next.cursor);
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
   }, [cloudComposer, setHashQuery, slashCommands, slashMatch]);
 
   const sendToSideChat = useCallback(() => {
