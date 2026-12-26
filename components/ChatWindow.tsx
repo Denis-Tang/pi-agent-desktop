@@ -17,6 +17,8 @@ import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-fi
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
 import { BackgroundShellNotice } from "./BackgroundShellNotice";
+import { ActiveGoalBar } from "./ActiveGoalBar";
+import { GOAL_WIDGET_KEY, activeGoalToDisplay, parseGoalWidgetLines } from "@/lib/goal-display";
 import { AtelierIcon } from "./AtelierIcon";
 import { ToolStepGroup } from "./ToolStepGroup";
 import { useProcessThinking } from "@/hooks/useProcessThinking";
@@ -353,7 +355,7 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
 
   const {
     loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
-    agentRunning, bashRunning, pendingBash, backgroundShells, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
+    agentRunning, bashRunning, pendingBash, backgroundShells, activeGoal, cancellingGoal, handleCancelGoal, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId, summarizationRetry, automation, handleSetAutomation,
     isCompacting, compactError, compactNotice, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
@@ -1261,6 +1263,13 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
 
   const shownExtensionWidgets = visibleExtensionWidgets(extensionWidgets);
   const aboveEditorWidgets = shownExtensionWidgets.filter((widget) => widget.placement !== "belowEditor");
+  const goalWidget = aboveEditorWidgets.find((widget) => widget.key === GOAL_WIDGET_KEY);
+  const activeGoalDisplay = activeGoal
+    ? activeGoalToDisplay(activeGoal)
+    : (goalWidget ? parseGoalWidgetLines(goalWidget.lines) : null);
+  const remainingAboveEditorWidgets = activeGoalDisplay
+    ? aboveEditorWidgets.filter((widget) => widget.key !== GOAL_WIDGET_KEY)
+    : aboveEditorWidgets;
   const belowEditorWidgets = shownExtensionWidgets.filter((widget) => widget.placement === "belowEditor");
   const hasExtensionStatus = formatExtensionStatusLine(extensionStatuses).length > 0;
 
@@ -1806,10 +1815,20 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
             </button>
           </div>
         )}
-        {aboveEditorWidgets.length > 0 && (
+        {(remainingAboveEditorWidgets.length > 0 || activeGoalDisplay) && (
           <div className="mb-2 w-full" style={{ padding: "0 16px" }}>
-            <div style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
-              <ExtensionWidgets widgets={aboveEditorWidgets} />
+            <div className="goal-above-editor-stack" style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
+              {remainingAboveEditorWidgets.length > 0 && (
+                <ExtensionWidgets widgets={remainingAboveEditorWidgets} />
+              )}
+              {activeGoalDisplay && (
+                <ActiveGoalBar
+                  goal={activeGoalDisplay}
+                  running={agentRunning}
+                  cancelling={cancellingGoal}
+                  onCancel={handleCancelGoal}
+                />
+              )}
             </div>
           </div>
         )}

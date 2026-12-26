@@ -91,6 +91,7 @@ import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./c
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createArtifactGuideExtension } from "./artifact-guide-extension";
 import { createGoalExtension, preferUserGoalExtension } from "./goal-extension";
+import type { ActiveGoalSnapshot } from "./goal-display";
 import {
   createLocalSwarmController,
   getSessionIdsWithActiveLocalSwarmWork,
@@ -591,6 +592,24 @@ export class AgentSessionWrapper {
   private readonly toolWaits?: SessionToolWaits;
   get hasShellWork(): boolean { return this.toolWaits?.active === true; }
   get backgroundShells(): ActiveBackgroundShell[] { return this.toolWaits?.activeBackgroundShells ?? []; }
+  private _activeGoal: ActiveGoalSnapshot | null = null;
+  get activeGoal(): ActiveGoalSnapshot | null { return this._activeGoal; }
+  setActiveGoal(goal: ActiveGoalSnapshot | null): void {
+    const prev = this._activeGoal;
+    if (
+      prev?.id === goal?.id
+      && prev?.objective === goal?.objective
+      && prev?.startedAt === goal?.startedAt
+      && prev?.continuations === goal?.continuations
+      && (prev?.waitingForHelpers === true) === (goal?.waitingForHelpers === true)
+    ) {
+      return;
+    }
+    this._activeGoal = goal;
+    if (this.isAlive() && this.startedAt !== null) {
+      this.emit({ type: "goal_state_update", goal: this._activeGoal });
+    }
+  }
   private lastCommandType: string | null = null;
   private lastCommandAt: number | null = null;
 
@@ -2095,6 +2114,7 @@ export class AgentSessionWrapper {
           routedModel: this.getRoutedModel(),
           cacheWarming: this.getCacheWarming(),
           ...(this.backgroundShells.length > 0 ? { backgroundShells: this.backgroundShells } : {}),
+          activeGoal: this._activeGoal,
         };
       }
 
@@ -4347,6 +4367,10 @@ async function startUnlockedRpcSession(
           subagentBaseLoaderOptions.extensionsOverride ? subagentBaseLoaderOptions.extensionsOverride(base) : base,
         )
       : subagentBaseLoaderOptions?.extensionsOverride;
+    const activeGoalRef: {
+      current: ActiveGoalSnapshot | null;
+      bind?: (goal: ActiveGoalSnapshot | null) => void;
+    } = { current: null };
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -4384,6 +4408,10 @@ async function startUnlockedRpcSession(
                   hasPendingHelpers: (ctx) => toolWaits.active
                     || hasUnsettledSubagentRun(ctx.sessionManager.getSessionId())
                     || hasActiveLocalSwarmWork(ctx.sessionManager.getSessionId()),
+                  onStateChange: (goal) => {
+                    activeGoalRef.current = goal;
+                    activeGoalRef.bind?.(goal);
+                  },
                 }),
                 createSwarmExtension({ controller: LOCAL_SWARM_CONTROLLER }),
               ]),
@@ -4629,6 +4657,8 @@ async function startUnlockedRpcSession(
         }
         : {}),
     });
+    if (activeGoalRef.current) wrapper.setActiveGoal(activeGoalRef.current);
+    activeGoalRef.bind = (goal) => wrapper.setActiveGoal(goal);
     const realSessionId = inner.sessionId as string;
     registerRpcWrapper(wrapper);
     recordStartRegisteredId(sessionId, realSessionId);

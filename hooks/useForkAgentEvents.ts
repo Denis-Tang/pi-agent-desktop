@@ -7,6 +7,7 @@
 
 import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { normalizeActiveBackgroundShells, type ActiveBackgroundShell } from "@/lib/shell-completion";
+import { normalizeActiveGoal, type ActiveGoalSnapshot } from "@/lib/goal-display";
 
 // Live `!command` output is buffered client-side for the pending bubble; keep
 // only the tail so a chatty command cannot grow the state unbounded.
@@ -29,13 +30,14 @@ interface UseForkAgentEventsOptions {
   bashRunningRef: MutableRefObject<boolean>;
   setPendingBash: Dispatch<SetStateAction<PendingBash | null>>;
   setBackgroundShells?: Dispatch<SetStateAction<ActiveBackgroundShell[]>>;
+  setActiveGoal?: Dispatch<SetStateAction<ActiveGoalSnapshot | null>>;
   setSummarizationRetry: Dispatch<SetStateAction<SummarizationRetry | null>>;
   loadSession: (sid: string) => unknown;
   onSessionForked?: (newSessionId: string) => void;
 }
 
 export function useForkAgentEvents({
-  sessionIdRef, agentRunningRef, bashRunningRef, setPendingBash, setBackgroundShells, setSummarizationRetry, loadSession, onSessionForked,
+  sessionIdRef, agentRunningRef, bashRunningRef, setPendingBash, setBackgroundShells, setActiveGoal, setSummarizationRetry, loadSession, onSessionForked,
 }: UseForkAgentEventsOptions) {
   const externalAppendRefreshAtRef = useRef(0);
 
@@ -66,6 +68,9 @@ export function useForkAgentEvents({
       case "background_shell_update":
         setBackgroundShells?.(normalizeActiveBackgroundShells(event.tasks));
         break;
+      case "goal_state_update":
+        setActiveGoal?.(normalizeActiveGoal(event.goal));
+        break;
       case "session_info_changed":
         // Renames from other windows/extensions arrive here; the server bumps
         // sessionListVersion on this event, so the sidebar refreshes itself.
@@ -89,7 +94,7 @@ export function useForkAgentEvents({
         }
         break;
     }
-  }, [agentRunningRef, bashRunningRef, loadSession, onSessionForked, sessionIdRef, setBackgroundShells, setPendingBash, setSummarizationRetry]);
+  }, [agentRunningRef, bashRunningRef, loadSession, onSessionForked, sessionIdRef, setActiveGoal, setBackgroundShells, setPendingBash, setSummarizationRetry]);
 
   return { handleForkAgentEvent };
 }

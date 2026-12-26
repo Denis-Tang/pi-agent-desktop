@@ -33,6 +33,7 @@ import { isChatFolderPath } from "@/lib/chat-workspace";
 import { samePath } from "@/lib/paths";
 import { moveFolderToTrash } from "@/lib/trash";
 import { replaceFileAtomicSync } from "@/lib/atomic-file";
+import { reconstructGoalState } from "@/lib/goal-extension";
 import { forgetSessionUiState } from "@/lib/session-ui-state";
 
 export async function GET(
@@ -144,39 +145,26 @@ export async function GET(
       transient: !filePath || !existsSync(filePath),
     }]))[0] : null;
 
-    return perf?.attach(jsonResponse(
-      req,
-      {
-        sessionId: id,
-        filePath,
-        info,
-        leafId,
-        tree,
-        ...(summaryTree ? { treeFormat: "summary" as const } : {}),
-        snapshotRevision,
-        context,
-        stats,
-        totalActiveMs,
-        ...(toolNames !== undefined ? { toolNames } : {}),
-        ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
-      },
-    )) ?? jsonResponse(
-      req,
-      {
-        sessionId: id,
-        filePath,
-        info,
-        leafId,
-        tree,
-        ...(summaryTree ? { treeFormat: "summary" as const } : {}),
-        snapshotRevision,
-        context,
-        stats,
-        totalActiveMs,
-        ...(toolNames !== undefined ? { toolNames } : {}),
-        ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
-      },
-    );
+    const activeGoal = liveRpc?.isAlive()
+      ? liveRpc.activeGoal
+      : reconstructGoalState(sm.getBranch()).active;
+    const payload = {
+      sessionId: id,
+      filePath,
+      info,
+      leafId,
+      tree,
+      ...(summaryTree ? { treeFormat: "summary" as const } : {}),
+      snapshotRevision,
+      context,
+      stats,
+      totalActiveMs,
+      ...(activeGoal ? { activeGoal } : {}),
+      ...(toolNames !== undefined ? { toolNames } : {}),
+      ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
+    };
+
+    return perf?.attach(jsonResponse(req, payload)) ?? jsonResponse(req, payload);
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

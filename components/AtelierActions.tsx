@@ -62,4 +62,5 @@ export const actionMarks = {
   reset: rounded(<><path d="M3 6A5.25 5.25 0 1 1 3 10M3 2.5V6h3.5" /><path d="M8 5.5v3l2 1" /></>),
   diff: rounded(line("M8 2.5v11M2 8h3.5M10.5 8H14M12.25 6.25v3.5")),
   lock: rounded(<><rect x="3" y="7" width="10" height="6.5" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2M8 9.5v1.5" /></>),
+  goal: <><g fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="8" r="5.75" /><circle cx="8" cy="8" r="2.75" /></g><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" /></>,
 };

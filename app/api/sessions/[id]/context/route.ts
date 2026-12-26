@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { resolveSessionPath, openSessionManager, buildSessionContext } from "@/lib/session-reader";
 import { getLiveRpcSession } from "@/lib/rpc-manager";
 import { attachTranscriptNotices, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
+import { reconstructGoalState } from "@/lib/goal-extension";
 import type { SessionEntry } from "@/lib/types";
 
 export async function GET(
@@ -54,7 +55,19 @@ export async function GET(
       sessionId: id,
     }), transcriptNotices);
 
-    return NextResponse.json({ context, tail, before: before ?? null, leafId: branchLeafId });
+    const activeGoal = !before
+      ? (liveRpc && (!leafId || leafId === sm.getLeafId())
+          ? liveRpc.activeGoal
+          : reconstructGoalState(branchLeafId ? sm.getBranch(branchLeafId) : []).active)
+      : undefined;
+
+    return NextResponse.json({
+      context,
+      tail,
+      before: before ?? null,
+      leafId: branchLeafId,
+      ...(!before ? { activeGoal: activeGoal ?? null } : {}),
+    });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

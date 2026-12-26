@@ -73,6 +73,7 @@ import { useScopeWarningDismissal } from "@/hooks/useScopeWarningDismissal";
 import { useSessionAutomation, useSessionAutomationActions } from "@/hooks/useSessionAutomation";
 import { useForkAgentEvents, type PendingBash, type SummarizationRetry } from "@/hooks/useForkAgentEvents";
 import { normalizeActiveBackgroundShells, type ActiveBackgroundShell } from "@/lib/shell-completion";
+import { GOAL_WIDGET_KEY, normalizeActiveGoal, type ActiveGoalSnapshot } from "@/lib/goal-display";
 import {
   INITIAL_STREAMING_STATE,
   streamReducer,
@@ -88,6 +89,7 @@ export interface SessionData {
   tree: SessionTreeNode[];
   leafId: string | null;
   toolNames?: string[];
+  activeGoal?: ActiveGoalSnapshot | null;
   /** Opaque freshness token for the session view cache (summary tree reads). */
   snapshotRevision?: string | null;
   /** "summary" when `tree` carries the body-free navigation format. */
@@ -134,6 +136,7 @@ type AgentStateResponse = {
   isCompacting?: boolean;
   subagentsActive?: boolean;
   backgroundShells?: ActiveBackgroundShell[];
+  activeGoal?: ActiveGoalSnapshot | null;
   /** In-memory partial assistant message, present while a run is streaming. */
   streamingMessage?: AgentMessage;
   extensionStatuses?: ExtensionStatusItem[];
@@ -434,6 +437,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<PendingBash | null>(null);
   const [backgroundShells, setBackgroundShells] = useState<ActiveBackgroundShell[]>([]);
+  const [activeGoal, setActiveGoal] = useState<ActiveGoalSnapshot | null>(null);
+  const [cancellingGoal, setCancellingGoal] = useState(false);
   const { automation, setAutomation, syncAutomation } = useSessionAutomation();
   // Retry backoff for compaction/branch-summary regeneration (SDK 0.86
   // `summarization_retry_*`): shown next to the compact indicator so a
@@ -705,6 +710,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setBashRunning(false);
     setPendingBash(null);
     setBackgroundShells([]);
+    setActiveGoal(null);
+    setCancellingGoal(false);
     setIsCompacting(false);
     setCompactError(null);
     setCompactNotice(null);
@@ -748,6 +755,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setRoutedModel(state?.routedModel ?? null);
     setCacheWarming(state?.cacheWarming ?? null);
     setBackgroundShells(normalizeActiveBackgroundShells(state?.backgroundShells));
+    if (state && "activeGoal" in state) {
+      setActiveGoal(normalizeActiveGoal(state.activeGoal));
+    }
     syncAutomation(state);
   }, [syncAutomation]);
 
@@ -934,6 +944,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         : d.toolNames !== undefined
           ? getPresetFromToolNames(d.toolNames)
           : CONFIGURED_TOOL_PRESET);
+      setActiveGoal(normalizeActiveGoal(d.activeGoal));
       setCurrentModelOverride((current) => modelSwitchPendingRef.current ? current : null);
       setCurrentThinkingOverride(null);
       setError(null);
@@ -1032,9 +1043,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const url = `/api/sessions/${encodeURIComponent(sid)}/context?${params}`;
       const res = await fetch(url, { signal: options?.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = await res.json() as { context: SessionData["context"] };
+      const d = await res.json() as { context: SessionData["context"]; activeGoal?: ActiveGoalSnapshot | null };
       if (!sessionHookMountedRef.current) return false;
       if (!isCurrent()) return false;
+      if (!before && "activeGoal" in d) {
+        setActiveGoal(normalizeActiveGoal(d.activeGoal));
+      }
       // A "before" request prepends history; it is not a new tail message.
       // Keep the message-length layout effect from pulling the reader back to
       // the bottom before the browser delivers its pending scroll event.
@@ -1848,7 +1862,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   });
 
   const { handleForkAgentEvent } = useForkAgentEvents({
-    sessionIdRef, agentRunningRef, bashRunningRef, setPendingBash, setBackgroundShells, setSummarizationRetry, loadSession, onSessionForked,
+    sessionIdRef, agentRunningRef, bashRunningRef, setPendingBash, setBackgroundShells, setActiveGoal, setSummarizationRetry, loadSession, onSessionForked,
   });
 
   const handleAgentEvent = useCallback((event: AgentEvent) => {
@@ -2939,6 +2953,35 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice, composerDraftKey, restoreSubmission]);
 
+  const cancellingGoalRef = useRef(false);
+  const handleCancelGoal = useCallback(async () => {
+    const sid = sessionIdRef.current;
+    if (!sid || cancellingGoalRef.current) return;
+    const generation = sessionGenerationRef.current;
+    cancellingGoalRef.current = true;
+    setCancellingGoal(true);
+    try {
+      await sendAgentCommand(sid, {
+        type: "prompt",
+        message: "/goal-cancel",
+        streamingBehavior: "steer",
+      });
+      if (sessionHookMountedRef.current && sessionGenerationRef.current === generation) {
+        setActiveGoal(null);
+        setExtensionWidgets((prev) => prev.filter((widget) => widget.key !== GOAL_WIDGET_KEY));
+      }
+    } catch (error) {
+      if (sessionHookMountedRef.current && sessionGenerationRef.current === generation) {
+        addNotice({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      }
+    } finally {
+      cancellingGoalRef.current = false;
+      if (sessionHookMountedRef.current && sessionGenerationRef.current === generation) {
+        setCancellingGoal(false);
+      }
+    }
+  }, [addNotice]);
+
   const handleAbortCompaction = useCallback(async () => {
     const sid = sessionIdRef.current;
     if (!sid) return;
@@ -3515,7 +3558,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleToolPresetChange, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages, loadContext,
     scrollToBottom, scrollUserMsgToTop, scrollToMessage, resumeLiveFollow,
     dispatch, setAgentRunning, setForkingEntryId,
-    bashRunning, pendingBash, backgroundShells, summarizationRetry, automation, handleSetAutomation,
+    bashRunning, pendingBash, backgroundShells, activeGoal, cancellingGoal, handleCancelGoal, summarizationRetry, automation, handleSetAutomation,
     // Subscriptions
     handleAgentEventRef,
   };

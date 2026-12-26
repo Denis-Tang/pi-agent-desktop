@@ -4,6 +4,7 @@ import test from "node:test";
 import { Script } from "node:vm";
 import ts from "typescript";
 import { normalizeActiveBackgroundShells } from "../lib/shell-completion.ts";
+import { normalizeActiveGoal } from "../lib/goal-display.ts";
 
 function parse(file) {
   return ts.createSourceFile(
@@ -52,6 +53,7 @@ function harness() {
   const state = {
     pendingBash: { command: "npm test", excludeFromContext: false, output: "" },
     backgroundShells: [],
+    activeGoal: null,
     summarizationRetry: null,
     isCompacting: false,
     compactError: null,
@@ -67,6 +69,7 @@ function harness() {
   const setSummarizationRetry = (v) => { state.summarizationRetry = v; };
   const setPendingBash = (updater) => { state.pendingBash = updater(state.pendingBash); };
   const setBackgroundShells = (tasks) => { state.backgroundShells = tasks; };
+  const setActiveGoal = (goal) => { state.activeGoal = goal; };
   const loadSession = (sid) => { state.loadedSessions.push(sid); };
   const forkHandler = handleForkAgentEvent.runInNewContext({
     sessionIdRef,
@@ -76,7 +79,9 @@ function harness() {
     setSummarizationRetry,
     setPendingBash,
     setBackgroundShells,
+    setActiveGoal,
     normalizeActiveBackgroundShells,
+    normalizeActiveGoal,
     loadSession,
     onSessionForked() {},
     PENDING_BASH_OUTPUT_CAP: 100,
@@ -226,6 +231,31 @@ test("background_shell_update tracks active detached shell tasks and clears when
   ]);
   handler({ type: "background_shell_update", tasks: [] });
   assert.deepEqual(state.backgroundShells, []);
+});
+
+test("goal_state_update tracks active goal snapshots and clears on null or terminal state", () => {
+  const { handler, state } = harness();
+  handler({
+    type: "goal_state_update",
+    goal: {
+      id: "goal-1",
+      objective: "Verify goal UI",
+      status: "active",
+      startedAt: 5000,
+      continuations: 1,
+      waitingForHelpers: true,
+    },
+  });
+  assert.deepEqual(state.activeGoal, {
+    id: "goal-1",
+    objective: "Verify goal UI",
+    status: "active",
+    startedAt: 5000,
+    continuations: 1,
+    waitingForHelpers: true,
+  });
+  handler({ type: "goal_state_update", goal: null });
+  assert.equal(state.activeGoal, null);
 });
 
 test("legacy auto_compaction_* events are no longer handled", () => {

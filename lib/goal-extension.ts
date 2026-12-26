@@ -20,32 +20,38 @@ import { Type } from "typebox";
 //     evidence-based verification before settling (while waiting for running helpers
 //     and respecting Abort/Error outcomes).
 
+import {
+  CANCEL_GOAL_TOOL_NAME,
+  COMPLETE_GOAL_TOOL_NAME,
+  GOAL_ENTRY_TYPE,
+  GOAL_REMINDER_MESSAGE_TYPE,
+  GOAL_STATUS_MESSAGE_TYPE,
+  GOAL_TOOL_NAMES,
+  GOAL_WIDGET_KEY,
+  formatGoalElapsed,
+  parseGoalRecord,
+  type ActiveGoalSnapshot,
+  type GoalRecord,
+  type GoalStatus,
+} from "./goal-display";
+
+export {
+  CANCEL_GOAL_TOOL_NAME,
+  COMPLETE_GOAL_TOOL_NAME,
+  GOAL_ENTRY_TYPE,
+  GOAL_REMINDER_MESSAGE_TYPE,
+  GOAL_STATUS_MESSAGE_TYPE,
+  GOAL_TOOL_NAMES,
+  GOAL_WIDGET_KEY,
+  formatGoalElapsed,
+  type ActiveGoalSnapshot,
+  type GoalRecord,
+  type GoalStatus,
+};
+
 export const GOAL_EXTENSION_NAME = "pi-web-goal";
 export const GOAL_EXTENSION_PATH = `<inline:${GOAL_EXTENSION_NAME}>`;
-export const GOAL_ENTRY_TYPE = "pi-web:goal";
-export const GOAL_REMINDER_MESSAGE_TYPE = "pi-web:goal-reminder";
-export const GOAL_STATUS_MESSAGE_TYPE = "pi-web:goal-status";
-export const GOAL_WIDGET_KEY = "pi-goal";
 export const GOAL_PROMPT_SECTION = "goal";
-
-export const COMPLETE_GOAL_TOOL_NAME = "complete_goal";
-export const CANCEL_GOAL_TOOL_NAME = "cancel_goal";
-export const GOAL_TOOL_NAMES = [COMPLETE_GOAL_TOOL_NAME, CANCEL_GOAL_TOOL_NAME] as const;
-
-export type GoalStatus = "active" | "completed" | "cancelled";
-
-export interface GoalRecord {
-  id: string;
-  objective: string;
-  status: GoalStatus;
-  startedAt: number;
-  continuations: number;
-  completedAt?: number;
-  cancelledAt?: number;
-  summary?: string;
-  evidence?: string[];
-  cancelReason?: string;
-}
 
 export interface GoalBranchState {
   active: GoalRecord | null;
@@ -55,46 +61,10 @@ export interface GoalBranchState {
 export interface GoalExtensionOptions {
   /** Return true when background shells or subagents are still running for this session. */
   hasPendingHelpers?: (ctx: ExtensionContext) => boolean;
+  /** Optional structured notification for host UI state synchronization. */
+  onStateChange?: (active: ActiveGoalSnapshot | null) => void;
   /** Clock override for deterministic tests. */
   now?: () => number;
-}
-
-function isGoalStatus(value: unknown): value is GoalStatus {
-  return value === "active" || value === "completed" || value === "cancelled";
-}
-
-function parseGoalRecord(data: unknown): GoalRecord | null {
-  if (!data || typeof data !== "object") return null;
-  const raw = data as Record<string, unknown>;
-  if (
-    typeof raw.id !== "string"
-    || !raw.id
-    || typeof raw.objective !== "string"
-    || !raw.objective.trim()
-    || !isGoalStatus(raw.status)
-    || typeof raw.startedAt !== "number"
-    || !Number.isFinite(raw.startedAt)
-  ) {
-    return null;
-  }
-  const continuations = typeof raw.continuations === "number" && Number.isFinite(raw.continuations) && raw.continuations >= 0
-    ? Math.floor(raw.continuations)
-    : 0;
-  const evidence = Array.isArray(raw.evidence)
-    ? raw.evidence.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-    : undefined;
-  return {
-    id: raw.id,
-    objective: raw.objective,
-    status: raw.status,
-    startedAt: raw.startedAt,
-    continuations,
-    ...(typeof raw.completedAt === "number" && Number.isFinite(raw.completedAt) ? { completedAt: raw.completedAt } : {}),
-    ...(typeof raw.cancelledAt === "number" && Number.isFinite(raw.cancelledAt) ? { cancelledAt: raw.cancelledAt } : {}),
-    ...(typeof raw.summary === "string" && raw.summary.trim() ? { summary: raw.summary.trim() } : {}),
-    ...(evidence && evidence.length > 0 ? { evidence } : {}),
-    ...(typeof raw.cancelReason === "string" && raw.cancelReason.trim() ? { cancelReason: raw.cancelReason.trim() } : {}),
-  };
 }
 
 /** Reconstruct active goal and goal history along the current session branch. */
@@ -115,16 +85,6 @@ export function reconstructGoalState(entries: readonly SessionEntry[]): GoalBran
     }
   }
   return { active, history };
-}
-
-export function formatGoalElapsed(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
 }
 
 function summarizeObjective(objective: string, maxChars = 120): string {
@@ -229,20 +189,6 @@ function syncGoalTools(pi: ExtensionAPI, active: boolean): void {
   pi.setActiveTools(current.filter((name) => name !== COMPLETE_GOAL_TOOL_NAME && name !== CANCEL_GOAL_TOOL_NAME));
 }
 
-function updateGoalWidget(
-  ctx: ExtensionContext,
-  goal: GoalRecord | null,
-  nowMs: number,
-  options?: { waitingForHelpers?: boolean },
-): void {
-  if (!ctx.hasUI) return;
-  if (!goal) {
-    ctx.ui.setWidget(GOAL_WIDGET_KEY, undefined);
-    return;
-  }
-  ctx.ui.setWidget(GOAL_WIDGET_KEY, formatGoalWidgetLines(goal, nowMs, options), { placement: "aboveEditor" });
-}
-
 export function createGoalExtension(options: GoalExtensionOptions = {}): InlineExtension {
   const now = options.now ?? (() => Date.now());
   return {
@@ -252,6 +198,28 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): InlineE
     factory: (pi) => {
       const readState = (ctx: ExtensionContext): GoalBranchState =>
         reconstructGoalState(ctx.sessionManager.getBranch());
+      const updateGoalWidget = (
+        ctx: ExtensionContext,
+        goal: GoalRecord | null,
+        nowMs: number,
+        widgetOptions?: { waitingForHelpers?: boolean },
+      ): void => {
+        options.onStateChange?.(
+          goal && goal.status === "active"
+            ? {
+                ...goal,
+                status: "active",
+                ...(widgetOptions?.waitingForHelpers ? { waitingForHelpers: true } : {}),
+              }
+            : null,
+        );
+        if (!ctx.hasUI) return;
+        if (!goal) {
+          ctx.ui.setWidget(GOAL_WIDGET_KEY, undefined);
+          return;
+        }
+        ctx.ui.setWidget(GOAL_WIDGET_KEY, formatGoalWidgetLines(goal, nowMs, widgetOptions), { placement: "aboveEditor" });
+      };
       // Bind lifecycle tools to the objective shown to the model, not to a /goal queued mid-response.
       let requestGoal: { id: string; section: string } | undefined;
       const staleGoalResult = () => ({
@@ -274,6 +242,7 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): InlineE
                 customType: GOAL_STATUS_MESSAGE_TYPE,
                 content: formatGoalStatusMessage(state, timestamp),
                 display: true,
+                details: { active: state.active, history: state.history, timestamp },
               },
               { triggerTurn: false },
             );
@@ -512,7 +481,12 @@ export function createGoalExtension(options: GoalExtensionOptions = {}): InlineE
               customType: GOAL_REMINDER_MESSAGE_TYPE,
               content: buildGoalAuditReminder(nextGoal, timestamp),
               display: false,
-              details: { goalId: nextGoal.id, continuation: nextGoal.continuations },
+              details: {
+                goalId: nextGoal.id,
+                continuation: nextGoal.continuations,
+                elapsedMs: Math.max(0, timestamp - nextGoal.startedAt),
+                objective: nextGoal.objective,
+              },
             },
           ],
           continue: true,

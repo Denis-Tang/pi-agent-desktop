@@ -38,6 +38,16 @@ import { imageSource, resultImageFileName } from "@/lib/result-image";
 import { mcpToolLabel, prettyMcpResultText } from "@/lib/mcp-tool-display";
 import { SHELL_COMPLETION_CUSTOM_TYPE, parseShellCompletionMessage } from "@/lib/shell-completion";
 import { ShellCompletionView } from "./ShellCompletionView";
+import {
+  GOAL_REMINDER_MESSAGE_TYPE,
+  GOAL_STATUS_MESSAGE_TYPE,
+  isGoalToolName,
+  parseGoalReminderMessage,
+  parseGoalStatusMessage,
+  parseGoalToolCall,
+} from "@/lib/goal-display";
+import { GoalReminderMessageView, GoalStatusMessageView } from "./GoalMessageView";
+import { GoalToolView } from "./GoalToolView";
 import type {
   AgentMessage,
   UserMessage,
@@ -335,6 +345,13 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     if (custom.customType === SHELL_COMPLETION_CUSTOM_TYPE) {
       const tasks = parseShellCompletionMessage(custom);
       if (tasks) return <ShellCompletionView tasks={tasks} />;
+    }
+    if (custom.customType === GOAL_STATUS_MESSAGE_TYPE) {
+      const statusData = parseGoalStatusMessage(custom);
+      if (statusData) return <GoalStatusMessageView data={statusData} />;
+    }
+    if (custom.customType === GOAL_REMINDER_MESSAGE_TYPE) {
+      return <GoalReminderMessageView data={parseGoalReminderMessage(custom)} />;
     }
     return <CustomMessageView message={custom} cwd={cwd} onOpenFile={onOpenFile} />;
   }
@@ -1167,6 +1184,18 @@ function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpan
   const writtenFileText = getWrittenFileText(block);
   const inputStr = writtenFileText ?? getToolCallInputText(block);
   const isStreamingInput = block.rawInput !== undefined;
+  if (isGoalToolName(block.toolName)) {
+    const goalToolData = parseGoalToolCall({
+      toolName: block.toolName,
+      input: isStreamingInput ? parseStreamingJson(block.rawInput) : block.input,
+      result,
+      pending,
+      aborted,
+    });
+    if (goalToolData) {
+      return <GoalToolView toolCallId={block.toolCallId} data={goalToolData} durationSeconds={duration} />;
+    }
+  }
   const isEditTool = isEditToolName(block.toolName);
   const resultDiff = result && !result.isError ? getResultDiff(result) : null;
   const patchFiles = getApplyPatchFiles(block, result);
