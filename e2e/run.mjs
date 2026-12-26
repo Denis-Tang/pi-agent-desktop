@@ -18,6 +18,7 @@ import { checkMissingWorkspace, MISSING_WORKSPACE, missingWorkspaceReply } from 
 import { checkCodeBackground } from "./code-background.mjs";
 import { checkSendReply } from "./send-reply.mjs";
 import { checkThemes } from "./themes.mjs";
+import { openSettingsSection } from "./settings-navigation.mjs";
 import { createE2EServerEnv } from "../scripts/e2e-server-env.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -417,7 +418,26 @@ try {
     // The step that calls bash hides its thinking until asked; the answer's two stay.
     assert.equal(await thinking.count(), 2, "A tool step's thinking is hidden by default");
     assert.equal(await page.getByText("E2E intermediate reasoning", { exact: true }).count(), 0);
-    await page.getByRole("button", { name: "Show thinking", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: /^(Show|Hide) thinking$/ }).count(), 0,
+      "Process details must not repeat an inline Show/Hide thinking button");
+    const showSidebar = page.getByRole("button", { name: "Show sidebar", exact: true });
+    const openedMobileSidebar = await showSidebar.isVisible();
+    if (openedMobileSidebar) {
+      await showSidebar.click();
+      await page.waitForFunction(() => {
+        const left = document.querySelector(".session-sidebar")?.getBoundingClientRect().left;
+        return left !== undefined && left >= 0;
+      });
+    }
+    const settingsDialog = await openSettingsSection(page, "General");
+    await settingsDialog.getByRole("radiogroup", { name: "Thinking in working steps" }).getByRole("radio", { name: "Show", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await settingsDialog.waitFor({ state: "detached" });
+    if (openedMobileSidebar) {
+      const backdrop = page.locator(".sidebar-overlay-backdrop");
+      if (await backdrop.isVisible()) await backdrop.click({ position: { x: 380, y: 500 } });
+      await page.waitForFunction(() => !document.getElementById("session-sidebar")?.classList.contains("sidebar-open"));
+    }
     assert.equal(await thinking.count(), 3);
     assert.equal(await thinking.last().innerText(), "E2E final reasoning");
     assert.equal(thinkingRequests.length, 0);
@@ -426,7 +446,6 @@ try {
       await page.getByText(text, { exact: false }).waitFor();
     }
     assert.equal(thinkingRequests.length, 3);
-    // The whole Process details block (its header row now also holds the thinking switch).
     const processText = await page.locator(".process-details").filter({ has: processDetails }).innerText();
     assert.ok(processText.indexOf("E2E intermediate reasoning") < processText.indexOf("echo E2E tool output"));
     assert.ok(processText.indexOf("echo E2E tool output") < processText.indexOf("E2E follow-up reasoning"));

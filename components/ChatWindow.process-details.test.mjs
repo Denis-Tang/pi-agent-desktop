@@ -30,3 +30,7 @@ test("resets process details when the turn gains or loses its final answer", () 
     /<ProcessDetailsGroup key=\{finalAnswerMessage \? "answered" : "unanswered"\}[\s\S]*?defaultExpanded=\{!finalAnswerMessage\}/,
   );
 });
+
+test("keeps process thinking toggle in Settings instead of repeating it on every expanded process group", () => {
+  assert.doesNotMatch(source, /process-thinking-toggle|ProcessThinkingToggle/);
+});

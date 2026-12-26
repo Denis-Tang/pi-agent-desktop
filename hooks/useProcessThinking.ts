@@ -8,8 +8,8 @@ import { APP_PREF_KEYS, getPref, setPref } from "@/lib/app-prefs";
  * on a real 47-step turn nearly every step opened with a one-line thinking
  * summary, the largest repeated element after the tool cards. Answers, the
  * streaming reply and a search hit inside a thinking block always show it.
- * One switch for the app, kept in localStorage like the diff view mode; the
- * Process details header and Settings › General › Chat both flip it.
+ * One switch for the app, kept in localStorage like the diff view mode;
+ * Settings › General › Chat flips it.
  */
 const listeners = new Set<() => void>();
 
