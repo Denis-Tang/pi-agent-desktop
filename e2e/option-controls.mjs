@@ -141,6 +141,18 @@ try{
   if(width===1280)assert.equal(grid.rows[0].top,grid.rows[1].top,'grid columns must stay aligned');
   else await assertRowGaps(commands.locator('button'),'single-column commands');
   await input.press('Escape');await input.fill('');
+  await input.fill('帮我重构这个模块 /st');await commands.waitFor();
+  await commands.getByRole('button',{name:/\/status/}).click();
+  assert.equal(await input.inputValue(),'/status 帮我重构这个模块');
+  await commands.waitFor({state:'detached'});
+  await input.fill('帮我重构这个模块/he');await commands.waitFor();
+  await input.press(width<=640?'Tab':'Enter');
+  assert.equal(await input.inputValue(),'/help 帮我重构这个模块');
+  await commands.waitFor({state:'detached'});
+  await input.fill('https://example.com/status');assert.equal(await page.locator('.app-suggestion-menu').count(),0);
+  await input.fill('!ls /status');assert.equal(await page.locator('.app-suggestion-menu').count(),0);
+  await input.fill('帮我看看/不存在的命令');assert.equal(await page.locator('.app-suggestion-menu').count(),0);
+  await input.fill('');
   for(const sample of await page.locator('[data-menu-sample]').all()){
    const kind=await sample.getAttribute('data-menu-sample');
    await assertRowGaps(sample.locator(kind==='worktrees'?'.wt-row > .app-menu-option':'button'),kind);

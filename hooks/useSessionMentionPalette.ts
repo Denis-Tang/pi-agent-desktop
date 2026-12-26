@@ -16,10 +16,11 @@ interface UseSessionMentionPaletteOptions {
   value: string;
   setValue: Dispatch<SetStateAction<string>>;
   setAtQuery: Dispatch<SetStateAction<AtQueryMatch | null>>;
+  onCursorChange?: (cursor: number) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }
 
-export function useSessionMentionPalette({ cwd, value, setValue, setAtQuery, textareaRef }: UseSessionMentionPaletteOptions) {
+export function useSessionMentionPalette({ cwd, value, setValue, setAtQuery, onCursorChange, textareaRef }: UseSessionMentionPaletteOptions) {
   const [hashQuery, setHashQuery] = useState<HashQueryMatch | null>(null);
   const [hashMenuOpen, setHashMenuOpen] = useState(false);
   const [hashActiveIndex, setHashActiveIndex] = useState(0);
@@ -100,6 +101,7 @@ export function useSessionMentionPalette({ cwd, value, setValue, setAtQuery, tex
     const newValue = before + text + after;
     const newPos = before.length + text.length;
     setValue(newValue);
+    onCursorChange?.(newPos);
     setHashQuery(extractHashQuery(newValue.slice(0, newPos)));
     setAtQuery(extractAtQuery(newValue.slice(0, newPos)));
     requestAnimationFrame(() => {
@@ -110,7 +112,7 @@ export function useSessionMentionPalette({ cwd, value, setValue, setAtQuery, tex
       el.style.height = "auto";
       el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
     });
-  }, [hashQuery, setAtQuery, setValue, textareaRef, value]);
+  }, [hashQuery, onCursorChange, setAtQuery, setValue, textareaRef, value]);
 
   useEffect(() => {
     hashItemRefs.current.length = hashMatches.length;
