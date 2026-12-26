@@ -16,7 +16,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -82,6 +82,8 @@ mkdirSync(sessionDir, { recursive: true });
 
 const pdfPath = join(project, "report.pdf");
 writeFileSync(pdfPath, buildFixturePdf(PAGE_COUNT));
+// A raw Windows drive letter is parsed as a URL scheme, not a Markdown file link.
+const pdfHref = process.platform === "win32" ? pathToFileURL(pdfPath).href : pdfPath;
 
 const entries = [
   { type: "session", version: 3, id: SESSION, timestamp, cwd: project },
@@ -90,14 +92,14 @@ const entries = [
     id: "e0",
     parentId: null,
     timestamp,
-    message: { role: "user", content: `[PDF page ${PAGE}](${pdfPath}#page=${PAGE})` },
+    message: { role: "user", content: `[PDF page ${PAGE}](${pdfHref}#page=${PAGE})` },
   },
   {
     type: "message",
     id: "e1",
     parentId: "e0",
     timestamp,
-    message: { role: "user", content: `[PDF page 1](${pdfPath})` },
+    message: { role: "user", content: `[PDF page 1](${pdfHref})` },
   },
 ];
 writeFileSync(

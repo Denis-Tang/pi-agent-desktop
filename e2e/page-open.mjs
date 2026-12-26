@@ -49,6 +49,7 @@ for (const [id, cwd] of [[MAIN, project], ...terminals.map(({ cwd }, i) => [`pag
 const serverLog = createWriteStream(join(artifacts, "server.log"));
 let server;
 let serverExited;
+let base;
 let browser;
 let page;
 let stillHeld = () => [];
@@ -62,7 +63,7 @@ try {
   await once(probe, "listening");
   const { port } = probe.address();
   await new Promise((resolve) => probe.close(resolve));
-  const base = `http://127.0.0.1:${port}`;
+  base = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)], {
     cwd: root, env, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -172,6 +173,10 @@ try {
 } finally {
   await browser?.close().catch(() => {});
   if (server && server.exitCode === null) {
+    // Windows keeps each fixture directory locked while its PTY is alive.
+    await Promise.allSettled(terminals.map(({ id }) => fetch(`${base}/api/terminal/${id}`, {
+      method: "DELETE", signal: AbortSignal.timeout(5_000),
+    })));
     server.kill("SIGTERM");
     await Promise.race([serverExited, delay(5_000)]);
   }
