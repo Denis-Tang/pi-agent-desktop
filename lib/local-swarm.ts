@@ -185,6 +185,7 @@ interface ManagedWorker {
   brief: string;
   workspace: SwarmWorkspaceMode;
   cwd: string;
+  worktreeOriginCwd: string;
   worktreePath?: string;
   worktreeBranch?: string;
   modelLabel: string;
@@ -597,6 +598,7 @@ export class LocalSwarmSession {
   title = "";
   active = true;
   private readonly workers = new Map<string, ManagedWorker>();
+  private readonly pendingWorkers = new Map<string, { name: string; brief: string }>();
   private readonly posts: SwarmBoardPost[] = [];
   private coordinatorDeliveredSeq = 0;
   private coordinatorNotifyScheduled = false;
@@ -617,6 +619,11 @@ export class LocalSwarmSession {
   private getParent(): LocalSwarmHostSession | undefined {
     const parent = this.dependencies.getSession(this.parentSessionId);
     return parent?.isAlive() ? parent : undefined;
+  }
+
+  private assertCanSpawnWorker(parent: LocalSwarmHostSession): void {
+    if (this.stopped) throw new Error("Swarm has stopped.");
+    if (!parent.isAlive()) throw new Error("Coordinator session is no longer available.");
   }
 
   liveWorkerCount(): number {
@@ -740,6 +747,7 @@ export class LocalSwarmSession {
 
     const run = Promise.resolve().then(async () => {
       try {
+        if (this.stopped || worker.killRequested) return;
         const outcome = await worker.handle!.prompt(prompt);
         if (outcome.status === "failed") {
           worker.lastError = outcome.error || "Worker turn failed.";
@@ -986,6 +994,7 @@ export class LocalSwarmSession {
       }
 
       case "add": {
+        if (this.stopped) return jsonToolResult({ error: "Swarm has stopped." }, true);
         const baseName = params.name?.trim().toLowerCase() ?? "";
         const brief = params.brief?.trim() ?? "";
         if (!baseName) return jsonToolResult({ error: "Provide a worker name." }, true);
@@ -1020,14 +1029,17 @@ export class LocalSwarmSession {
             }, true);
           }
           const existing = this.workers.get(target.name);
-          if (existing && existing.state !== "killed") {
-            return jsonToolResult({ error: `Worker "@${target.name}" already exists (${existing.state}).` }, true);
+          const state = this.pendingWorkers.has(target.name) ? "starting" : existing?.state;
+          if (state && state !== "killed") {
+            return jsonToolResult({ error: `Worker "@${target.name}" already exists (${state}).` }, true);
           }
         }
 
-        if (this.liveWorkerCount() + targets.length > SWARM_MAX_LIVE_WORKERS) {
+        const live = this.liveWorkerCount();
+        const pending = this.pendingWorkers.size;
+        if (live + pending + targets.length > SWARM_MAX_LIVE_WORKERS) {
           return jsonToolResult({
-            error: `Swarm capacity exceeded: ${this.liveWorkerCount()} live workers + ${targets.length} requested exceeds the limit of ${SWARM_MAX_LIVE_WORKERS}. Kill finished workers first.`,
+            error: `Swarm capacity exceeded: ${live} live workers${pending ? ` + ${pending} starting` : ""} + ${targets.length} requested exceeds the limit of ${SWARM_MAX_LIVE_WORKERS}. Kill finished workers first.`,
           }, true);
         }
 
@@ -1038,6 +1050,8 @@ export class LocalSwarmSession {
 
         const callerWorker = caller === SWARM_COORDINATOR_NAME ? undefined : this.workers.get(caller);
         const callerCwd = callerWorker?.cwd ?? parent.cwd;
+        // A worker's checkout can be removed before its descendants' worktrees.
+        const worktreeOriginCwd = callerWorker?.worktreeOriginCwd ?? parent.cwd;
         if (workspace === "share" && isChatFolderPath(callerCwd)) {
           return jsonToolResult({ error: 'Workspace mode "share" requires a git project repository.' }, true);
         }
@@ -1078,91 +1092,112 @@ export class LocalSwarmSession {
           boardSeq: number;
         }> = [];
 
-        for (const target of targets) {
-          let worktree: { path: string; branch: string } | undefined;
-          try {
-            if (workspace === "share") {
-              const branch = `pi-swarm-${sanitizeWorktreeSlug(target.name)}-${randomUUID().slice(0, 8)}`;
-              worktree = await worktreeAdder(callerCwd, branch);
+        // Reserve the entire batch before the first await, then transfer each slot to the roster.
+        for (const target of targets) this.pendingWorkers.set(target.name, target);
+        try {
+          for (const target of targets) {
+            let worktree: { path: string; branch: string } | undefined;
+            let handle: LocalSwarmWorkerHandle | undefined;
+            let registered = false;
+            try {
+              this.assertCanSpawnWorker(parent);
+              if (workspace === "share") {
+                const branch = `pi-swarm-${sanitizeWorktreeSlug(target.name)}-${randomUUID().slice(0, 8)}`;
+                worktree = await worktreeAdder(callerCwd, branch);
+                this.assertCanSpawnWorker(parent);
+              }
+              const workerCwd = worktree?.path ?? callerCwd;
+              const post = this.appendBoardPost(
+                caller,
+                `@${target.name} ${target.brief}`,
+                { notifyTargets: false },
+              );
+              this.assertCanSpawnWorker(parent);
+
+              handle = await workerOpener({
+                parentSessionId: this.parentSessionId,
+                parent,
+                name: target.name,
+                owner: caller,
+                brief: target.brief,
+                cwd: workerCwd,
+                workspace,
+                branch: worktree?.branch,
+                modelRef: params.model,
+                inheritedModel: modelResolved?.model ?? parent.inner.model,
+                inheritedThinkingLevel: modelResolved?.thinkingLevel,
+                readOnly,
+                toolCallId,
+                swarmTool: this.createSwarmTool(target.name),
+                boardTool: this.createBoardTool(target.name),
+              });
+              this.assertCanSpawnWorker(parent);
+
+              const worker: ManagedWorker = {
+                name: target.name,
+                owner: caller,
+                brief: target.brief,
+                workspace,
+                cwd: workerCwd,
+                worktreeOriginCwd,
+                worktreePath: worktree?.path,
+                worktreeBranch: worktree?.branch,
+                modelLabel: handle.modelLabel(),
+                sessionId: handle.sessionId,
+                state: "waiting",
+                turns: 0,
+                handle,
+                pendingPosts: [],
+                lastReadSeq: post.seq,
+                postedDuringTurn: false,
+                killRequested: false,
+              };
+              this.workers.set(target.name, worker);
+              getWorkerSessionOwners().set(handle.sessionId, this.parentSessionId);
+              this.pendingWorkers.delete(target.name);
+              registered = true;
+
+              const initialPrompt = [
+                this.title ? `Swarm: ${this.title}` : "Swarm assignment",
+                "",
+                `Your roster name: @${target.name}`,
+                `Assigned by: @${caller}`,
+                `Workspace: ${workerCwd}${worktree ? ` (isolated git worktree on branch "${worktree.branch}")` : " (shared checkout)"}`,
+                ...(forkContext ? ["", "Forked background context:", forkContext] : []),
+                "",
+                "Your assignment:",
+                target.brief,
+                "",
+                `Post updates on \`${SWARM_BOARD_TOOL_NAME}\` mentioning \`@${caller}\` when you have results or need coordination.`,
+              ].join("\n");
+
+              this.startWorkerTurn(worker, initialPrompt);
+              spawned.push({
+                name: target.name,
+                sessionId: handle.sessionId,
+                model: worker.modelLabel,
+                workspace,
+                cwd: workerCwd,
+                ...(worktree ? { branch: worktree.branch } : {}),
+                boardSeq: post.seq,
+              });
+            } catch (error) {
+              if (!registered) {
+                // stop() only tears down published workers; this add owns any later arrivals.
+                await handle?.close().catch(() => undefined);
+                if (worktree) {
+                  await worktreeRemover(worktreeOriginCwd, worktree.path, true).catch(() => undefined);
+                }
+              }
+              return jsonToolResult({
+                error: `Failed to spawn "@${target.name}": ${error instanceof Error ? error.message : String(error)}`,
+                spawned,
+              }, true);
             }
-            const workerCwd = worktree?.path ?? callerCwd;
-            const post = this.appendBoardPost(
-              caller,
-              `@${target.name} ${target.brief}`,
-              { notifyTargets: false },
-            );
-
-            const handle = await workerOpener({
-              parentSessionId: this.parentSessionId,
-              parent,
-              name: target.name,
-              owner: caller,
-              brief: target.brief,
-              cwd: workerCwd,
-              workspace,
-              branch: worktree?.branch,
-              modelRef: params.model,
-              inheritedModel: modelResolved?.model ?? parent.inner.model,
-              inheritedThinkingLevel: modelResolved?.thinkingLevel,
-              readOnly,
-              toolCallId,
-              swarmTool: this.createSwarmTool(target.name),
-              boardTool: this.createBoardTool(target.name),
-            });
-
-            const worker: ManagedWorker = {
-              name: target.name,
-              owner: caller,
-              brief: target.brief,
-              workspace,
-              cwd: workerCwd,
-              worktreePath: worktree?.path,
-              worktreeBranch: worktree?.branch,
-              modelLabel: handle.modelLabel(),
-              sessionId: handle.sessionId,
-              state: "waiting",
-              turns: 0,
-              handle,
-              pendingPosts: [],
-              lastReadSeq: post.seq,
-              postedDuringTurn: false,
-              killRequested: false,
-            };
-            this.workers.set(target.name, worker);
-            getWorkerSessionOwners().set(handle.sessionId, this.parentSessionId);
-
-            const initialPrompt = [
-              this.title ? `Swarm: ${this.title}` : "Swarm assignment",
-              "",
-              `Your roster name: @${target.name}`,
-              `Assigned by: @${caller}`,
-              `Workspace: ${workerCwd}${worktree ? ` (isolated git worktree on branch "${worktree.branch}")` : " (shared checkout)"}`,
-              ...(forkContext ? ["", "Forked background context:", forkContext] : []),
-              "",
-              "Your assignment:",
-              target.brief,
-              "",
-              `Post updates on \`${SWARM_BOARD_TOOL_NAME}\` mentioning \`@${caller}\` when you have results or need coordination.`,
-            ].join("\n");
-
-            this.startWorkerTurn(worker, initialPrompt);
-            spawned.push({
-              name: target.name,
-              sessionId: handle.sessionId,
-              model: worker.modelLabel,
-              workspace,
-              cwd: workerCwd,
-              ...(worktree ? { branch: worktree.branch } : {}),
-              boardSeq: post.seq,
-            });
-          } catch (error) {
-            if (worktree) {
-              await worktreeRemover(callerCwd, worktree.path, true).catch(() => undefined);
-            }
-            return jsonToolResult({
-              error: `Failed to spawn "@${target.name}": ${error instanceof Error ? error.message : String(error)}`,
-              spawned,
-            }, true);
+          }
+        } finally {
+          for (const target of targets) {
+            if (this.pendingWorkers.get(target.name) === target) this.pendingWorkers.delete(target.name);
           }
         }
 
@@ -1346,8 +1381,6 @@ export class LocalSwarmSession {
     worker.killRequested = true;
     worker.pendingPosts = [];
     if (worker.sessionId) getWorkerSessionOwners().delete(worker.sessionId);
-    const parent = this.getParent();
-    const removeOriginCwd = parent?.cwd ?? dirname(worker.cwd);
     try {
       await worker.handle?.abort();
       await worker.runningPromise?.catch(() => undefined);
@@ -1361,7 +1394,7 @@ export class LocalSwarmSession {
     if (worker.worktreePath) {
       const worktreeRemover = this.dependencies.removeWorktree ?? removeWorktree;
       try {
-        await worktreeRemover(removeOriginCwd, worker.worktreePath, true);
+        await worktreeRemover(worker.worktreeOriginCwd, worker.worktreePath, true);
       } catch (error) {
         cleanupError = error instanceof Error ? error.message : String(error);
       }
