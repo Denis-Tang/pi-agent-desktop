@@ -91,6 +91,13 @@ import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./c
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createArtifactGuideExtension } from "./artifact-guide-extension";
 import { createGoalExtension, preferUserGoalExtension } from "./goal-extension";
+import {
+  createLocalSwarmController,
+  getSessionIdsWithActiveLocalSwarmWork,
+  hasActiveLocalSwarmWork,
+  isLiveLocalSwarmSession,
+} from "./local-swarm";
+import { createSwarmExtension, preferUserSwarmExtension } from "./swarm-extension";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
@@ -1054,9 +1061,9 @@ export class AgentSessionWrapper {
       console.error("[pi-web] could not settle the subagent turn:", error instanceof Error ? error.message : error);
     }
     if (this.suppressCompletionNotifications) return;
-    // A subagent of this session is still at work: each report starts a run here, and the run
+    // A subagent or local swarm worker of this session is still at work: each report starts a run here, and the run
     // after the last one is the end of the task (#1434).
-    if (this.hasShellWork || hasUnsettledSubagentRun(this.sessionId)) return;
+    if (this.hasShellWork || hasUnsettledSubagentRun(this.sessionId) || hasActiveLocalSwarmWork(this.sessionId)) return;
     this.autoTitleAfterRun();
     recordRecentRunOutcome(this.sessionId, this.lastFinishedRun);
     // A stopped run still reports its "aborted" outcome; listeners decide what to announce.
@@ -1146,9 +1153,9 @@ export class AgentSessionWrapper {
     return this.withSubagentsActive({ type: "prompt_done", ...(this.lastRunAborted ? { aborted: true } : {}) });
   }
 
-  /** The end of a run of this session's, marked when its subagents keep the task going: no chime yet. */
+  /** The end of a run of this session's, marked when its subagents or swarm workers keep the task going: no chime yet. */
   private withSubagentsActive(event: AgentEvent): AgentEvent {
-    return this.hasShellWork || hasUnsettledSubagentRun(this.sessionId) ? { ...event, subagentsActive: true } : event;
+    return this.hasShellWork || hasUnsettledSubagentRun(this.sessionId) || hasActiveLocalSwarmWork(this.sessionId) ? { ...event, subagentsActive: true } : event;
   }
 
   /** Parked prompts as queue rows: a plain one is a steer, as the TUI parks Enter during compaction. */
@@ -1602,7 +1609,7 @@ export class AgentSessionWrapper {
       this.idleDeadlineAt = null;
       // A subagent run that waits for a slot (or its MCP servers) holds this SDK session and will
       // prompt it: disposing it now would leave that run on a dead session that records nothing (#1590).
-      if (!this.forceShutdownOnIdle && (this.isRunning() || this.hasShellWork || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
+      if (!this.forceShutdownOnIdle && (this.isRunning() || this.hasShellWork || getLiveSubagentStatus(this.sessionId) !== undefined || isLiveLocalSwarmSession(this.sessionId) || hasActiveSessionLivenessProvider({
         sessionId: this.sessionId,
         sessionFile: this.sessionFile || undefined,
       }))) {
@@ -1689,7 +1696,7 @@ export class AgentSessionWrapper {
    * disk yet is never a candidate: shutting it down would lose it.
    */
   idleCapCandidate(now: number = Date.now()): IdleSessionCandidate | null {
-    if (!this.isAlive() || this.isRunning() || this.hasShellWork || this.forceShutdownOnIdle) return null;
+    if (!this.isAlive() || this.isRunning() || this.hasShellWork || this.forceShutdownOnIdle || isLiveLocalSwarmSession(this.sessionId)) return null;
     if (this.listeners.size > 0 || this.pendingUiRequests.size > 0 || this.activeCustomUis.size > 0) return null;
     if (this.composerQueue.snapshot().length > 0) return null;
     if (now - this.lastUsedAt < IDLE_SESSION_CAP_GRACE_MS) return null;
@@ -2487,6 +2494,7 @@ export class AgentSessionWrapper {
     if (!this._alive) return;
     this._alive = false;
     this.toolWaits?.cancel();
+    void LOCAL_SWARM_CONTROLLER.stopSwarm(this.sessionId).catch(() => undefined);
     this.composerQueue.dispose();
     this.closingAt ??= Date.now();
     this.disposeMcpHost();
@@ -3468,6 +3476,21 @@ const SUBAGENT_CONTROLLER = createSubagentController({
   isBuiltInSubagentsEnabled,
 });
 
+const LOCAL_SWARM_CONTROLLER = createLocalSwarmController({
+  getSession: (sessionId) => {
+    const session = getRpcSession(sessionId);
+    return session?.isCloudSession?.() ? undefined : session;
+  },
+  registerSession: (inner, options) => {
+    const wrapper = new AgentSessionWrapper(inner, {
+      suppressCompletionNotifications: options?.suppressCompletionNotifications ?? true,
+    });
+    registerRpcWrapper(wrapper);
+    return wrapper;
+  },
+  invalidateSessionList: invalidateSessionListCache,
+});
+
 export function getSubagentRun(sessionId: string) {
   return SUBAGENT_CONTROLLER.get(sessionId);
 }
@@ -3908,7 +3931,10 @@ export function notifyRunningChange(): void {
 }
 
 export function getBackgroundWorkSessionIds(): string[] {
-  const ids = new Set(getSessionIdsWithUnsettledSubagentRuns());
+  const ids = new Set([
+    ...getSessionIdsWithUnsettledSubagentRuns(),
+    ...getSessionIdsWithActiveLocalSwarmWork(),
+  ]);
   for (const session of getRegistry().values()) {
     if (session.hasShellWork) ids.add(session.sessionId);
   }
@@ -4355,8 +4381,11 @@ async function startUnlockedRpcSession(
               createArtifactGuideExtension(),
               ...(legacyChat || sideChatTools ? [] : [
                 createGoalExtension({
-                  hasPendingHelpers: (ctx) => toolWaits.active || hasUnsettledSubagentRun(ctx.sessionManager.getSessionId()),
+                  hasPendingHelpers: (ctx) => toolWaits.active
+                    || hasUnsettledSubagentRun(ctx.sessionManager.getSessionId())
+                    || hasActiveLocalSwarmWork(ctx.sessionManager.getSessionId()),
                 }),
+                createSwarmExtension({ controller: LOCAL_SWARM_CONTROLLER }),
               ]),
               ...(legacyChat ? [] : [
                 createProjectCommandBashExtension({ cwd: sessionCwd, settings: settingsManager, background: toolWaits.shell }),
@@ -4380,7 +4409,7 @@ async function startUnlockedRpcSession(
             ],
             extensionsOverride: (base: LoadExtensionsResult) => legacyChat
               ? withoutAgentDelegation(base, CHAT_DELEGATION_TOOL_NAMES)
-              : preferUserPowerShellExtension(preferUserBashExtension(preferUserGoalExtension(preferPiWebSubagentExtension(base)))),
+              : preferUserPowerShellExtension(preferUserBashExtension(preferUserGoalExtension(preferUserSwarmExtension(preferPiWebSubagentExtension(base))))),
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
