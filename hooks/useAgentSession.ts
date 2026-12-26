@@ -72,6 +72,7 @@ import { compactNoopMessage, useCompactNotice } from "@/hooks/useCompactNotice";
 import { useScopeWarningDismissal } from "@/hooks/useScopeWarningDismissal";
 import { useSessionAutomation, useSessionAutomationActions } from "@/hooks/useSessionAutomation";
 import { useForkAgentEvents, type PendingBash, type SummarizationRetry } from "@/hooks/useForkAgentEvents";
+import { normalizeActiveBackgroundShells, type ActiveBackgroundShell } from "@/lib/shell-completion";
 import {
   INITIAL_STREAMING_STATE,
   streamReducer,
@@ -132,6 +133,7 @@ type AgentStateResponse = {
   isBashRunning?: boolean;
   isCompacting?: boolean;
   subagentsActive?: boolean;
+  backgroundShells?: ActiveBackgroundShell[];
   /** In-memory partial assistant message, present while a run is streaming. */
   streamingMessage?: AgentMessage;
   extensionStatuses?: ExtensionStatusItem[];
@@ -431,6 +433,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [agentRunning, setAgentRunning] = useState(false);
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<PendingBash | null>(null);
+  const [backgroundShells, setBackgroundShells] = useState<ActiveBackgroundShell[]>([]);
   const { automation, setAutomation, syncAutomation } = useSessionAutomation();
   // Retry backoff for compaction/branch-summary regeneration (SDK 0.86
   // `summarization_retry_*`): shown next to the compact indicator so a
@@ -701,6 +704,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setAgentRunning(false);
     setBashRunning(false);
     setPendingBash(null);
+    setBackgroundShells([]);
     setIsCompacting(false);
     setCompactError(null);
     setCompactNotice(null);
@@ -743,6 +747,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     setRoutedModel(state?.routedModel ?? null);
     setCacheWarming(state?.cacheWarming ?? null);
+    setBackgroundShells(normalizeActiveBackgroundShells(state?.backgroundShells));
     syncAutomation(state);
   }, [syncAutomation]);
 
@@ -1602,8 +1607,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           return;
         }
 
-        // A compaction or a `!` command: keep the stream and look again.
-        if (activity.busy) {
+        // A compaction, a `!` command, or background shell work: keep the stream and look again.
+        if (activity.busy || (state?.backgroundShells?.length ?? 0) > 0) {
           if (activity.compacting) setIsCompacting(true);
           eventStreamGraceTimerRef.current = setTimeout(() => void checkServerIdle(), PROMPT_SETTLE_POLL_MS);
           return;
@@ -1843,7 +1848,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   });
 
   const { handleForkAgentEvent } = useForkAgentEvents({
-    sessionIdRef, agentRunningRef, bashRunningRef, setPendingBash, setSummarizationRetry, loadSession, onSessionForked,
+    sessionIdRef, agentRunningRef, bashRunningRef, setPendingBash, setBackgroundShells, setSummarizationRetry, loadSession, onSessionForked,
   });
 
   const handleAgentEvent = useCallback((event: AgentEvent) => {
@@ -2385,6 +2390,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Stop takes pi's queued messages back for the composer, as Esc does in pi's TUI, with
       // the prompts parked behind a compaction. The fork's own outbox only pauses (it keeps its rows).
       const recalled = await sendAgentCommand<{ steering?: string[]; followUp?: string[] } | null>(sid, { type: "abort" });
+      setBackgroundShells([]);
       if (recalled) {
         // The server's queue_update only reaches us while SSE is connected; clear locally too.
         setQueuedMessages((previous) => ({ ...previous, steering: [], followUp: [] }));
@@ -3509,7 +3515,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleToolPresetChange, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages, loadContext,
     scrollToBottom, scrollUserMsgToTop, scrollToMessage, resumeLiveFollow,
     dispatch, setAgentRunning, setForkingEntryId,
-    bashRunning, pendingBash, summarizationRetry, automation, handleSetAutomation,
+    bashRunning, pendingBash, backgroundShells, summarizationRetry, automation, handleSetAutomation,
     // Subscriptions
     handleAgentEventRef,
   };

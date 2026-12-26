@@ -6,6 +6,7 @@
 // forwards every event, so a new one is ignored unless a case exists somewhere.
 
 import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { normalizeActiveBackgroundShells, type ActiveBackgroundShell } from "@/lib/shell-completion";
 
 // Live `!command` output is buffered client-side for the pending bubble; keep
 // only the tail so a chatty command cannot grow the state unbounded.
@@ -27,13 +28,14 @@ interface UseForkAgentEventsOptions {
   agentRunningRef: MutableRefObject<boolean>;
   bashRunningRef: MutableRefObject<boolean>;
   setPendingBash: Dispatch<SetStateAction<PendingBash | null>>;
+  setBackgroundShells?: Dispatch<SetStateAction<ActiveBackgroundShell[]>>;
   setSummarizationRetry: Dispatch<SetStateAction<SummarizationRetry | null>>;
   loadSession: (sid: string) => unknown;
   onSessionForked?: (newSessionId: string) => void;
 }
 
 export function useForkAgentEvents({
-  sessionIdRef, agentRunningRef, bashRunningRef, setPendingBash, setSummarizationRetry, loadSession, onSessionForked,
+  sessionIdRef, agentRunningRef, bashRunningRef, setPendingBash, setBackgroundShells, setSummarizationRetry, loadSession, onSessionForked,
 }: UseForkAgentEventsOptions) {
   const externalAppendRefreshAtRef = useRef(0);
 
@@ -61,6 +63,9 @@ export function useForkAgentEvents({
           : prev);
         break;
       }
+      case "background_shell_update":
+        setBackgroundShells?.(normalizeActiveBackgroundShells(event.tasks));
+        break;
       case "session_info_changed":
         // Renames from other windows/extensions arrive here; the server bumps
         // sessionListVersion on this event, so the sidebar refreshes itself.
@@ -84,7 +89,7 @@ export function useForkAgentEvents({
         }
         break;
     }
-  }, [agentRunningRef, bashRunningRef, loadSession, onSessionForked, sessionIdRef, setPendingBash, setSummarizationRetry]);
+  }, [agentRunningRef, bashRunningRef, loadSession, onSessionForked, sessionIdRef, setBackgroundShells, setPendingBash, setSummarizationRetry]);
 
   return { handleForkAgentEvent };
 }
