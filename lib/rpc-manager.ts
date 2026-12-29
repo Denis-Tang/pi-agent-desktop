@@ -81,7 +81,8 @@ import {
   sideToolNames,
 } from "./side-session";
 import { SIDE_SESSION_NAME, sideChatNameFrom } from "./session-family";
-import { createSubagentController, getLiveSubagentStatus, getSessionIdsWithUnsettledSubagentRuns, hasUnsettledSubagentRun, isSubagentTurnLimited } from "./subagent-runtime";
+import { finishActivity, recentActivity, type Activity, type ActivityDetail } from "./background-activity";
+import { activeAgentActivities, createSubagentController, getLiveSubagentStatus, getSessionIdsWithUnsettledSubagentRuns, hasUnsettledSubagentRun, isSubagentTurnLimited } from "./subagent-runtime";
 import type { ActiveBackgroundShell } from "./shell-completion";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { generateSessionTitle } from "./session-title";
@@ -591,6 +592,32 @@ export class AgentSessionWrapper {
   private readonly toolWaits?: SessionToolWaits;
   get hasShellWork(): boolean { return this.toolWaits?.active === true; }
   get backgroundShells(): ActiveBackgroundShell[] { return this.toolWaits?.activeBackgroundShells ?? []; }
+  private sessionActivity?: Activity;
+
+  getActivity(): Activity | undefined {
+    if (this.suppressCompletionNotifications) return;
+    if (!this.isRunning()) {
+      // Manual compactions and ! commands have no agent_settled callback.
+      if (!this.agentRunNeedsCompletion) this.sessionActivity = undefined;
+      return;
+    }
+    return this.sessionActivity ??= {
+      id: randomUUID(), owner: this.sessionId,
+      kind: "session", startedAt: this.runStartedAt ?? Date.now(), status: "running",
+    };
+  }
+
+  canStopActivity(): boolean {
+    // A normal session Stop recalls queued prompts into its own editor. A
+    // different window cannot restore them, so leave that Stop to the owner.
+    return !this.backgroundShells.length && !this.inner.isBashRunning && !this.inner.isCompacting
+      && !this.parkedDuringCompaction.length && !this.inner.pendingMessageCount
+      && !this.inner.agent?.hasQueuedMessages?.() && !this.composerQueue.snapshot().length;
+  }
+
+  shellOutput(id: string) { return this.toolWaits?.shell.output(id); }
+  stopShell(id: string) { return this.toolWaits?.shell.stop(id) ?? false; }
+
   private lastCommandType: string | null = null;
   private lastCommandAt: number | null = null;
 
@@ -612,6 +639,10 @@ export class AgentSessionWrapper {
         return true;
       },
       beforeDelivery: () => this.refreshBackgroundContext(),
+      onFinished: (task, result) => {
+        finishActivity(shellActivity(this.sessionId, task), !result ? 'aborted' : result.status === 'completed' ? 'done' : 'failed',
+          { command: task.command, output: result?.error ?? result?.output, exitCode: result?.exitCode });
+      },
       onActiveChange: () => {
         if (!this.isAlive() || this.startedAt === null) return;
         this.emit({ type: "background_shell_update", tasks: this.backgroundShells });
@@ -1049,7 +1080,18 @@ export class AgentSessionWrapper {
 
   private notifyAgentRunCompleteIfIdle(): void {
     this.toolWaits?.scheduleDelivery();
-    if (!this.isRunning()) this.runStartedAt = null;
+    if (!this.isRunning()) {
+      this.runStartedAt = null;
+      if (this.sessionActivity) {
+        const item = this.sessionActivity;
+        this.sessionActivity = undefined;
+        if (this.agentRunNeedsCompletion && !this.composerQueue.snapshot().length) {
+          const outcome = this.lastRunOutcome;
+          finishActivity(item, outcome.status, { output: outcome.status === "failed" ? outcome.error : undefined });
+          notifyRunningChange();
+        }
+      }
+    }
     if (!this.agentRunNeedsCompletion || this.isRunning() || this.composerQueue.snapshot().length) return;
     this.agentRunNeedsCompletion = false;
     this.runStartedAt = null;
@@ -3473,6 +3515,7 @@ const SUBAGENT_CONTROLLER = createSubagentController({
   },
   resolveSessionPath,
   invalidateSessionList: invalidateSessionListCache,
+  onActivityChange: notifyRunningChange,
   isBuiltInSubagentsEnabled,
 });
 
@@ -3921,6 +3964,7 @@ export function notifyRunningChange(): void {
   // So must marks, pins and names saved in another window.
   const snapshot = JSON.stringify({
     ids: [...ids].sort(), background: getBackgroundWorkSessionIds().sort(),
+    activity: getBackgroundActivity().map(item => [item.id, item.status]),
     version: getSessionListVersion(), ui: getSessionUiStateRevision(),
   });
   if (snapshot === lastRunningSnapshot) return;
@@ -3928,6 +3972,58 @@ export function notifyRunningChange(): void {
   for (const listener of listeners) {
     try { listener(ids); } catch { /* ignore listener errors */ }
   }
+}
+
+function shellActivity(owner: string, task: ActiveBackgroundShell): Activity {
+  // An executable name is useful in the list; arguments belong in the opt-in detail view.
+  const program = /^\s*((?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|test|dev|lint|start|check)|[\w.-]{1,48})(?:\s|$)/.exec(task.command)?.[1];
+  return { kind: 'shell', id: task.taskId, owner, startedAt: task.startedAt, label: program || task.shell, status: 'running' };
+}
+
+function liveActivities(): Activity[] {
+  const items = activeAgentActivities();
+  for (const session of getRegistry().values()) {
+    const run = session.getActivity?.();
+    if (run) items.push(run);
+    for (const task of session.backgroundShells ?? []) items.push(shellActivity(session.sessionId, task));
+  }
+  return items;
+}
+
+export function getBackgroundActivity(): Activity[] {
+  return [...liveActivities(), ...Array.from(recentActivity().values(), entry => entry.item).reverse()];
+}
+
+export function activityDetail(id: string): ActivityDetail | undefined {
+  const finished = recentActivity().get(id);
+  if (finished) return finished.detail;
+  const item = liveActivities().find(entry => entry.id === id);
+  if (!item) return;
+  const session = getLiveRpcSession(item.child ?? item.owner);
+  if (item.kind === 'shell') {
+    const task = session?.backgroundShells.find(task => task.taskId === id);
+    return task && { command: task.command.slice(0, 4096), output: session?.shellOutput(id) };
+  }
+  const snapshot = session?.getTaskSnapshot();
+  return { step: snapshot?.activity, waiting: Boolean(snapshot?.waiting.length),
+    canStop: item.kind === "agent" || Boolean(session?.canStopActivity()) };
+}
+
+// Resolve only a still-live run, never a replacement in the same session. Do not
+// create wrappers or use session-wide Stop to cancel an individual shell.
+export async function stopActivity(id: string): Promise<boolean> {
+  const item = liveActivities().find(entry => entry.id === id);
+  if (!item) return false;
+  if (item.kind === 'agent' && item.child) {
+    await abortSubagent(item.child);
+    return true;
+  }
+  const session = getLiveRpcSession(item.owner);
+  if (!session) return false;
+  if (item.kind === 'shell') return session.stopShell(id);
+  if (!session.canStopActivity() || session.getActivity()?.id !== id) return false;
+  await session.send({ type: 'abort' });
+  return true;
 }
 
 export function getBackgroundWorkSessionIds(): string[] {

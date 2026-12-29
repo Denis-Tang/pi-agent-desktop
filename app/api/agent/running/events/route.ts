@@ -2,6 +2,7 @@ import {
   getCompletionNotificationSuppressedRpcSessionIds,
   getRunningRpcSessionIds,
   getBackgroundWorkSessionIds,
+  getBackgroundActivity,
   subscribeRunningSessions,
 } from "@/lib/rpc-manager";
 import { getScheduler, subscribeScheduledTaskEvents } from "@/lib/scheduled-tasks";
@@ -57,6 +58,7 @@ export async function GET(req: Request) {
       const frame = (ids: string[]) => ({
         type: "running",
         runningSessionIds: ids,
+        activity: getBackgroundActivity(),
         // Separate from running: reports can start a later turn, but the session can accept input now.
         subagentsActiveSessionIds: getBackgroundWorkSessionIds(),
         completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),

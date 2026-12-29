@@ -80,6 +80,7 @@ export interface AttachedImage {
 }
 
 interface Props {
+  activity?: React.ReactNode;
   /** Explicit user draft clearing also leaves history-edit mode; never called on send. */
   onClearDraft?: () => void;
   onSend: (message: string, images?: AttachedImage[]) => void;
@@ -843,6 +844,7 @@ export function ModelScopeWarningBanner({
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
+  activity,
   onClearDraft, onSend, onAttachFiles, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, workspaceUnavailable, onRecheckWorkspace, modelScopeWarnings, onDismissModelScopeWarnings, onOpenModelsConfig, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, compactNotice, compactResult, summarizationRetry, toolPreset, onToolPresetChange,
@@ -3339,6 +3341,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             position: "relative",
             marginLeft: isNarrow ? 0 : "auto",
           }}>
+            {activity}
             {isNarrow && (
               <button
                 type="button"

@@ -171,6 +171,7 @@ export interface ResumeSubagentRequest {
 }
 
 export interface SubagentExecution {
+  detach?(): void;
   run: SubagentRunInfo;
   completion: Promise<SubagentRunInfo>;
 }
@@ -428,6 +429,7 @@ export function createSubagentExtension(
             // including the report in a wait status and scheduling another copy of it.
             if (outcome.reason !== "completed" && !TERMINAL_SUBAGENT_STATUSES.has(run.status)) {
               detachedWait = true;
+              execution.detach?.();
               return {
                 content: [{ type: "text", text: `${waitEndedText(outcome.reason, run, run.sessionId, timeoutMs)} Its completion report will arrive automatically.` }],
                 details: subagentToolDetails(run),
