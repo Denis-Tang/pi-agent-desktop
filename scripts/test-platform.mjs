@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { accessSync } from "node:fs";
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -38,12 +38,13 @@ export async function assertOwnerOnlyMode(path, expected = 0o600) {
 
 export async function fixtureDir(prefix) {
   const temp = resolve(tmpdir());
-  const relativeToHome = relative(resolve(homedir()), temp);
-  const inProfile = !relativeToHome.startsWith("..") && !isAbsolute(relativeToHome);
-  // Ancestor-scanning trust tests must not inherit the developer's ~/.agents/skills.
-  const base = inProfile ? resolve("test-results", "fixtures") : temp;
-  await mkdir(base, { recursive: true });
-  return mkdtemp(join(base, prefix));
+  // Trust tests scan all ancestors. Neither the profile nor this checkout's
+  // test-results/ is neutral: both can have .agents/skills above the fixture.
+  const needsSibling = [homedir(), process.cwd()].some((root) => {
+    const path = relative(root, temp);
+    return !path.startsWith("..") && !isAbsolute(path);
+  });
+  return mkdtemp(join(needsSibling ? resolve("..") : temp, prefix));
 }
 
 const shellQuote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
