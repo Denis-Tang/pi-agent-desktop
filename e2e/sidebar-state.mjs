@@ -1,9 +1,9 @@
 // The sidebar's unread marks, search, project names and quick filters against a real server:
 // what is read in one window stays read in every other one, whatever that one had cached.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,17 +18,23 @@ assert.ok(mode === "dev" || mode === "start", "E2E_SERVER_MODE must be dev or st
 assert.ok(mode !== "dev" || !existsSync(join(root, ".next/dev/lock")), "Use a checkout without an active dev server");
 const artifacts = join(root, "test-results/sidebar-state");
 mkdirSync(artifacts, { recursive: true });
-const agentDir = mkdtempSync(join(tmpdir(), "pi-web-sidebar-state-"));
+const agentDir = realpathSync(mkdtempSync(join(tmpdir(), "pi-web-sidebar-state-")));
 const sessionDir = join(agentDir, "sessions", "e2e");
 mkdirSync(sessionDir, { recursive: true });
 const project = join(agentDir, "alpha");
 mkdirSync(project);
+const store = join(project, ".tasks.git");
+const checkout = join(project, ".worktrees", "second");
+const git = (...args) => execFileSync("git", args, { windowsHide: true, stdio: "pipe" });
+git("init", "--bare", store);
+git("-C", store, "worktree", "add", "--orphan", "-b", "task/second", checkout);
+git("-C", checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "--no-gpg-sign", "-m", "initial");
 const OPEN = "1a2b3c4d-0000-4000-8000-000000000001";
 const OTHER = "5e6f7a8b-0000-4000-8000-000000000012";
 for (const [id, text] of [[OPEN, "Open question"], [OTHER, "Second question"]]) {
   const timestamp = new Date().toISOString();
   writeFileSync(join(sessionDir, `2026-08-23T00-00-00-000Z_${id}.jsonl`), [
-    { type: "session", version: 3, id, timestamp, cwd: project },
+    { type: "session", version: 3, id, timestamp, cwd: id === OTHER ? checkout : project },
     { type: "message", id: "u1", parentId: null, timestamp, message: { role: "user", content: text } },
     { type: "message", id: "a1", parentId: "u1", timestamp, message: { role: "assistant", content: [{ type: "text", text: `Answer ${id}` }] } },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
@@ -99,6 +105,18 @@ try {
 
   // --- Unread: moved to the server once, then the server decides ---
   await open();
+  const groups = page.locator(".sidebar-project-tree-group");
+  assert.equal(await groups.count(), 1);
+  assert.equal(await groups.locator(".sidebar-project-tree-name").innerText(), "alpha");
+  await row(OTHER).hover();
+  const hint = await row(OTHER).getAttribute("title");
+  assert.ok(hint.includes(checkout) && hint.includes("task/second"), hint);
+  const { info } = await (await fetch(`${base}/api/sessions/${OTHER}`)).json();
+  assert.equal(info.cwd, checkout);
+  assert.equal(info.projectRoot, project);
+  const tree = await (await fetch(`${base}/api/worktrees?cwd=${encodeURIComponent(checkout)}`)).json();
+  assert.equal(tree.currentWorktreePath, checkout);
+  assert.equal(tree.projectRoot, project);
   await until(() => isUnread(OTHER), "an old version's unread mark must move to the server");
   await until(async () => (await row(OTHER).getAttribute("class")).includes("is-unread"), "the row must show it");
   await setUnread(OTHER, false);
