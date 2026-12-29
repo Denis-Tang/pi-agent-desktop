@@ -25,7 +25,10 @@
 # misc
 .DS_Store
 *.pem
-/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/verify-pi-agent/
 /skills-lock.json
 
 # debug
