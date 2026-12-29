@@ -1,6 +1,6 @@
 import { execFile } from "child_process";
 import { existsSync, mkdirSync, readFileSync, realpath, realpathSync } from "fs";
-import { access } from "fs/promises";
+import { access, readdir } from "fs/promises";
 import { basename, dirname, join, resolve } from "path";
 import { promisify } from "util";
 import { allowFileRoot } from "./allowed-roots";
@@ -114,6 +114,29 @@ function repoRootFromCommonDir(commonDir: string): string {
   return commonDir;
 }
 
+const HIDDEN_STORE_NAME = /^\..+\.git$/;
+
+// A dedicated worktree container has no checkout of its own. Never pick a
+// store in an ordinary checkout, follow a linked store, or guess between repos.
+async function hiddenWorktreeStore(entry: string): Promise<string | null> {
+  if (!await pathExists(join(entry, ".worktrees"))) return null;
+  const children = await readdir(entry, { withFileTypes: true }).catch(() => []);
+  if (!children.some(child => child.isDirectory() && child.name === ".worktrees") ||
+      children.some(child => child.name.toLowerCase() === ".git")) return null;
+  const stores = children.filter(child => child.isDirectory() && HIDDEN_STORE_NAME.test(child.name));
+  if (stores.length !== 1) return null;
+  const store = join(entry, stores[0].name);
+  return await pathExists(join(store, "worktrees")) && await pathExists(join(store, "HEAD")) ? store : null;
+}
+
+async function worktreeProjectRoot(commonDir: string): Promise<string> {
+  const root = repoRootFromCommonDir(commonDir);
+  if (root !== commonDir || !HIDDEN_STORE_NAME.test(basename(root))) return root;
+  const entry = dirname(root);
+  const store = await hiddenWorktreeStore(entry);
+  return store && samePath(store, root) ? entry : root;
+}
+
 const projectFallback = (cwd: string): ProjectInfo => ({
   projectRoot: cwd, branch: null, isWorktree: false, isTopLevel: false,
 });
@@ -147,8 +170,10 @@ function checkInferredRepo(repoRoot: string): Promise<string | null> {
 
 async function inferRemovedWorktreeAsync(cwd: string): Promise<ProjectInfo | null> {
   const repoRoot = removedWorktreeRepo(cwd);
-  const projectRoot = repoRoot && await checkInferredRepo(repoRoot);
-  return projectRoot ? { projectRoot, branch: basename(cwd), isWorktree: true, isTopLevel: true } : null;
+  const root = repoRoot && await checkInferredRepo(repoRoot);
+  if (!root) return null;
+  const projectRoot = HIDDEN_STORE_NAME.test(basename(root)) ? await worktreeProjectRoot(root) : root;
+  return { projectRoot, branch: basename(cwd), isWorktree: true, isTopLevel: true };
 }
 
 function removedWorktreeRepo(cwd: string): string | null {
@@ -260,7 +285,7 @@ async function resolveProjectUncached(cwd: string): Promise<ProjectInfo> {
     // worktree switcher.
     const isTopLevel = samePath(toplevel, realCwd);
     const isWorktreeTopLevel = !samePath(gitDir, commonDir) && isTopLevel;
-    const topLevelProjectRoot = isWorktreeTopLevel ? repoRootFromCommonDir(commonDir) : toplevel;
+    const topLevelProjectRoot = isWorktreeTopLevel ? await worktreeProjectRoot(commonDir) : toplevel;
     info = {
       projectRoot: isTopLevel ? await realPathOrSelfAsync(topLevelProjectRoot) : cwd,
       branch: ref && ref !== "HEAD" ? ref : null,
@@ -272,6 +297,8 @@ async function resolveProjectUncached(cwd: string): Promise<ProjectInfo> {
     // cache; whatever git itself answered is this folder's identity for now.
     if (isTransientGitError(error)) throw error;
     info = projectFallback(cwd);
+    // A session may have been opened directly in the bare store by an older menu.
+    if (HIDDEN_STORE_NAME.test(basename(cwd))) info.projectRoot = await worktreeProjectRoot(cwd);
   }
 
   return info;
@@ -286,22 +313,29 @@ async function resolveProjectUncached(cwd: string): Promise<ProjectInfo> {
 // ============================================================================
 
 /** Main repo root (parent of the shared .git dir, or a bare clone), or throws for non-git dirs */
-async function getRepoRoot(cwd: string): Promise<string> {
+async function getRepoRoot(cwd: string, requireCheckout = false): Promise<string> {
+  const store = await hiddenWorktreeStore(cwd);
+  if (store) {
+    // Never let checkout walk up from the entry into an unrelated outer repo.
+    if (requireCheckout) throw new Error("Select a worktree before switching branches");
+    return store;
+  }
   const commonDir = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   return realPathOrSelf(repoRootFromCommonDir(toNativePath(commonDir)));
 }
 
 /** Every worktree git has registered, `missing` when it is prunable or its folder is gone. */
-async function listRegisteredWorktrees(cwd: string): Promise<{ path: string; branch: string | null; missing: boolean }[]> {
+async function listRegisteredWorktrees(cwd: string) {
   const out = await git(cwd, ["worktree", "list", "--porcelain"]);
-  const worktrees: { path: string; branch: string | null; missing: boolean }[] = [];
-  let current: { path: string; branch?: string; prunable?: boolean } | null = null;
+  const worktrees: { path: string; branch: string | null; missing: boolean; bare: boolean }[] = [];
+  let current: { path: string; branch?: string; prunable?: boolean; bare?: boolean } | null = null;
 
   const flush = () => {
     if (current?.path) {
       worktrees.push({
         path: current.path,
         branch: current.branch ?? null,
+        bare: current.bare === true,
         missing: current.prunable === true || !existsSync(current.path),
       });
     }
@@ -312,6 +346,8 @@ async function listRegisteredWorktrees(cwd: string): Promise<{ path: string; bra
     if (line.startsWith("worktree ")) {
       flush();
       current = { path: toNativePath(line.slice("worktree ".length).trim()) };
+    } else if (line === "bare" && current) {
+      current.bare = true;
     } else if (line.startsWith("branch ") && current) {
       current.branch = line.slice("branch ".length).trim().replace(/^refs\/heads\//, "");
     } else if (line.startsWith("prunable") && current) {
@@ -328,9 +364,10 @@ export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
   // Prunable worktrees point at missing/broken gitdirs and cannot be browsed
   // or selected usefully. Also skip vanished paths even if git has not marked
   // them prunable yet.
-  return (await listRegisteredWorktrees(cwd))
-    .filter((worktree) => !worktree.missing)
-    .map(({ path, branch }, index) => ({ path, branch, isMain: index === 0 }));
+  const registered = await listRegisteredWorktrees(await hiddenWorktreeStore(cwd) ?? cwd);
+  // A bare store isn't a checkout. Its first linked tree isn't a main checkout either.
+  return registered.flatMap(({ path, branch, missing, bare }, index) =>
+    missing || bare ? [] : [{ path, branch, isMain: index === 0 }]);
 }
 
 function findWorktreeByPath(worktrees: readonly WorktreeInfo[], candidate: string): WorktreeInfo | undefined {
@@ -451,7 +488,7 @@ export async function switchBranch(cwd: string, branch: string): Promise<{ branc
   }
 
   try {
-    const repoRoot = await getRepoRoot(cwd);
+    const repoRoot = await getRepoRoot(cwd, true);
     let branchExists = false;
     try {
       await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${trimmed}`]);
@@ -571,7 +608,7 @@ export async function removeWorktree(cwd: string, worktreePath: string, force = 
   if (target.isMain) throw new Error("Cannot remove the main worktree");
 
   try {
-    await git(cwd, ["worktree", "remove", ...(force ? ["--force"] : []), target.path]);
+    await git(await hiddenWorktreeStore(cwd) ?? cwd, ["worktree", "remove", ...(force ? ["--force"] : []), target.path]);
   } catch (error) {
     throw new Error(extractGitError(error));
   }

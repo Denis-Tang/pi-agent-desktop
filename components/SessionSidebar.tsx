@@ -3785,6 +3785,7 @@ function SessionItem({
 
   const rowTooltip = [
     subtitle ? `${title} · ${subtitle}` : title,
+    session.projectRoot && session.projectRoot !== session.cwd ? session.cwd : null,
     isFork ? (forkSourceTitle ? t("sidebar.forkedFrom", { title: forkSourceTitle }) : t("sidebar.forkRow")) : null,
     !session.transient
       ? [
@@ -3800,6 +3801,7 @@ function SessionItem({
     <div
       ref={rowRef}
       data-session-id={session.id}
+      title={rowTooltip}
       className={`session-item${isSelected ? " is-selected" : ""}${isLocated ? " is-located" : ""}${finished ? " is-finished" : ""}${isRunning ? " is-running" : ""}${isUnread ? " is-unread" : ""}`}
       data-sidebar-tree-row
       tabIndex={0}
