@@ -13,7 +13,9 @@ const MAX_OUTPUT_BYTES = 4_096;
 type ExecOptions = Parameters<BashOperations["exec"]>[2];
 type ExecResult = Awaited<ReturnType<BashOperations["exec"]>>;
 type Outcome = { result: ExecResult } | { error: unknown };
+export type ShellFinished = (task: ActiveBackgroundShell, result?: ShellCompletionItem) => void;
 type BackgroundShellOptions = {
+  onFinished?: ShellFinished;
   getYieldSignal: () => AbortSignal;
   notify: (message: string, item: ShellCompletionItem) => Promise<void>;
   onActiveChange?: () => void;
@@ -25,7 +27,7 @@ export class BackgroundShellYield extends Error {}
 
 export class BackgroundShell {
   readonly #tasks = new Set<AbortController>();
-  readonly #detached = new Map<string, ActiveBackgroundShell>();
+  readonly #detached = new Map<string, { task: ActiveBackgroundShell; controller: AbortController; output: () => string }>();
   readonly #options: BackgroundShellOptions;
 
   constructor(options: BackgroundShellOptions) {
@@ -37,11 +39,23 @@ export class BackgroundShell {
   }
 
   get detached(): ActiveBackgroundShell[] {
-    return [...this.#detached.values()];
+    return [...this.#detached.values()].map(entry => entry.task);
+  }
+
+  output(id: string) {
+    return this.#detached.get(id)?.output();
+  }
+
+  stop(id: string): boolean {
+    const entry = this.#detached.get(id);
+    if (!entry || entry.controller.signal.aborted) return false;
+    entry.controller.abort();
+    return true;
   }
 
   cancelAll(): void {
     const hadDetached = this.#detached.size > 0;
+    for (const { task } of this.#detached.values()) this.#options.onFinished?.(task);
     this.#detached.clear();
     for (const task of this.#tasks) task.abort();
     if (hadDetached) this.#options.onActiveChange?.();
@@ -85,7 +99,9 @@ export class BackgroundShell {
       taskId = `shell-${randomUUID()}`;
       cleanupForeground();
       forwardData = undefined;
-      this.#detached.set(taskId, { taskId, shell, command, startedAt });
+      this.#detached.set(taskId, {
+        task: { taskId, shell, command, startedAt }, controller, output: () => tail.toString('utf8'),
+      });
       this.#options.onActiveChange?.();
       foreground.reject(new BackgroundShellYield(
         `Background shell task ${taskId} (${shell}) is still running. Its result will be reported automatically. `
@@ -120,15 +136,17 @@ export class BackgroundShell {
 
       cleanupForeground();
       forwardData = undefined;
+      const item = taskId && !controller.signal.aborted
+        ? buildCompletionItem(taskId, shell, command, startedAt, outcome, timeout, tail, truncated) : undefined;
       if (taskId && this.#detached.delete(taskId)) {
+        this.#options.onFinished?.({ taskId, shell, command, startedAt }, item);
         this.#options.onActiveChange?.();
       }
       try {
         if (!taskId) {
           if ("result" in outcome) foreground.resolve(outcome.result);
           else foreground.reject(outcome.error);
-        } else if (!controller.signal.aborted) {
-          const item = buildCompletionItem(taskId, shell, command, startedAt, outcome, timeout, tail, truncated);
+        } else if (item && !controller.signal.aborted) {
           const message = formatShellCompletionMessage(item);
           await this.#options.notify(message, item);
         }

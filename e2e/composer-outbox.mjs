@@ -45,6 +45,24 @@ function makeSession() {
 const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, 'http://fixture').pathname;
+    if (path === '/api/agent/running/events') {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      const activity = [
+        ['shell', 'current', 'npm'], ['agent', 'current', '复查空白页修复'], ['session', 'other'],
+        ['session', 'photos'], ['shell', 'current', 'node'], ['session', 'current'],
+      ].map(([kind, owner, label], i) => ({ id: String(i), kind, owner, label, startedAt: Date.now() - 90000, status: 'running' }));
+      const publish = () => response.write(`data: ${JSON.stringify({type: 'running', activity})}\n\n`);
+      current.finishActivity = id => { Object.assign(activity[id], { status: 'aborted', finishedAt: Date.now() }); publish(); };
+      publish(); return;
+    }
+    if (path === '/api/agent/tasks') {
+      if (request.method === 'POST') {
+        let body = ''; for await (const chunk of request) body += chunk;
+        const { action, id } = JSON.parse(body);
+        assert.equal(action, 'stop'); assert.equal(id, '0'); current.finishActivity(id);
+      }
+      response.end(JSON.stringify({ command: 'npm test', output: '42 / 56' })); return;
+    }
     if (path === '/events') {
       response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
       response.write('data: {}\n\n'); const owner = current; owner.clients.add(response); request.on('close', () => owner.clients.delete(response)); return;
@@ -85,6 +103,45 @@ try {
     await page.goto(base); await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
     const editor = page.locator('textarea'), main = page.locator('.composer-send-button');
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const activityButton = page.locator('.activity-trigger'), popup = page.locator('.activity-panel');
+    await activityButton.waitFor();
+    const position = await page.addStyleTag({ content: 'main { padding-top: 460px !important }' });
+    const rect = await activityButton.boundingBox();
+    assert.ok(rect.y >= 0 && rect.y + rect.height <= 760);
+    assert.ok(rect.x >= 0 && rect.x + rect.width <= width);
+    for (let i = 0; i < 5; i++) {
+      await page.mouse.click(rect.x + 6, rect.y + rect.height / 2);
+      await popup.waitFor({ state: i % 2 ? 'hidden' : 'visible' });
+      assert.deepEqual(await activityButton.boundingBox(), rect);
+    }
+    const tabs = popup.locator('.activity-tabs button');
+    const measure = () => tabs.evaluateAll(buttons => buttons.map(button => {
+      const { x, y, width, height } = button.getBoundingClientRect(); return [x, y, width, height];
+    }));
+    const initial = await measure();
+    assert.equal(initial.length, 4);
+    assert.ok(initial.every(([x, , w]) => x >= 0 && x + w <= width));
+    await popup.screenshot({ path: `${dir}/${theme}-${width}-activity.png` });
+    for (const index of [1, 2, 3, 2, 1, 0, 3, 0]) {
+      await tabs.nth(index).click();
+      assert.equal(await tabs.nth(index).getAttribute('aria-pressed'), 'true');
+      assert.equal(await popup.locator('.activity-row').count(), [5, 2, 2, 1][index]);
+      assert.deepEqual(await measure(), initial);
+    }
+    await popup.getByText('整理更新说明').click();
+    await popup.getByText('切到该会话').click();
+    assert.equal(await page.evaluate(() => window.openedActivity), 'other');
+    await activityButton.click(); await popup.locator('.activity-row').first().click();
+    await popup.getByText('42 / 56').waitFor();
+    await popup.locator('.activity-stop').click(); await popup.getByText('取消').click();
+    await popup.locator('.activity-stop').click(); await popup.locator('.activity-stop').click();
+    await popup.getByText('起草重试请求').waitFor();
+    await page.keyboard.press('Escape'); await popup.waitFor({state: 'hidden'});
+    assert.deepEqual(await activityButton.boundingBox(), rect);
+    await activityButton.click(); await popup.getByText('最近结束 1').click();
+    assert.equal(await popup.locator('.activity-row').count(), 1);
+    await editor.click(); await popup.waitFor({state: 'hidden'});
+    await position.evaluate(el => el.remove());
     await main.getAttribute('data-action').then(action => assert.equal(action, 'stop'));
     assert.equal(await page.locator('[data-action="stop"]').count(), 1);
     assert.equal(await page.locator('.composer-stop-button,.composer-queue-button').count(), 0);

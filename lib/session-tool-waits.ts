@@ -1,4 +1,4 @@
-import { BackgroundShell } from "./background-shell";
+import { BackgroundShell, type ShellFinished } from "./background-shell";
 import type { AgentSessionLike } from "./pi-types";
 import {
   SHELL_COMPLETION_CUSTOM_TYPE,
@@ -13,6 +13,7 @@ export interface SessionToolWaitsBindOptions {
   canSteerAtTurnEnd?: (message: unknown) => boolean;
   beforeDelivery?: () => void;
   onActiveChange?: () => void;
+  onFinished?: ShellFinished;
 }
 
 /** Owned by one live wrapper, never shared by session id across a fork or reload. */
@@ -22,6 +23,7 @@ export class SessionToolWaits {
   private wake?: () => void;
   private steerAtTurnEnd?: (message: unknown) => boolean;
   private activeChangeListener?: () => void;
+  private finishedListener?: ShellFinished;
 
   // A level, not a pulse: another tool in the same batch can start *after* queue_update.
   readonly getYieldSignal = () => this.steer.signal;
@@ -37,6 +39,7 @@ export class SessionToolWaits {
       this.reports.push({ message, item, release });
       this.scheduleDelivery();
     }),
+    onFinished: (task, result) => this.finishedListener?.(task, result),
     onActiveChange: () => {
       this.activeChangeListener?.();
     },
@@ -59,6 +62,7 @@ export class SessionToolWaits {
       ? { canDeliver: canDeliverOrOptions, beforeDelivery: beforeDeliveryArg }
       : canDeliverOrOptions;
     this.activeChangeListener = options.onActiveChange;
+    this.finishedListener = options.onFinished;
 
     const buildBatchPayload = (batch: readonly { message: string; item: ShellCompletionItem }[]) => {
       const details: ShellCompletionDetails = {

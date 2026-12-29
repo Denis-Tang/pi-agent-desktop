@@ -14,6 +14,7 @@ import { join } from "node:path";
 export const FAUX_PROVIDER = "e2e-faux";
 export const FAUX_MODEL = "e2e-faux-model";
 const REPLY_PREFIX = "E2E faux reply to:";
+const BACKGROUND_PROMPT = "E2E hold other session for activity";
 
 export const fauxExtensionSource = `
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
@@ -34,7 +35,15 @@ function lastUserText(context) {
 }
 
 // Every call answers, whatever asked (a session title included), in order.
-const answer = (context) => fauxAssistantMessage(${JSON.stringify(REPLY_PREFIX)} + " " + lastUserText(context) + ". " + "Streaming filler. ".repeat(12));
+const answer = async (context) => {
+  if (lastUserText(context) === ${JSON.stringify(BACKGROUND_PROMPT)}) {
+    const { existsSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const release = join(process.env.PI_CODING_AGENT_DIR, "release-activity");
+    for (let i = 0; i < 300 && !existsSync(release); i++) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return fauxAssistantMessage(${JSON.stringify(REPLY_PREFIX)} + " " + lastUserText(context) + ". " + "Streaming filler. ".repeat(12));
+};
 faux.setResponses(Array.from({ length: 200 }, () => answer));
 
 export default function (pi) {
@@ -129,6 +138,35 @@ export async function checkSendReply(browser, base, { agentDir, cwd }) {
       assert.equal(await chat.getByText(`${REPLY_PREFIX} ${prompt}.`, { exact: false }).count(), 1, `one reply to "${prompt}" after reload`);
       assert.equal(await chat.getByText(prompt, { exact: true }).count(), 1, `one "${prompt}" bubble after reload`);
     }
+    // A second real local session appears on the existing stream and moves into
+    // history without stealing the selected conversation or its unsent draft.
+    await composer.fill("Unsent activity draft");
+    const other = await fetch(`${base}/api/agent/new`, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: base },
+      body: JSON.stringify({ cwd, type: "prompt", message: BACKGROUND_PROMPT, provider: FAUX_PROVIDER, modelId: FAUX_MODEL }),
+    });
+    assert.ok(other.ok);
+    const activity = page.locator(".activity-panel");
+    try {
+      await page.locator(".activity-trigger").click();
+      await activity.locator(".activity-tabs button").nth(2).click();
+      const row = activity.locator('.activity-row:has([data-status="running"])');
+      await row.first().waitFor();
+      assert.equal(await row.count(), 1);
+      const detail = page.waitForResponse(response => response.url().includes("/api/agent/tasks?activity="));
+      await row.click();
+      assert.equal((await detail).status(), 200);
+    } finally {
+      writeFileSync(join(agentDir, "release-activity"), "done");
+    }
+    await activity.locator(".activity-stop").waitFor({ state: "hidden" });
+    await page.keyboard.press("Escape");
+    await page.locator(".activity-trigger").click();
+    await activity.locator(".activity-footer button").click();
+    await activity.locator('.activity-row [data-status="done"]').first().waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await composer.inputValue(), "Unsent activity draft");
+    console.log("PASS: other session -> activity detail -> completion history; current draft retained");
     assert.deepEqual(errors, [], "browser errors on the send path");
     console.log("PASS: prompt -> faux model -> SSE stream -> page -> session file -> reload");
   } finally {

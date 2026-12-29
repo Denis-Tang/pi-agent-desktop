@@ -10,6 +10,7 @@ import {
   SettingsManager,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { finishActivity, type Activity } from "./background-activity";
 import type { AgentSessionLike } from "./pi-types";
 import {
   subagentNotificationText,
@@ -86,6 +87,7 @@ export interface SubagentRuntimeDependencies {
   reopenSession(sessionId: string, sessionFile: string, options?: { parentModelRuntime?: ModelRuntime }): Promise<HostSession>;
   resolveSessionPath(sessionId: string): Promise<string | null>;
   invalidateSessionList(): void;
+  onActivityChange?(): void;
   isBuiltInSubagentsEnabled?(): boolean;
 }
 
@@ -117,6 +119,8 @@ type StoredSubagentExecution = {
    * first run's `createdAt`. Absent on a run stored before a hot reload.
    */
   dispatchedAt?: number;
+  startedAt?: number;
+  detached?: boolean;
 };
 
 /** A run's completion `notifyParent()` is delivering; `since` is absent on one added before a hot reload. */
@@ -630,9 +634,36 @@ function childModelRuntime(parent: HostSession): ModelRuntime {
   return (parent.inner as unknown as { modelRuntime: ModelRuntime }).modelRuntime;
 }
 
+function agentActivity({ run, startedAt, detached }: StoredSubagentExecution): Activity | undefined {
+  if (startedAt === undefined || !(run.runInBackground || detached)) return;
+  return { kind: 'agent', id: `agent:${run.sessionId}:${startedAt}`, owner: run.parentSessionId,
+    child: run.sessionId, label: run.description.slice(0, 128), startedAt, status: 'running' };
+}
+
+export function activeAgentActivities(): Activity[] {
+  const items: Activity[] = [];
+  for (const stored of getSubagentRuns().values()) {
+    const item = agentActivity(stored);
+    if (item && stored.run.status === 'running') items.push(item);
+  }
+  return items;
+}
+
 export function createSubagentController(
   dependencies: SubagentRuntimeDependencies,
 ): SubagentController {
+  function started(stored: StoredSubagentExecution) {
+    stored.startedAt = Date.now();
+    if (agentActivity(stored)) dependencies.onActivityChange?.();
+  }
+
+  function execution(stored: StoredSubagentExecution): SubagentExecution {
+    return { run: stored.run, completion: stored.completion, detach() {
+      stored.detached = true;
+      if (stored.startedAt !== undefined) dependencies.onActivityChange?.();
+    } };
+  }
+
   /** Hand off the run to any requested notification before the parent can see it as settled. */
   function settleRun(
     request: StartSubagentRequest | ResumeSubagentRequest,
@@ -648,7 +679,15 @@ export function createSubagentController(
     }
     const dropped = dropSubagentRun(result.sessionId, stored);
     resolveCompletion(result);
-    if (dropped) dependencies.invalidateSessionList();
+    if (dropped) {
+      const item = agentActivity(stored);
+      if (item) {
+        finishActivity(item, result.status === 'completed' ? 'done' : result.status === 'aborted' ? 'aborted' : 'failed',
+          { output: result.error ?? result.result });
+        dependencies.onActivityChange?.();
+      }
+      dependencies.invalidateSessionList();
+    }
   }
 
   async function start(request: StartSubagentRequest): Promise<SubagentExecution> {
@@ -930,6 +969,7 @@ export function createSubagentController(
         const runStart = sessionManager.getEntries().length;
         try {
           if (childSession && !childSession.isAlive()) throw new Error(CLOSED_BEFORE_RUN);
+          started(stored);
           await prepareChildMcp(childSession, stored);
           await inner.prompt(delegatedTask, { source: "rpc" });
           const continuation = childSession?.waitForCompactionContinuation?.();
@@ -1011,7 +1051,7 @@ export function createSubagentController(
         if (run) finish(run);
       }, (error) => finish({ ...initialRun, status: "failed", completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) }));
 
-      return { run: stored.run, completion: stored.completion };
+      return execution(stored);
     } catch (error) {
       if (isolatedWorktree) {
         try { await removeWorktree(parent.cwd, isolatedWorktree.path); } catch { /* preserve setup failure and avoid force deletion */ }
@@ -1112,6 +1152,7 @@ export function createSubagentController(
       );
       try {
         if (!wrapper!.isAlive()) throw new Error(CLOSED_BEFORE_RUN);
+        started(stored);
         await prepareChildMcp(wrapper, stored);
         await wrapper!.inner.prompt(request.task, { source: "rpc" });
         const continuation = wrapper!.waitForCompactionContinuation?.();
@@ -1174,7 +1215,7 @@ export function createSubagentController(
     void queued.promise.then((run) => {
       if (run) finish(run);
     }, (error) => finish({ ...initialRun, status: "failed", completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) }));
-    return { run: stored.run, completion };
+    return execution(stored);
   }
 
   async function get(sessionId: string): Promise<SubagentRunInfo | null> {

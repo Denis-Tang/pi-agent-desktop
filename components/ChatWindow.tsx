@@ -16,6 +16,7 @@ import { ConversationFind } from "./ConversationFind";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
+import { BackgroundActivity } from "./BackgroundActivity";
 import { BackgroundShellNotice } from "./BackgroundShellNotice";
 import { AtelierIcon } from "./AtelierIcon";
 import { ToolStepGroup } from "./ToolStepGroup";
@@ -66,6 +67,7 @@ interface Props {
   initialScrollPosition?: ChatScrollPosition | null;
   onScrollPositionChange?: (sessionId: string, position: ChatScrollPosition) => void;
   sessionRunning?: boolean;
+  activitySessions?: SessionInfo[];
   newSessionCwd: string | null;
   newSessionDraftKey: string | null;
   /** A run ended; `aborted` when it was stopped rather than finished. */
@@ -318,7 +320,7 @@ export function ChatWindow(props: Props) {
     locationPicker={!props.session && !props.panel && props.newSessionCwd ? picker : undefined} />;
 }
 
-function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
+function LocalChatWindow({ session, activitySessions, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, locationPicker, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props & {
   locationPicker?: LocalLocationPicker;
 }) {
   const { t } = useI18n();
@@ -1170,6 +1172,13 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
   const chatInputElement = (
     <ChatInput
       ref={chatInputRef}
+      activity={activitySessions && <BackgroundActivity
+        key={session?.id ?? newSessionDraftKey}
+        sessions={activitySessions}
+        currentId={session?.id}
+        onOpenSession={onOpenSession}
+        onRetry={text => chatInputRef?.current?.insertText(text)}
+      />}
       onSend={handleSend}
       onClearDraft={cancelEdit}
       onAttachFiles={onAttachFiles}
@@ -1667,11 +1676,11 @@ function LocalChatWindow({ session, workspaceKind, searchTarget, onSearchTargetH
               />
             )}
 
-            <BackgroundShellNotice
+            {!activitySessions && <BackgroundShellNotice
               tasks={backgroundShells}
               showStop={!sessionBusy}
               onStop={handleAbort}
-            />
+            />}
 
             <div ref={promptAnchorSpacerRef} aria-hidden="true" />
             <div ref={composerOverlaySpacerRef} aria-hidden="true" />

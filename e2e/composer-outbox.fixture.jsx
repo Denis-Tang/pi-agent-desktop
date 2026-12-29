@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChatInput } from '../components/ChatInput';
+import { BackgroundActivity } from '../components/BackgroundActivity';
 import { I18nProvider } from '../hooks/useI18n';
 import { useDragDrop } from '../hooks/useDragDrop';
 import { captureArchiveDrop } from '../lib/chat-archive-drop';
@@ -41,6 +42,10 @@ function Fixture() {
   return <I18nProvider><main onDragOver={handleDragOver} onDrop={handleDrop} style={{ maxWidth: 860, margin: 'auto', paddingTop: 120 }}>
     <div style={{ height: 160, padding: '0 32px', color: 'var(--text-dim)', fontSize: 14 }}>正在处理当前任务…</div>
     <ChatInput ref={input} draftKey="outbox-fixture" isStreaming={streaming} onAbort={() => void command({ type: 'abort' })}
+      activity={<BackgroundActivity currentId="current" sessions={[
+        { id: 'other', name: '整理更新说明', cwd: '/demo/Pi' },
+        { id: 'photos', name: '导出相册缩略图', cwd: '/demo/照片工具' },
+      ]} onOpenSession={id => { window.openedActivity = id; }} onRetry={text => input.current.insertText(text)} />}
       onSend={(message, images) => prompt(message, undefined, images)}
       onFollowUp={(message, images) => void command({ type: 'queue_composer', message, images: toPiImages(images) })}
       onSteer={(message, images) => prompt(message, 'steer', images)}
